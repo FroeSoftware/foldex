@@ -185,6 +185,65 @@ function splitCommandArgs(input: string): string[] {
   return args;
 }
 
+const LAUNCH_WATCH_MS = 2000;
+
+interface SpawnWatchResult {
+  ok: boolean;
+  message: string;
+}
+
+/**
+ * Spawn detached, but watch the first moments: a spawn error or a nonzero
+ * exit within the watch window means the launch failed and should be
+ * reported instead of silently looking like nothing happened.
+ */
+function spawnWatched(
+  cmd: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv },
+  displayName: string,
+  successMessage: string
+): Promise<SpawnWatchResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = spawn(cmd, args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: true, message: successMessage });
+    }, LAUNCH_WATCH_MS);
+    child.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: false, message: `Couldn't start ${displayName}: ${error.message}` });
+    });
+    child.on('exit', (code) => {
+      if (settled || code === 0 || code === null) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        message: `${displayName} exited immediately (code ${code}) — the game didn't start. Check the emulator command in the item editor.`,
+      });
+    });
+  });
+}
+
+function friendlyCommandName(parts: string[]): string {
+  const base = path.basename(parts[0] ?? '');
+  if (base === 'flatpak' && parts[1] === 'run' && parts[2]) {
+    return parts[2].split('.').pop() ?? parts[2];
+  }
+  return base || 'emulator';
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('foldex:load-state', async () => {
     try {
@@ -230,25 +289,34 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'foldex:resolve-file',
-    async (_event, filePath: string, defaults?: Record<string, string>) => {
-      return resolvePickedFile(filePath, defaults ?? {});
+    async (
+      _event,
+      filePath: string,
+      defaults?: Record<string, string>,
+      launchFullscreen?: boolean
+    ) => {
+      return resolvePickedFile(filePath, defaults ?? {}, {
+        fullscreen: launchFullscreen === true,
+      });
     }
   );
 
   ipcMain.handle(
     'foldex:scan-folder',
-    async (_event, defaults?: Record<string, string>) => {
+    async (_event, defaults?: Record<string, string>, launchFullscreen?: boolean) => {
       const res = await dialog.showOpenDialog({
         title: 'Select Folder to Scan',
         properties: ['openDirectory'],
       });
       if (res.canceled || res.filePaths.length === 0) return null;
-      return scanFolder(res.filePaths[0], defaults ?? {});
+      return scanFolder(res.filePaths[0], defaults ?? {}, {
+        fullscreen: launchFullscreen === true,
+      });
     }
   );
 
-  ipcMain.handle('foldex:list-emulator-systems', async () => {
-    return listEmulatorSystems();
+  ipcMain.handle('foldex:list-emulator-systems', async (_event, launchFullscreen?: boolean) => {
+    return listEmulatorSystems({ fullscreen: launchFullscreen === true });
   });
 
   ipcMain.handle(
@@ -256,9 +324,12 @@ function registerIpcHandlers(): void {
     async (
       _event,
       items: { id: string; targetPath?: string; launchArgs?: string }[],
-      defaults?: Record<string, string>
+      defaults?: Record<string, string>,
+      launchFullscreen?: boolean
     ) => {
-      return recheckEmulatorItems(items ?? [], defaults ?? {});
+      return recheckEmulatorItems(items ?? [], defaults ?? {}, {
+        fullscreen: launchFullscreen === true,
+      });
     }
   );
 
@@ -315,6 +386,13 @@ function registerIpcHandlers(): void {
           return { ok: true, message: `Launched ${payload.title}` };
         }
 
+        if (target.toLowerCase().endsWith('.pkg')) {
+          return {
+            ok: false,
+            message: `"${payload.title}" is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3, then scan the installed games folder to add the playable game.`,
+          };
+        }
+
         if (target.toLowerCase().endsWith('.exe')) {
           const extraArgs = payload.args ? splitCommandArgs(payload.args.trim()) : [];
           const exeCwd = path.dirname(target);
@@ -339,44 +417,45 @@ function registerIpcHandlers(): void {
             const prefixDir = path.join(app.getPath('userData'), 'proton-prefixes', safePrefixName);
             fs.mkdirSync(prefixDir, { recursive: true });
 
-            const child = spawn(protonScript, ['run', target, ...extraArgs], {
-              cwd: exeCwd,
-              detached: true,
-              stdio: 'ignore',
-              env: {
-                ...process.env,
-                STEAM_COMPAT_DATA_PATH: prefixDir,
-                STEAM_COMPAT_CLIENT_INSTALL_PATH: payload.steamRoot || chosen.steamRoot,
-                SteamAppId: '0',
-                SteamGameId: '0',
+            return spawnWatched(
+              protonScript,
+              ['run', target, ...extraArgs],
+              {
+                cwd: exeCwd,
+                env: {
+                  ...process.env,
+                  STEAM_COMPAT_DATA_PATH: prefixDir,
+                  STEAM_COMPAT_CLIENT_INSTALL_PATH: payload.steamRoot || chosen.steamRoot,
+                  SteamAppId: '0',
+                  SteamGameId: '0',
+                },
               },
-            });
-            child.unref();
-            return {
-              ok: true,
-              message: `Launched ${payload.title} with ${chosen.name} (no Steam needed)`,
-            };
+              chosen.name,
+              `Launched ${payload.title} with ${chosen.name} (no Steam needed)`
+            );
           }
 
-          const child = spawn('wine', [target, ...extraArgs], {
-            cwd: exeCwd,
-            detached: true,
-            stdio: 'ignore',
-          });
-          child.unref();
-          return { ok: true, message: `Launched ${payload.title} via Wine` };
+          return spawnWatched(
+            'wine',
+            [target, ...extraArgs],
+            { cwd: exeCwd },
+            'Wine',
+            `Launched ${payload.title} via Wine`
+          );
         }
 
         if (payload.sourceType === 'emulator' && payload.args?.trim()) {
           const parts = splitCommandArgs(payload.args.trim());
           const cmd = parts[0];
           const cmdArgs = [...parts.slice(1), target];
-          const child = spawn(cmd, cmdArgs, {
-            detached: true,
-            stdio: 'ignore',
-          });
-          child.unref();
-          return { ok: true, message: `Launched ${payload.title} with ${path.basename(cmd)}` };
+          const displayName = friendlyCommandName(parts);
+          return spawnWatched(
+            cmd,
+            cmdArgs,
+            {},
+            displayName,
+            `Launched ${payload.title} with ${displayName}`
+          );
         }
 
         const err = await shell.openPath(target);

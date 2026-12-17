@@ -593,12 +593,20 @@ export const App: React.FC = () => {
     });
     const filePath = files?.[0];
     if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(filePath, state.emulatorDefaults ?? {});
+    return window.foldex.resolveFile(
+      filePath,
+      state.emulatorDefaults ?? {},
+      state.launchFullscreen === true
+    );
   };
 
   const resolveExistingPath = async (filePath: string): Promise<FileResolutionInfo | null> => {
     if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(filePath, state.emulatorDefaults ?? {});
+    return window.foldex.resolveFile(
+      filePath,
+      state.emulatorDefaults ?? {},
+      state.launchFullscreen === true
+    );
   };
 
   const tabForScanKind = (kind: ScanPreviewEntry['kind']): TabItem => {
@@ -615,7 +623,10 @@ export const App: React.FC = () => {
 
   const handleScanFolder = async () => {
     if (!window.foldex) return;
-    const result = await window.foldex.scanFolder(state.emulatorDefaults ?? {});
+    const result = await window.foldex.scanFolder(
+      state.emulatorDefaults ?? {},
+      state.launchFullscreen === true
+    );
     if (!result) return;
     const existingTargets = new Set(
       state.items.map((i) => i.targetPath?.trim().toLowerCase()).filter(Boolean)
@@ -726,8 +737,9 @@ export const App: React.FC = () => {
     }));
     setScanOpen(false);
     const skipped = scanResult?.skippedCount ?? 0;
+    const pkgSkipped = scanResult?.pkgSkippedCount ?? 0;
     showToast(
-      `Imported ${newItems.length} item(s) from folder scan${skipped > 0 ? ` • ${skipped} unrecognized file(s) skipped` : ''}.`
+      `Imported ${newItems.length} item(s) from folder scan${skipped > 0 ? ` • ${skipped} unrecognized file(s) skipped` : ''}${pkgSkipped > 0 ? ` • ${pkgSkipped} .pkg install package(s) skipped` : ''}.`
     );
 
     if (state.display.autoFetchCovers !== false) {
@@ -753,7 +765,8 @@ export const App: React.FC = () => {
       .map((i) => ({ id: i.id, targetPath: i.targetPath, launchArgs: i.launchArgs }));
     const proposals = await window.foldex.recheckEmulators(
       emulatorItems,
-      state.emulatorDefaults ?? {}
+      state.emulatorDefaults ?? {},
+      state.launchFullscreen === true
     );
     setRecheckProposals(proposals ?? []);
     setRecheckOpen(true);
@@ -782,7 +795,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!settingsOpen || !window.foldex) return;
     let active = true;
-    window.foldex.listEmulatorSystems().then((systems) => {
+    window.foldex.listEmulatorSystems(state.launchFullscreen === true).then((systems) => {
       if (active) setEmulatorSystems(systems ?? []);
     });
     return () => {
@@ -1163,6 +1176,10 @@ export const App: React.FC = () => {
         emulatorSystems={emulatorSystems}
         emulatorDefaults={state.emulatorDefaults ?? {}}
         onUpdateEmulatorDefault={handleEmulatorDefaultChange}
+        launchFullscreen={state.launchFullscreen === true}
+        onUpdateLaunchFullscreen={(fullscreen) =>
+          setState((prev) => ({ ...prev, launchFullscreen: fullscreen }))
+        }
         onRecheckEmulators={handleRecheckEmulators}
       />
 

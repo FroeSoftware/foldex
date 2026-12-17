@@ -159,11 +159,18 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             ? groupEmulator[group.key]
             : (systemOptions[0]?.id ?? null);
         const option = systemOptions.find((o) => o.id === emulatorId) ?? systemOptions[0];
+        // Prefer the entry's own option: its launch command carries the
+        // template flags computed for this file's exact system/extension.
+        const entryOption =
+          entry.systemId === systemId
+            ? entry.emulatorOptions.find((o) => o.id === option?.id)
+            : undefined;
         choices.push({
           entry,
           systemId,
           emulatorId: option?.id ?? null,
-          emulatorCommand: option?.command ?? '',
+          emulatorCommand:
+            entryOption?.launchCommand ?? option?.launchCommand ?? option?.command ?? '',
         });
       }
     }
@@ -196,6 +203,13 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
           {result.skippedCount > 0 ? `, ${result.skippedCount} unrecognized skipped` : ''}.
           Nothing is imported until you confirm.
         </p>
+        {result.pkgSkippedCount > 0 && (
+          <p className="dialog-body-text scan-pkg-note">
+            {result.pkgSkippedCount} .pkg file(s) skipped — PS3 packages install games in
+            RPCS3; they don't boot directly. Install in RPCS3, then scan the installed games
+            folder.
+          </p>
+        )}
 
         <div className="scan-groups">
           {groups.map((group) => {
@@ -375,8 +389,9 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
         ) : (
           <>
             <p className="dialog-body-text">
-              These items would connect to a different emulator. Items with a hand-typed custom
-              command are never touched.
+              These items would get updated emulator launch commands — a different emulator, or
+              updated launch flags (batch mode, fullscreen, system hints) for the same one.
+              Items with a hand-typed custom command are never touched.
             </p>
             <div className="scan-groups">
               {proposals.map((proposal) => (
@@ -400,8 +415,8 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
                     </span>
                     <span className="scan-entry-meta">
                       {proposal.systemName} ({VIA_LABEL[proposal.identifiedVia]}):{' '}
-                      {proposal.currentCommand || 'no emulator'} →{' '}
-                      {proposal.proposedEmulatorName}
+                      {proposal.currentCommand || 'no emulator'} → {proposal.proposedCommand}
+                      {proposal.templateOnly ? ' (launch flags updated)' : ''}
                     </span>
                   </div>
                 </div>

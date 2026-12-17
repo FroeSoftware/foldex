@@ -124,12 +124,15 @@ export interface FoldexState {
   audio: AudioSettings;
   /** Preferred emulator per system: systemId -> emulator catalog id. */
   emulatorDefaults?: Record<string, string>;
+  /** Add documented fullscreen flags to emulator launch commands. */
+  launchFullscreen?: boolean;
 }
 
 export interface DetectedEmulatorInfo {
   id: string;
   name: string;
   command: string;
+  launchCommand?: string;
   source: 'path' | 'snap' | 'flatpak' | 'appimage' | 'desktop';
   website: string;
 }
@@ -155,12 +158,14 @@ export interface FileResolutionInfo {
   systemId?: string;
   systemName?: string;
   identifiedVia?: 'extension' | 'header' | 'folder' | 'unknown';
+  installOnly?: boolean;
 }
 
 export interface EmulatorOptionInfo {
   id: string;
   name: string;
   command: string;
+  launchCommand?: string;
 }
 
 export interface SystemEmulatorOptionsInfo {
@@ -189,6 +194,7 @@ export interface ScanFolderResultInfo {
   rootPath: string;
   entries: ScanEntryInfo[];
   skippedCount: number;
+  pkgSkippedCount: number;
   systems: SystemEmulatorOptionsInfo[];
 }
 
@@ -200,6 +206,7 @@ export interface RecheckProposalInfo {
   currentCommand: string;
   proposedCommand: string;
   proposedEmulatorName: string;
+  templateOnly?: boolean;
 }
 
 export interface SteamGameDetected {
@@ -230,15 +237,20 @@ declare global {
       }) => Promise<string[]>;
       resolveFile: (
         filePath: string,
-        defaults?: Record<string, string>
+        defaults?: Record<string, string>,
+        launchFullscreen?: boolean
       ) => Promise<FileResolutionInfo>;
       scanFolder: (
-        defaults?: Record<string, string>
+        defaults?: Record<string, string>,
+        launchFullscreen?: boolean
       ) => Promise<ScanFolderResultInfo | null>;
-      listEmulatorSystems: () => Promise<SystemEmulatorOptionsInfo[]>;
+      listEmulatorSystems: (
+        launchFullscreen?: boolean
+      ) => Promise<SystemEmulatorOptionsInfo[]>;
       recheckEmulators: (
         items: { id: string; targetPath?: string; launchArgs?: string }[],
-        defaults?: Record<string, string>
+        defaults?: Record<string, string>,
+        launchFullscreen?: boolean
       ) => Promise<RecheckProposalInfo[]>;
       scanSteam: () => Promise<SteamGameDetected[]>;
       listProtons: () => Promise<ProtonVersionInfo[]>;

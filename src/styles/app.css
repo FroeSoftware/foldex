@@ -1694,6 +1694,13 @@ select {
   word-break: break-all;
 }
 
+.scan-pkg-note {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+}
+
 .scan-groups {
   display: flex;
   flex-direction: column;

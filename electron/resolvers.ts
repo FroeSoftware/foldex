@@ -34,8 +34,14 @@ export interface DetectedEmulator {
   id: string;
   name: string;
   command: string;
+  /** command + launch-template flags for the system this was detected for. */
+  launchCommand?: string;
   source: 'path' | 'snap' | 'flatpak' | 'appimage' | 'desktop';
   website: string;
+}
+
+export interface LaunchOptions {
+  fullscreen?: boolean;
 }
 
 export interface MissingEmulatorPrompt {
@@ -61,6 +67,8 @@ export interface FileResolutionResult {
   systemId?: string;
   systemName?: string;
   identifiedVia?: IdentifiedVia;
+  /** True for PS3 .pkg install packages: not directly bootable. */
+  installOnly?: boolean;
 }
 
 export interface SystemDef {
@@ -85,6 +93,8 @@ export interface EmulatorOption {
   id: string;
   name: string;
   command: string;
+  /** command + launch-template flags for this option's system. */
+  launchCommand: string;
 }
 
 export interface SystemEmulatorOptions {
@@ -113,6 +123,8 @@ export interface ScanFolderResult {
   rootPath: string;
   entries: ScanEntry[];
   skippedCount: number;
+  /** PS3 .pkg install packages found and deliberately not imported. */
+  pkgSkippedCount: number;
   systems: SystemEmulatorOptions[];
 }
 
@@ -124,6 +136,8 @@ export interface RecheckProposal {
   currentCommand: string;
   proposedCommand: string;
   proposedEmulatorName: string;
+  /** Same emulator as today — only the launch-template flags change. */
+  templateOnly: boolean;
 }
 
 export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
@@ -476,6 +490,99 @@ function cleanGameTitle(filePath: string): string {
 
 function quoteIfNeeded(arg: string): string {
   return /\s/.test(arg) ? `"${arg}"` : arg;
+}
+
+/* --- Launch templates: flag prefixes so a click boots straight into the game --- */
+
+/** ares `--system` names per Foldex system id (ares uses its own system names). */
+function aresSystemName(systemId: string | null, ext?: string): string | null {
+  switch (systemId) {
+    case 'nes':
+      return 'Famicom';
+    case 'snes':
+      return 'Super Famicom';
+    case 'n64':
+      return 'Nintendo 64';
+    case 'gb':
+      if (ext === '.gba') return 'Game Boy Advance';
+      if (ext === '.gbc') return 'Game Boy Color';
+      if (ext === '.gb') return 'Game Boy';
+      return null;
+    case 'genesis':
+      return 'Mega Drive';
+    case 'sms':
+      return 'Master System';
+    case 'gg':
+      return 'Game Gear';
+    case 'pce':
+      return 'PC Engine';
+    case 'ngp':
+      return 'Neo Geo Pocket';
+    default:
+      return null;
+  }
+}
+
+function commandBaseName(command: string): string {
+  const first = command.trim().split(/\s+/)[0] ?? '';
+  return path.basename(first.replace(/^"|"$/g, '')).toLowerCase();
+}
+
+/**
+ * Flag prefix for an emulator launch. Foldex's launch code appends the ROM
+ * path last, so templates are flags only. Fullscreen flags are included only
+ * where the emulator's documented CLI supports one.
+ */
+export function launchTemplateFlags(
+  emulatorId: string,
+  baseCommand: string,
+  systemId: string | null,
+  ext?: string,
+  options: LaunchOptions = {}
+): string[] {
+  const fullscreen = options.fullscreen === true;
+  switch (emulatorId) {
+    case 'pcsx2':
+      return ['-batch', ...(fullscreen ? ['-fullscreen'] : []), '--'];
+    case 'duckstation':
+      return ['-batch', ...(fullscreen ? ['-fullscreen'] : []), '--'];
+    case 'dolphin':
+      // Dolphin has no --fullscreen flag; fullscreen is a config override (-C).
+      return ['-b', ...(fullscreen ? ['-C', 'Dolphin.Display.Fullscreen=True'] : []), '-e'];
+    case 'cemu':
+      return [...(fullscreen ? ['-f'] : []), '-g'];
+    case 'rpcs3':
+      return ['--no-gui'];
+    case 'ares': {
+      const systemName = aresSystemName(systemId, ext);
+      return systemName
+        ? ['--system', quoteIfNeeded(systemName), '--no-file-prompt']
+        : ['--no-file-prompt'];
+    }
+    case 'ppsspp':
+      return fullscreen ? ['--fullscreen'] : [];
+    case 'mupen64plus':
+      // --fullscreen is mupen64plus CLI; the RMG GUI frontend doesn't take it.
+      return fullscreen && commandBaseName(baseCommand).includes('mupen64plus')
+        ? ['--fullscreen']
+        : [];
+    case 'mgba':
+      // -f/--fullscreen is documented for the SDL frontend only.
+      return fullscreen && commandBaseName(baseCommand).includes('sdl') ? ['-f'] : [];
+    default:
+      return [];
+  }
+}
+
+export function buildLaunchCommand(
+  emulatorId: string,
+  baseCommand: string,
+  systemId: string | null,
+  ext?: string,
+  options: LaunchOptions = {}
+): string {
+  const flags = launchTemplateFlags(emulatorId, baseCommand, systemId, ext, options);
+  return flags.length > 0 ? `${baseCommand} ${flags.join(' ')}` : baseCommand;
 }
 
 function parseVdfStringPairs(text: string): Record<string, string> {
@@ -1191,6 +1298,124 @@ function sniffDiscSystem(filePath: string, ext: string): string | null {
   }
 }
 
+/* --- PlayStation 3 game folders (PS3_GAME/USRDIR/EBOOT.BIN) --- */
+
+function findChildPath(dir: string, name: string): string | null {
+  try {
+    const lower = name.toLowerCase();
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.toLowerCase() === lower) return path.join(dir, entry);
+    }
+  } catch {
+    // unreadable dir
+  }
+  return null;
+}
+
+function isDirectory(p: string | null): p is string {
+  if (!p) return false;
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isFile(p: string | null): p is string {
+  if (!p) return false;
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export interface Ps3GameFolder {
+  gameDir: string;
+  ebootPath: string;
+  sfoPath: string | null;
+}
+
+/** Detect an extracted PS3 game rooted at `dir` (disc layout or installed layout). */
+export function findPs3GameFolder(dir: string): Ps3GameFolder | null {
+  const ps3Game = findChildPath(dir, 'PS3_GAME');
+  if (isDirectory(ps3Game)) {
+    const usrdir = findChildPath(ps3Game, 'USRDIR');
+    const eboot = isDirectory(usrdir) ? findChildPath(usrdir, 'EBOOT.BIN') : null;
+    if (isFile(eboot)) {
+      return { gameDir: dir, ebootPath: eboot, sfoPath: findChildPath(ps3Game, 'PARAM.SFO') };
+    }
+    return null;
+  }
+  // Installed layout (dev_hdd0/game/<TITLEID>): PARAM.SFO + USRDIR/EBOOT.BIN
+  const sfo = findChildPath(dir, 'PARAM.SFO');
+  const usrdir = findChildPath(dir, 'USRDIR');
+  const eboot = isDirectory(usrdir) ? findChildPath(usrdir, 'EBOOT.BIN') : null;
+  if (isFile(sfo) && isFile(eboot)) {
+    return { gameDir: dir, ebootPath: eboot, sfoPath: sfo };
+  }
+  return null;
+}
+
+/** Minimal PARAM.SFO parse: returns the TITLE string, or null. */
+export function parseSfoTitle(sfoPath: string): string | null {
+  try {
+    const stat = fs.statSync(sfoPath);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return null;
+    const data = fs.readFileSync(sfoPath);
+    if (data.length < 20 || data.readUInt32LE(0) !== 0x46535000) return null;
+    const keyTableStart = data.readUInt32LE(8);
+    const dataTableStart = data.readUInt32LE(12);
+    const entryCount = data.readUInt32LE(16);
+    for (let i = 0; i < entryCount; i++) {
+      const entryOff = 20 + i * 16;
+      if (entryOff + 16 > data.length) break;
+      const keyOffset = data.readUInt16LE(entryOff);
+      const dataLen = data.readUInt32LE(entryOff + 4);
+      const dataOffset = data.readUInt32LE(entryOff + 12);
+      const keyStart = keyTableStart + keyOffset;
+      if (keyStart >= data.length) continue;
+      const keyEnd = data.indexOf(0, keyStart);
+      if (keyEnd < 0) continue;
+      const key = data.toString('ascii', keyStart, keyEnd);
+      if (key !== 'TITLE') continue;
+      const valueStart = dataTableStart + dataOffset;
+      const value = data
+        .toString('utf-8', valueStart, Math.min(valueStart + dataLen, data.length))
+        .replace(/\0.*$/s, '')
+        .trim();
+      return value.length > 0 ? value : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function ps3GameTitle(game: Ps3GameFolder): string {
+  const fromSfo = game.sfoPath ? parseSfoTitle(game.sfoPath) : null;
+  if (fromSfo) return fromSfo;
+  return cleanGameTitle(path.basename(game.gameDir)) || path.basename(game.gameDir);
+}
+
+/** Title for a directly-picked EBOOT.BIN inside a PS3 game folder. */
+function ps3TitleForEboot(ebootPath: string): string | null {
+  const usrdir = path.dirname(ebootPath);
+  const parent = path.dirname(usrdir);
+  const candidates = [
+    path.join(parent, 'PARAM.SFO'),
+    path.join(path.dirname(parent), 'PARAM.SFO'),
+  ];
+  for (const candidate of candidates) {
+    if (isFile(candidate)) {
+      const title = parseSfoTitle(candidate);
+      if (title) return title;
+    }
+  }
+  const gameDir = path.basename(parent).toLowerCase() === 'ps3_game' ? path.dirname(parent) : parent;
+  return cleanGameTitle(path.basename(gameDir)) || null;
+}
+
 function folderHintSystem(filePath: string): string | null {
   const dirs: string[] = [];
   let cursor = path.dirname(path.resolve(filePath));
@@ -1229,6 +1454,14 @@ export function identifySystem(filePath: string, depth = 0): SystemIdentificatio
     return { systemId: null, via: 'unknown' };
   }
 
+  // PS3 extracted games boot from EBOOT.BIN inside a PS3_GAME/USRDIR tree.
+  if (ext === '.bin' && path.basename(filePath).toLowerCase() === 'eboot.bin') {
+    const segments = path.resolve(filePath).split(path.sep).map((s) => s.toLowerCase());
+    if (segments.includes('ps3_game') || segments.includes('usrdir')) {
+      return { systemId: 'ps3', via: 'header' };
+    }
+  }
+
   for (const system of SYSTEM_DEFS) {
     if (system.uniqueExtensions.includes(ext)) {
       return { systemId: system.id, via: 'extension' };
@@ -1250,7 +1483,12 @@ export function identifySystem(filePath: string, depth = 0): SystemIdentificatio
 
 type ExecEnv = ReturnType<typeof collectExecutableCandidates>;
 
-function installedOptionsForSystem(systemId: string, env: ExecEnv): DetectedEmulator[] {
+function installedOptionsForSystem(
+  systemId: string,
+  env: ExecEnv,
+  launchOptions: LaunchOptions = {},
+  ext?: string
+): DetectedEmulator[] {
   const system = SYSTEM_BY_ID.get(systemId);
   if (!system) return [];
   const options: DetectedEmulator[] = [];
@@ -1258,7 +1496,12 @@ function installedOptionsForSystem(systemId: string, env: ExecEnv): DetectedEmul
     const entry = CATALOG_BY_ID.get(emulatorId);
     if (!entry) continue;
     const found = detectEmulatorInstall(entry, env);
-    if (found) options.push(found);
+    if (found) {
+      options.push({
+        ...found,
+        launchCommand: buildLaunchCommand(found.id, found.command, systemId, ext, launchOptions),
+      });
+    }
   }
   return options;
 }
@@ -1289,9 +1532,11 @@ function missingPromptsForSystem(
 function chooseEmulatorForSystem(
   systemId: string,
   env: ExecEnv,
-  defaults: Record<string, string>
+  defaults: Record<string, string>,
+  launchOptions: LaunchOptions = {},
+  ext?: string
 ): { chosen: DetectedEmulator | null; options: DetectedEmulator[] } {
-  const options = installedOptionsForSystem(systemId, env);
+  const options = installedOptionsForSystem(systemId, env, launchOptions, ext);
   const preferredId = defaults[systemId];
   const chosen =
     (preferredId ? options.find((o) => o.id === preferredId) : undefined) ??
@@ -1300,15 +1545,18 @@ function chooseEmulatorForSystem(
   return { chosen, options };
 }
 
-export function listEmulatorSystems(): SystemEmulatorOptions[] {
+export function listEmulatorSystems(
+  launchOptions: LaunchOptions = {}
+): SystemEmulatorOptions[] {
   const env = collectExecutableCandidates();
   return SYSTEM_DEFS.map((system) => ({
     systemId: system.id,
     systemName: system.name,
-    options: installedOptionsForSystem(system.id, env).map((o) => ({
+    options: installedOptionsForSystem(system.id, env, launchOptions).map((o) => ({
       id: o.id,
       name: o.name,
       command: o.command,
+      launchCommand: o.launchCommand ?? o.command,
     })),
   }));
 }
@@ -1319,6 +1567,7 @@ interface ResolveContext {
   env: ExecEnv;
   steamGames: SteamGameInfo[];
   defaults: Record<string, string>;
+  launchOptions: LaunchOptions;
 }
 
 function resolveWithContext(filePath: string, ctx: ResolveContext): FileResolutionResult {
@@ -1353,14 +1602,38 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
     };
   }
 
+  if (ext === '.pkg') {
+    return {
+      kind: 'emulator',
+      sourceType: 'emulator',
+      suggestedTitle: baseTitle,
+      suggestedSubtitle: 'PlayStation 3 • Install package',
+      targetPath: filePath,
+      detectedEmulators: [],
+      missingEmulators: [],
+      statusMessage:
+        "This is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3 (File → Install Packages), then use Scan Folder on the installed games folder to add the playable game.",
+      systemId: 'ps3',
+      systemName: 'PlayStation 3',
+      identifiedVia: 'extension',
+      installOnly: true,
+    };
+  }
+
   const identification = identifySystem(filePath);
   if (identification.systemId) {
     const system = SYSTEM_BY_ID.get(identification.systemId);
     const { chosen, options } = chooseEmulatorForSystem(
       identification.systemId,
       ctx.env,
-      ctx.defaults
+      ctx.defaults,
+      ctx.launchOptions,
+      ext
     );
+    const title =
+      identification.systemId === 'ps3' && path.basename(filePath).toLowerCase() === 'eboot.bin'
+        ? ps3TitleForEboot(filePath) ?? baseTitle
+        : baseTitle;
     const systemName = system?.name ?? identification.systemId;
     const viaLabel =
       identification.via === 'header'
@@ -1372,10 +1645,10 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
       return {
         kind: 'emulator',
         sourceType: 'emulator',
-        suggestedTitle: baseTitle,
+        suggestedTitle: title,
         suggestedSubtitle: `${systemName} • ${chosen.name}`,
         targetPath: filePath,
-        launchArgs: chosen.command,
+        launchArgs: chosen.launchCommand ?? chosen.command,
         detectedEmulators: options,
         missingEmulators: [],
         statusMessage: `${systemName} game ${viaLabel} — auto-configured to run with ${chosen.name}.`,
@@ -1387,7 +1660,7 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
     return {
       kind: 'emulator',
       sourceType: 'emulator',
-      suggestedTitle: baseTitle,
+      suggestedTitle: title,
       suggestedSubtitle: `${systemName} • ${ext.slice(1).toUpperCase()}`,
       targetPath: filePath,
       detectedEmulators: [],
@@ -1402,16 +1675,20 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
   if (DISC_EXTENSIONS.includes(ext) || ext === '.m3u') {
     const claiming = EMULATOR_CATALOG.filter((em) => em.extensions.includes(ext));
     const detected: DetectedEmulator[] = [];
+    const withTemplate = (found: DetectedEmulator): DetectedEmulator => ({
+      ...found,
+      launchCommand: buildLaunchCommand(found.id, found.command, null, ext, ctx.launchOptions),
+    });
     for (const emulatorId of DISC_FALLBACK_PRIORITY) {
       const entry = claiming.find((em) => em.id === emulatorId);
       if (!entry) continue;
       const found = detectEmulatorInstall(entry, ctx.env);
-      if (found) detected.push(found);
+      if (found) detected.push(withTemplate(found));
     }
     for (const entry of claiming) {
       if (DISC_FALLBACK_PRIORITY.includes(entry.id)) continue;
       const found = detectEmulatorInstall(entry, ctx.env);
-      if (found) detected.push(found);
+      if (found) detected.push(withTemplate(found));
     }
     const onlyOption = detected.length === 1 ? detected[0] : null;
     return {
@@ -1420,7 +1697,7 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
       suggestedTitle: baseTitle,
       suggestedSubtitle: `Disc image • ${ext.slice(1).toUpperCase()}`,
       targetPath: filePath,
-      launchArgs: onlyOption?.command,
+      launchArgs: onlyOption ? onlyOption.launchCommand ?? onlyOption.command : undefined,
       detectedEmulators: detected,
       missingEmulators:
         detected.length === 0
@@ -1477,12 +1754,14 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
 
 export function resolvePickedFile(
   filePath: string,
-  defaults: Record<string, string> = {}
+  defaults: Record<string, string> = {},
+  launchOptions: LaunchOptions = {}
 ): FileResolutionResult {
   return resolveWithContext(filePath, {
     env: collectExecutableCandidates(),
     steamGames: scanSteamGames(),
     defaults,
+    launchOptions,
   });
 }
 
@@ -1491,8 +1770,12 @@ export function resolvePickedFile(
 const SCAN_DEPTH_CAP = 12;
 const SCAN_FILE_CAP = 5000;
 
-function collectScanCandidates(rootPath: string): string[] {
+function collectScanCandidates(rootPath: string): {
+  files: string[];
+  ps3Games: Ps3GameFolder[];
+} {
   const candidates: string[] = [];
+  const ps3Games: Ps3GameFolder[] = [];
   const visitedDirs = new Set<string>();
   const stack: { dir: string; depth: number }[] = [{ dir: rootPath, depth: 0 }];
 
@@ -1506,6 +1789,13 @@ function collectScanCandidates(rootPath: string): string[] {
     }
     if (visitedDirs.has(real)) continue;
     visitedDirs.add(real);
+
+    // An extracted PS3 game is one library entry — don't descend into it.
+    const ps3Game = findPs3GameFolder(dir);
+    if (ps3Game) {
+      ps3Games.push(ps3Game);
+      continue;
+    }
 
     let entries: fs.Dirent[];
     try {
@@ -1530,19 +1820,24 @@ function collectScanCandidates(rootPath: string): string[] {
       }
     }
   }
-  return candidates.sort((a, b) => a.localeCompare(b));
+  return {
+    files: candidates.sort((a, b) => a.localeCompare(b)),
+    ps3Games: ps3Games.sort((a, b) => a.gameDir.localeCompare(b.gameDir)),
+  };
 }
 
 export function scanFolder(
   rootPath: string,
-  defaults: Record<string, string> = {}
+  defaults: Record<string, string> = {},
+  launchOptions: LaunchOptions = {}
 ): ScanFolderResult {
   const ctx: ResolveContext = {
     env: collectExecutableCandidates(),
     steamGames: scanSteamGames(),
     defaults,
+    launchOptions,
   };
-  const candidates = collectScanCandidates(rootPath);
+  const { files: candidates, ps3Games } = collectScanCandidates(rootPath);
 
   const consumed = new Set<string>();
   for (const file of candidates) {
@@ -1563,8 +1858,47 @@ export function scanFolder(
 
   const entries: ScanEntry[] = [];
   let skippedCount = 0;
+  let pkgSkippedCount = 0;
+
+  for (const game of ps3Games) {
+    const { chosen, options } = chooseEmulatorForSystem(
+      'ps3',
+      ctx.env,
+      ctx.defaults,
+      ctx.launchOptions,
+      '.bin'
+    );
+    const relativeDir = path
+      .relative(rootPath, path.dirname(game.gameDir))
+      .split(path.sep)
+      .join('/');
+    entries.push({
+      path: game.gameDir,
+      targetPath: game.ebootPath,
+      relativeDir: relativeDir === '.' ? '' : relativeDir,
+      title: ps3GameTitle(game),
+      subtitle: `PlayStation 3 • ${chosen?.name ?? 'RPCS3'}`,
+      kind: 'emulator',
+      systemId: 'ps3',
+      systemName: 'PlayStation 3',
+      identifiedVia: 'header',
+      emulatorOptions: options.map((o) => ({
+        id: o.id,
+        name: o.name,
+        command: o.command,
+        launchCommand: o.launchCommand ?? o.command,
+      })),
+      suggestedEmulatorId: chosen?.id ?? null,
+      ext: '',
+    });
+  }
+
   for (const file of candidates) {
     if (consumed.has(path.resolve(file))) continue;
+    if (path.extname(file).toLowerCase() === '.pkg') {
+      pkgSkippedCount++;
+      continue;
+    }
     const resolution = resolveWithContext(file, ctx);
     if (
       resolution.kind !== 'emulator' &&
@@ -1580,9 +1914,10 @@ export function scanFolder(
       id: o.id,
       name: o.name,
       command: o.command,
+      launchCommand: o.launchCommand ?? o.command,
     }));
     const suggested =
-      emulatorOptions.find((o) => o.command === resolution.launchArgs) ?? null;
+      emulatorOptions.find((o) => o.launchCommand === resolution.launchArgs) ?? null;
     entries.push({
       path: file,
       targetPath: resolution.targetPath,
@@ -1604,13 +1939,15 @@ export function scanFolder(
     rootPath,
     entries,
     skippedCount,
+    pkgSkippedCount,
     systems: SYSTEM_DEFS.map((system) => ({
       systemId: system.id,
       systemName: system.name,
-      options: installedOptionsForSystem(system.id, ctx.env).map((o) => ({
+      options: installedOptionsForSystem(system.id, ctx.env, ctx.launchOptions).map((o) => ({
         id: o.id,
         name: o.name,
         command: o.command,
+        launchCommand: o.launchCommand ?? o.command,
       })),
     })),
   };
@@ -1618,28 +1955,64 @@ export function scanFolder(
 
 /* --- Re-check existing library connections --- */
 
+/** Every command Foldex itself could have stored for a detected emulator. */
+function knownCommandsForEmulator(
+  found: DetectedEmulator
+): Set<string> {
+  const known = new Set<string>([found.command]);
+  const extVariants = ['.gb', '.gbc', '.gba', undefined];
+  for (const system of SYSTEM_DEFS) {
+    if (!system.emulatorIds.includes(found.id)) continue;
+    for (const fullscreen of [false, true]) {
+      for (const ext of extVariants) {
+        known.add(
+          buildLaunchCommand(found.id, found.command, system.id, ext, { fullscreen })
+        );
+      }
+    }
+  }
+  for (const fullscreen of [false, true]) {
+    known.add(buildLaunchCommand(found.id, found.command, null, undefined, { fullscreen }));
+  }
+  return known;
+}
+
 export function recheckEmulatorItems(
   items: { id: string; targetPath?: string; launchArgs?: string }[],
-  defaults: Record<string, string> = {}
+  defaults: Record<string, string> = {},
+  launchOptions: LaunchOptions = {}
 ): RecheckProposal[] {
   const env = collectExecutableCandidates();
-  const allDetectedCommands = new Set<string>();
+  const knownByEmulator = new Map<string, Set<string>>();
+  const allKnownCommands = new Set<string>();
   for (const entry of EMULATOR_CATALOG) {
     const found = detectEmulatorInstall(entry, env);
-    if (found) allDetectedCommands.add(found.command);
+    if (!found) continue;
+    const known = knownCommandsForEmulator(found);
+    knownByEmulator.set(found.id, known);
+    for (const command of known) allKnownCommands.add(command);
   }
 
   const proposals: RecheckProposal[] = [];
   for (const item of items) {
     const target = item.targetPath?.trim();
     if (!target || target.startsWith('steam://') || !fs.existsSync(target)) continue;
+    // PS3 .pkg entries are install-only; there is no boot command to propose.
+    if (path.extname(target).toLowerCase() === '.pkg') continue;
     const identification = identifySystem(target);
     if (!identification.systemId) continue;
-    const { chosen } = chooseEmulatorForSystem(identification.systemId, env, defaults);
+    const { chosen } = chooseEmulatorForSystem(
+      identification.systemId,
+      env,
+      defaults,
+      launchOptions,
+      path.extname(target).toLowerCase()
+    );
     if (!chosen) continue;
+    const proposed = chosen.launchCommand ?? chosen.command;
     const current = (item.launchArgs ?? '').trim();
-    if (current === chosen.command) continue;
-    const isManual = current.length > 0 && !allDetectedCommands.has(current);
+    if (current === proposed) continue;
+    const isManual = current.length > 0 && !allKnownCommands.has(current);
     if (isManual) continue;
     proposals.push({
       itemId: item.id,
@@ -1647,8 +2020,9 @@ export function recheckEmulatorItems(
       systemName: SYSTEM_BY_ID.get(identification.systemId)?.name ?? identification.systemId,
       identifiedVia: identification.via,
       currentCommand: current,
-      proposedCommand: chosen.command,
+      proposedCommand: proposed,
       proposedEmulatorName: chosen.name,
+      templateOnly: current.length > 0 && (knownByEmulator.get(chosen.id)?.has(current) ?? false),
     });
   }
   return proposals;

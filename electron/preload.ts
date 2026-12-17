@@ -21,15 +21,17 @@ contextBridge.exposeInMainWorld('foldex', {
   saveState: (state: unknown) => ipcRenderer.invoke('foldex:save-state', state),
   pickFile: (options: { title?: string; filters?: FileFilter[]; multi?: boolean }) =>
     ipcRenderer.invoke('foldex:pick-file', options),
-  resolveFile: (filePath: string, defaults?: Record<string, string>) =>
-    ipcRenderer.invoke('foldex:resolve-file', filePath, defaults),
-  scanFolder: (defaults?: Record<string, string>) =>
-    ipcRenderer.invoke('foldex:scan-folder', defaults),
-  listEmulatorSystems: () => ipcRenderer.invoke('foldex:list-emulator-systems'),
+  resolveFile: (filePath: string, defaults?: Record<string, string>, launchFullscreen?: boolean) =>
+    ipcRenderer.invoke('foldex:resolve-file', filePath, defaults, launchFullscreen),
+  scanFolder: (defaults?: Record<string, string>, launchFullscreen?: boolean) =>
+    ipcRenderer.invoke('foldex:scan-folder', defaults, launchFullscreen),
+  listEmulatorSystems: (launchFullscreen?: boolean) =>
+    ipcRenderer.invoke('foldex:list-emulator-systems', launchFullscreen),
   recheckEmulators: (
     items: { id: string; targetPath?: string; launchArgs?: string }[],
-    defaults?: Record<string, string>
-  ) => ipcRenderer.invoke('foldex:recheck-emulators', items, defaults),
+    defaults?: Record<string, string>,
+    launchFullscreen?: boolean
+  ) => ipcRenderer.invoke('foldex:recheck-emulators', items, defaults, launchFullscreen),
   scanSteam: () => ipcRenderer.invoke('foldex:scan-steam'),
   listProtons: () => ipcRenderer.invoke('foldex:list-protons'),
   openExternal: (url: string) => ipcRenderer.invoke('foldex:open-external', url),

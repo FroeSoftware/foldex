@@ -39,6 +39,8 @@ interface SettingsModalProps {
   emulatorSystems: SystemEmulatorOptionsInfo[];
   emulatorDefaults: Record<string, string>;
   onUpdateEmulatorDefault: (systemId: string, emulatorId: string) => void;
+  launchFullscreen: boolean;
+  onUpdateLaunchFullscreen: (fullscreen: boolean) => void;
   onRecheckEmulators: () => void;
 }
 
@@ -79,6 +81,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   emulatorSystems,
   emulatorDefaults,
   onUpdateEmulatorDefault,
+  launchFullscreen,
+  onUpdateLaunchFullscreen,
   onRecheckEmulators,
 }) => {
   const [section, setSection] = React.useState<
@@ -638,6 +642,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'emulators' && (
               <>
+                <div className="pref-group-label">Launching</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">Launch Emulators Fullscreen</div>
+                      <div className="pref-desc">
+                        Adds each emulator's fullscreen flag to launch commands for new imports
+                        and re-checked items. Existing items update when you run Re-check below —
+                        flipping this switch doesn't rewrite them on its own.
+                      </div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={launchFullscreen}
+                        onChange={(e) => onUpdateLaunchFullscreen(e.target.checked)}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+                </div>
+
                 <div className="pref-group-label">Default Emulator per System</div>
                 <div className="pref-card">
                   {emulatorSystems.length === 0 && (

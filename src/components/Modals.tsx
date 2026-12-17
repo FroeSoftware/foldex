@@ -341,6 +341,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
   const [protonDir, setProtonDir] = useState('');
   const [protons, setProtons] = useState<ProtonVersionInfo[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [installOnly, setInstallOnly] = useState(false);
   const [detectedEmulators, setDetectedEmulators] = useState<DetectedEmulatorInfo[]>([]);
   const [missingEmulators, setMissingEmulators] = useState<MissingEmulatorInfo[]>([]);
   const [fetchingCover, setFetchingCover] = useState(false);
@@ -357,6 +358,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
       setExeRunner(editing?.exeRunner ?? 'wine');
       setProtonDir(editing?.protonDir ?? '');
       setStatusMessage(null);
+      setInstallOnly(false);
       setDetectedEmulators([]);
       setMissingEmulators([]);
       setFetchingCover(false);
@@ -376,6 +378,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
     setDetectedEmulators(res.detectedEmulators);
     setMissingEmulators(res.missingEmulators);
     setStatusMessage(res.statusMessage ?? null);
+    setInstallOnly(res.installOnly === true);
     if (!title.trim()) {
       setTitle(res.suggestedTitle);
     }
@@ -616,8 +619,8 @@ export const ItemModal: React.FC<ItemModalProps> = ({
             )}
 
             {statusMessage && missingEmulators.length === 0 && (
-              <div className="resolve-banner ok">
-                <CheckCircle2 size={15} />
+              <div className={`resolve-banner ${installOnly ? 'warn' : 'ok'}`}>
+                {installOnly ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}
                 <span>{statusMessage}</span>
               </div>
             )}
@@ -629,8 +632,8 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                   <button
                     key={`${em.id}-${em.source}`}
                     type="button"
-                    className={`emu-chip ${launchArgs === em.command ? 'active' : ''}`}
-                    onClick={() => setLaunchArgs(em.command)}
+                    className={`emu-chip ${launchArgs === (em.launchCommand ?? em.command) ? 'active' : ''}`}
+                    onClick={() => setLaunchArgs(em.launchCommand ?? em.command)}
                   >
                     {em.name}
                   </button>
