@@ -175,7 +175,7 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="dialog-card" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-header">
-          <h3>{editing ? 'Edit Subsection' : 'New Subsection Folder'}</h3>
+          <h3>{editing ? 'Edit Subsection' : 'New Subsection'}</h3>
           <button type="button" className="close-x-btn" onClick={onClose}>
             <X size={16} />
           </button>

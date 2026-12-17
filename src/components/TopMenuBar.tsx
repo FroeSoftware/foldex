@@ -28,6 +28,7 @@ interface TopMenuBarProps {
   onAddSubsection: () => void;
   onAddTab: () => void;
   onScanSteam: () => void;
+  onScanFolder: () => void;
 }
 
 type OpenMenu = 'library' | 'settings' | 'view' | null;
@@ -46,6 +47,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onAddSubsection,
   onAddTab,
   onScanSteam,
+  onScanFolder,
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -105,7 +107,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <FolderPlus size={15} />
-                  <span>New Subsection Folder…</span>
+                  <span>New Subsection…</span>
                 </button>
                 <button
                   type="button"
@@ -129,6 +131,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 >
                   <Plus size={15} />
                   <span>Scan Installed Steam Games</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onScanFolder();
+                  }}
+                >
+                  <FolderPlus size={15} />
+                  <span>Scan Folder…</span>
                 </button>
               </div>
             )}

@@ -188,7 +188,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
             }
           >
             <FolderPlus size={15} />
-            <span>+ Subsection</span>
+            <span>+ New Subsection</span>
           </button>
           <button
             type="button"
@@ -198,7 +198,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
             title="Remove a subsection folder"
           >
             <FolderMinus size={15} />
-            <span>{removeSubMode ? 'Cancel' : '- Subsection'}</span>
+            <span>{removeSubMode ? 'Cancel' : 'Remove…'}</span>
           </button>
           <button type="button" className="toolbar-btn primary" onClick={onAddItem}>
             <Plus size={15} />
@@ -232,7 +232,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
           <p>
             {searchQuery.trim()
               ? 'Try clearing the search bar or switching tabs.'
-              : 'Use "+ Subsection" to create collection folders or "Add Item" to add covers and executables.'}
+              : 'Use "New Subsection" to create collection folders or "Add Item" to add covers and executables.'}
           </p>
           {!searchQuery.trim() && (
             <div className="empty-cta-row">

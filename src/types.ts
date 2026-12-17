@@ -122,6 +122,8 @@ export interface FoldexState {
   display: DisplaySettings;
   trim: TrimSettings;
   audio: AudioSettings;
+  /** Preferred emulator per system: systemId -> emulator catalog id. */
+  emulatorDefaults?: Record<string, string>;
 }
 
 export interface DetectedEmulatorInfo {
@@ -150,6 +152,54 @@ export interface FileResolutionInfo {
   detectedEmulators: DetectedEmulatorInfo[];
   missingEmulators: MissingEmulatorInfo[];
   statusMessage?: string;
+  systemId?: string;
+  systemName?: string;
+  identifiedVia?: 'extension' | 'header' | 'folder' | 'unknown';
+}
+
+export interface EmulatorOptionInfo {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export interface SystemEmulatorOptionsInfo {
+  systemId: string;
+  systemName: string;
+  options: EmulatorOptionInfo[];
+}
+
+export interface ScanEntryInfo {
+  path: string;
+  targetPath: string;
+  relativeDir: string;
+  title: string;
+  subtitle?: string;
+  kind: 'emulator' | 'exe' | 'movie' | 'music' | 'steam';
+  systemId: string | null;
+  systemName?: string;
+  identifiedVia: 'extension' | 'header' | 'folder' | 'unknown';
+  emulatorOptions: EmulatorOptionInfo[];
+  suggestedEmulatorId: string | null;
+  ext: string;
+  coverImage?: string;
+}
+
+export interface ScanFolderResultInfo {
+  rootPath: string;
+  entries: ScanEntryInfo[];
+  skippedCount: number;
+  systems: SystemEmulatorOptionsInfo[];
+}
+
+export interface RecheckProposalInfo {
+  itemId: string;
+  systemId: string;
+  systemName: string;
+  identifiedVia: 'extension' | 'header' | 'folder' | 'unknown';
+  currentCommand: string;
+  proposedCommand: string;
+  proposedEmulatorName: string;
 }
 
 export interface SteamGameDetected {
@@ -178,7 +228,18 @@ declare global {
         filters?: { name: string; extensions: string[] }[];
         multi?: boolean;
       }) => Promise<string[]>;
-      resolveFile: (filePath: string) => Promise<FileResolutionInfo>;
+      resolveFile: (
+        filePath: string,
+        defaults?: Record<string, string>
+      ) => Promise<FileResolutionInfo>;
+      scanFolder: (
+        defaults?: Record<string, string>
+      ) => Promise<ScanFolderResultInfo | null>;
+      listEmulatorSystems: () => Promise<SystemEmulatorOptionsInfo[]>;
+      recheckEmulators: (
+        items: { id: string; targetPath?: string; launchArgs?: string }[],
+        defaults?: Record<string, string>
+      ) => Promise<RecheckProposalInfo[]>;
       scanSteam: () => Promise<SteamGameDetected[]>;
       listProtons: () => Promise<ProtonVersionInfo[]>;
       openExternal: (url: string) => Promise<{ ok: boolean }>;

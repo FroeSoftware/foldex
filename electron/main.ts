@@ -3,7 +3,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
-import { detectProtonVersions, resolvePickedFile, scanSteamGames } from './resolvers';
+import {
+  detectProtonVersions,
+  listEmulatorSystems,
+  recheckEmulatorItems,
+  resolvePickedFile,
+  scanFolder,
+  scanSteamGames,
+} from './resolvers';
 import { fetchCoverArt } from './coverFetcher';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
@@ -221,9 +228,39 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle('foldex:resolve-file', async (_event, filePath: string) => {
-    return resolvePickedFile(filePath);
+  ipcMain.handle(
+    'foldex:resolve-file',
+    async (_event, filePath: string, defaults?: Record<string, string>) => {
+      return resolvePickedFile(filePath, defaults ?? {});
+    }
+  );
+
+  ipcMain.handle(
+    'foldex:scan-folder',
+    async (_event, defaults?: Record<string, string>) => {
+      const res = await dialog.showOpenDialog({
+        title: 'Select Folder to Scan',
+        properties: ['openDirectory'],
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return scanFolder(res.filePaths[0], defaults ?? {});
+    }
+  );
+
+  ipcMain.handle('foldex:list-emulator-systems', async () => {
+    return listEmulatorSystems();
   });
+
+  ipcMain.handle(
+    'foldex:recheck-emulators',
+    async (
+      _event,
+      items: { id: string; targetPath?: string; launchArgs?: string }[],
+      defaults?: Record<string, string>
+    ) => {
+      return recheckEmulatorItems(items ?? [], defaults ?? {});
+    }
+  );
 
   ipcMain.handle('foldex:scan-steam', async () => {
     return scanSteamGames();

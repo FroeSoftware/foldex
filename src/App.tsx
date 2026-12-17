@@ -5,9 +5,12 @@ import {
   FileResolutionInfo,
   FoldexState,
   LibraryEntry,
+  RecheckProposalInfo,
   RecentEntry,
+  ScanFolderResultInfo,
   SourceType,
   SubsectionItem,
+  SystemEmulatorOptionsInfo,
   TabItem,
   TrimColorOption,
   TrimSettings,
@@ -19,6 +22,12 @@ import { LibraryGrid } from './components/LibraryGrid';
 import { MiniAudioBar } from './components/MiniAudioBar';
 import { SettingsModal } from './components/SettingsModal';
 import { ConfirmDialog, ItemModal, SubsectionModal, TabModal } from './components/Modals';
+import {
+  RecheckModal,
+  ScanImportChoice,
+  ScanPreviewEntry,
+  ScanPreviewModal,
+} from './components/ScanPreviewModal';
 
 function reorderByIds<T extends { id: string; order: number }>(
   list: T[],
@@ -106,6 +115,12 @@ export const App: React.FC = () => {
   const [editingSub, setEditingSub] = useState<SubsectionItem | null>(null);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<LibraryEntry | null>(null);
+  const [scanResult, setScanResult] = useState<ScanFolderResultInfo | null>(null);
+  const [scanEntries, setScanEntries] = useState<ScanPreviewEntry[]>([]);
+  const [scanOpen, setScanOpen] = useState(false);
+  const [recheckProposals, setRecheckProposals] = useState<RecheckProposalInfo[]>([]);
+  const [recheckOpen, setRecheckOpen] = useState(false);
+  const [emulatorSystems, setEmulatorSystems] = useState<SystemEmulatorOptionsInfo[]>([]);
 
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -578,13 +593,202 @@ export const App: React.FC = () => {
     });
     const filePath = files?.[0];
     if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(filePath);
+    return window.foldex.resolveFile(filePath, state.emulatorDefaults ?? {});
   };
 
   const resolveExistingPath = async (filePath: string): Promise<FileResolutionInfo | null> => {
     if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(filePath);
+    return window.foldex.resolveFile(filePath, state.emulatorDefaults ?? {});
   };
+
+  const tabForScanKind = (kind: ScanPreviewEntry['kind']): TabItem => {
+    const findTab = (id: string, name: string) =>
+      state.tabs.find((t) => t.id === id || t.name.toLowerCase() === name);
+    if (kind === 'movie') {
+      const showsTab = findTab('shows', 'shows');
+      if (showsTab && activeTab.id === showsTab.id) return showsTab;
+      return findTab('movies', 'movies') ?? activeTab;
+    }
+    if (kind === 'music') return findTab('music', 'music') ?? activeTab;
+    return findTab('games', 'games') ?? activeTab;
+  };
+
+  const handleScanFolder = async () => {
+    if (!window.foldex) return;
+    const result = await window.foldex.scanFolder(state.emulatorDefaults ?? {});
+    if (!result) return;
+    const existingTargets = new Set(
+      state.items.map((i) => i.targetPath?.trim().toLowerCase()).filter(Boolean)
+    );
+    const enriched: ScanPreviewEntry[] = result.entries.map((entry) => {
+      const tab = tabForScanKind(entry.kind);
+      return {
+        ...entry,
+        tabId: tab.id,
+        tabName: tab.name,
+        duplicate: existingTargets.has(entry.targetPath.trim().toLowerCase()),
+      };
+    });
+    setScanResult(result);
+    setScanEntries(enriched);
+    setScanOpen(true);
+  };
+
+  const handleImportScan = (choices: ScanImportChoice[], mirrorFolders: boolean) => {
+    if (choices.length === 0) return;
+    const now = Date.now();
+    const newSubsections: SubsectionItem[] = [];
+    const subsectionByKey = new Map<string, string>();
+    for (const sub of state.subsections) {
+      subsectionByKey.set(`${sub.tabId}|${sub.parentId ?? ''}|${sub.name.toLowerCase()}`, sub.id);
+    }
+
+    const ensureSubsectionPath = (tabId: string, relativeDir: string): string | null => {
+      if (!mirrorFolders || !relativeDir) return null;
+      let parentId: string | null = null;
+      for (const segment of relativeDir.split('/').filter(Boolean)) {
+        const key = `${tabId}|${parentId ?? ''}|${segment.toLowerCase()}`;
+        const existingId = subsectionByKey.get(key);
+        if (existingId) {
+          parentId = existingId;
+          continue;
+        }
+        const siblings = [...state.subsections, ...newSubsections].filter(
+          (s) => s.tabId === tabId && (s.parentId ?? null) === parentId
+        );
+        const created: SubsectionItem = {
+          id: `sub-scan-${now}-${newSubsections.length}`,
+          tabId,
+          parentId,
+          name: segment,
+          order: siblings.length,
+          createdAt: now + newSubsections.length,
+        };
+        newSubsections.push(created);
+        subsectionByKey.set(key, created.id);
+        parentId = created.id;
+      }
+      return parentId;
+    };
+
+    const orderCounters = new Map<string, number>();
+    const nextOrder = (tabId: string, subsectionId: string | null): number => {
+      const key = `${tabId}|${subsectionId ?? ''}`;
+      const current =
+        orderCounters.get(key) ??
+        state.items.filter((i) => i.tabId === tabId && i.subsectionId === subsectionId).length;
+      orderCounters.set(key, current + 1);
+      return current;
+    };
+
+    const newItems: LibraryEntry[] = choices.map((choice, idx) => {
+      const { entry } = choice;
+      const subsectionId = ensureSubsectionPath(entry.tabId, entry.relativeDir);
+      const sourceType: SourceType =
+        entry.kind === 'emulator'
+          ? 'emulator'
+          : entry.kind === 'exe'
+            ? 'exe'
+            : entry.kind === 'steam'
+              ? 'steam'
+              : entry.kind === 'music'
+                ? 'music'
+                : entry.tabId === 'shows'
+                  ? 'show'
+                  : 'movie';
+      const emulatorName = entry.emulatorOptions.find(
+        (o) => o.id === choice.emulatorId
+      )?.name;
+      const subtitle =
+        entry.kind === 'emulator'
+          ? `${entry.systemName ?? 'Emulator'}${emulatorName ? ` • ${emulatorName}` : ''}`
+          : entry.subtitle;
+      return {
+        id: `item-scan-${now}-${idx}`,
+        tabId: entry.tabId,
+        subsectionId,
+        title: entry.title,
+        subtitle,
+        sourceType,
+        coverImage: entry.coverImage,
+        targetPath: entry.targetPath,
+        launchArgs: entry.kind === 'emulator' ? choice.emulatorCommand || undefined : undefined,
+        exeRunner: entry.kind === 'exe' ? 'wine' : undefined,
+        order: nextOrder(entry.tabId, subsectionId),
+        createdAt: now + idx,
+      };
+    });
+
+    setState((prev) => ({
+      ...prev,
+      subsections: [...prev.subsections, ...newSubsections],
+      items: [...prev.items, ...newItems],
+    }));
+    setScanOpen(false);
+    const skipped = scanResult?.skippedCount ?? 0;
+    showToast(
+      `Imported ${newItems.length} item(s) from folder scan${skipped > 0 ? ` • ${skipped} unrecognized file(s) skipped` : ''}.`
+    );
+
+    if (state.display.autoFetchCovers !== false) {
+      void (async () => {
+        for (const item of newItems) {
+          if (needsAutoCover(item)) {
+            const tab = state.tabs.find((t) => t.id === item.tabId);
+            await fetchAndApplyCover(
+              item.id,
+              item.title,
+              coverKindFor(item.tabId, tab?.name, item.sourceType)
+            );
+          }
+        }
+      })();
+    }
+  };
+
+  const handleRecheckEmulators = async () => {
+    if (!window.foldex) return;
+    const emulatorItems = state.items
+      .filter((i) => i.sourceType === 'emulator')
+      .map((i) => ({ id: i.id, targetPath: i.targetPath, launchArgs: i.launchArgs }));
+    const proposals = await window.foldex.recheckEmulators(
+      emulatorItems,
+      state.emulatorDefaults ?? {}
+    );
+    setRecheckProposals(proposals ?? []);
+    setRecheckOpen(true);
+  };
+
+  const handleApplyRecheck = (proposals: RecheckProposalInfo[]) => {
+    const byId = new Map(proposals.map((p) => [p.itemId, p]));
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => {
+        const proposal = byId.get(item.id);
+        return proposal ? { ...item, launchArgs: proposal.proposedCommand } : item;
+      }),
+    }));
+    setRecheckOpen(false);
+    showToast(`Updated ${proposals.length} emulator connection(s).`);
+  };
+
+  const handleEmulatorDefaultChange = (systemId: string, emulatorId: string) => {
+    setState((prev) => ({
+      ...prev,
+      emulatorDefaults: { ...(prev.emulatorDefaults ?? {}), [systemId]: emulatorId },
+    }));
+  };
+
+  useEffect(() => {
+    if (!settingsOpen || !window.foldex) return;
+    let active = true;
+    window.foldex.listEmulatorSystems().then((systems) => {
+      if (active) setEmulatorSystems(systems ?? []);
+    });
+    return () => {
+      active = false;
+    };
+  }, [settingsOpen]);
 
   const handleScanSteam = async () => {
     if (!window.foldex) return;
@@ -802,6 +1006,7 @@ export const App: React.FC = () => {
           }}
           onAddTab={() => setTabModalOpen(true)}
           onScanSteam={handleScanSteam}
+          onScanFolder={handleScanFolder}
         />
 
         <div className="workspace-body">
@@ -955,6 +1160,10 @@ export const App: React.FC = () => {
         }}
         onAddAudioTracks={handleAddAudioTracks}
         onPickBackgroundFile={handlePickBackgroundFile}
+        emulatorSystems={emulatorSystems}
+        emulatorDefaults={state.emulatorDefaults ?? {}}
+        onUpdateEmulatorDefault={handleEmulatorDefaultChange}
+        onRecheckEmulators={handleRecheckEmulators}
       />
 
       <TabModal
@@ -984,6 +1193,23 @@ export const App: React.FC = () => {
         onOpenExternal={(url) => window.foldex?.openExternal(url)}
         onFetchCover={handleFetchCover}
         onSave={handleSaveItem}
+      />
+
+      <ScanPreviewModal
+        open={scanOpen}
+        result={scanResult}
+        entries={scanEntries}
+        onClose={() => setScanOpen(false)}
+        onDefaultsChange={handleEmulatorDefaultChange}
+        onImport={handleImportScan}
+      />
+
+      <RecheckModal
+        open={recheckOpen}
+        proposals={recheckProposals}
+        itemTitles={Object.fromEntries(state.items.map((i) => [i.id, i.title]))}
+        onClose={() => setRecheckOpen(false)}
+        onApply={handleApplyRecheck}
       />
 
       <ConfirmDialog

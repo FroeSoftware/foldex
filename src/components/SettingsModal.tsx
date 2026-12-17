@@ -17,6 +17,7 @@ import {
   BaseMode,
   CardSize,
   DisplaySettings,
+  SystemEmulatorOptionsInfo,
   TrimColorOption,
   TrimSettings,
   VisualStyle,
@@ -35,6 +36,10 @@ interface SettingsModalProps {
   onUpdateAudio: (patch: Partial<AudioSettings>) => void;
   onAddAudioTracks: () => void;
   onPickBackgroundFile: (kind: 'image' | 'live') => void;
+  emulatorSystems: SystemEmulatorOptionsInfo[];
+  emulatorDefaults: Record<string, string>;
+  onUpdateEmulatorDefault: (systemId: string, emulatorId: string) => void;
+  onRecheckEmulators: () => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -71,10 +76,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateAudio,
   onAddAudioTracks,
   onPickBackgroundFile,
+  emulatorSystems,
+  emulatorDefaults,
+  onUpdateEmulatorDefault,
+  onRecheckEmulators,
 }) => {
-  const [section, setSection] = React.useState<'display' | 'trim' | 'audio' | 'about'>(
-    initialSection
-  );
+  const [section, setSection] = React.useState<
+    'display' | 'trim' | 'audio' | 'emulators' | 'about'
+  >(initialSection);
 
   React.useEffect(() => {
     if (open) setSection(initialSection);
@@ -121,6 +130,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button
               type="button"
+              className={`settings-nav-item ${section === 'emulators' ? 'active' : ''}`}
+              onClick={() => setSection('emulators')}
+            >
+              <Sparkles size={17} />
+              <span>Emulators</span>
+            </button>
+            <button
+              type="button"
               className={`settings-nav-item ${section === 'about' ? 'active' : ''}`}
               onClick={() => setSection('about')}
             >
@@ -140,7 +157,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? 'Window & UI Trim'
                   : section === 'audio'
                     ? 'Audio & Menu Music'
-                    : 'About Foldex'}
+                    : section === 'emulators'
+                      ? 'Emulator Defaults'
+                      : 'About Foldex'}
             </h2>
             <button type="button" className="close-x-btn" onClick={onClose} aria-label="Close Settings">
               <X size={18} />
@@ -613,6 +632,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       );
                     })
                   )}
+                </div>
+              </>
+            )}
+
+            {section === 'emulators' && (
+              <>
+                <div className="pref-group-label">Default Emulator per System</div>
+                <div className="pref-card">
+                  {emulatorSystems.length === 0 && (
+                    <div className="pref-row">
+                      <div>
+                        <div className="pref-title">Scanning for installed emulators…</div>
+                        <div className="pref-desc">
+                          Foldex checks Snap, Flatpak, AppImage, and system installs.
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {emulatorSystems.map((system) => (
+                    <div key={system.systemId} className="pref-row">
+                      <div>
+                        <div className="pref-title">{system.systemName}</div>
+                        <div className="pref-desc">
+                          {system.options.length > 0
+                            ? `${system.options.length} installed`
+                            : 'No emulator installed'}
+                        </div>
+                      </div>
+                      <select
+                        className="ubuntu-select"
+                        value={emulatorDefaults[system.systemId] ?? ''}
+                        disabled={system.options.length === 0}
+                        onChange={(e) =>
+                          onUpdateEmulatorDefault(system.systemId, e.target.value)
+                        }
+                        aria-label={`Default emulator for ${system.systemName}`}
+                      >
+                        <option value="">Automatic (recommended)</option>
+                        {system.options.map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="pref-group-label">Existing Library</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">Re-check Emulator Connections</div>
+                      <div className="pref-desc">
+                        Re-identify every emulator item's system and preview any connection
+                        changes before applying. Hand-typed custom commands are never changed.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="ubuntu-btn primary"
+                      onClick={onRecheckEmulators}
+                    >
+                      Re-check…
+                    </button>
+                  </div>
                 </div>
               </>
             )}

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 export interface SteamGameInfo {
@@ -44,6 +45,8 @@ export interface MissingEmulatorPrompt {
   description: string;
 }
 
+export type IdentifiedVia = 'extension' | 'header' | 'folder' | 'unknown';
+
 export interface FileResolutionResult {
   kind: 'steam' | 'emulator' | 'exe' | 'movie' | 'music' | 'native' | 'unknown';
   sourceType: 'steam' | 'emulator' | 'exe' | 'movie' | 'music' | 'native' | 'custom';
@@ -55,6 +58,72 @@ export interface FileResolutionResult {
   detectedEmulators: DetectedEmulator[];
   missingEmulators: MissingEmulatorPrompt[];
   statusMessage?: string;
+  systemId?: string;
+  systemName?: string;
+  identifiedVia?: IdentifiedVia;
+}
+
+export interface SystemDef {
+  id: string;
+  name: string;
+  /** Extensions only this system uses — identification is certain. */
+  uniqueExtensions: string[];
+  /** Disc/container extensions shared with other systems — need header/folder ID. */
+  sharedExtensions: string[];
+  /** Catalog emulator ids in preference order: dedicated emulators first, frontends last. */
+  emulatorIds: string[];
+  /** Lowercase folder-name keywords used as an identification hint. */
+  folderKeywords: string[];
+}
+
+export interface SystemIdentification {
+  systemId: string | null;
+  via: IdentifiedVia;
+}
+
+export interface EmulatorOption {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export interface SystemEmulatorOptions {
+  systemId: string;
+  systemName: string;
+  options: EmulatorOption[];
+}
+
+export interface ScanEntry {
+  path: string;
+  targetPath: string;
+  relativeDir: string;
+  title: string;
+  subtitle?: string;
+  kind: 'emulator' | 'exe' | 'movie' | 'music' | 'steam';
+  systemId: string | null;
+  systemName?: string;
+  identifiedVia: IdentifiedVia;
+  emulatorOptions: EmulatorOption[];
+  suggestedEmulatorId: string | null;
+  ext: string;
+  coverImage?: string;
+}
+
+export interface ScanFolderResult {
+  rootPath: string;
+  entries: ScanEntry[];
+  skippedCount: number;
+  systems: SystemEmulatorOptions[];
+}
+
+export interface RecheckProposal {
+  itemId: string;
+  systemId: string;
+  systemName: string;
+  identifiedVia: IdentifiedVia;
+  currentCommand: string;
+  proposedCommand: string;
+  proposedEmulatorName: string;
 }
 
 export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
@@ -79,7 +148,7 @@ export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
   {
     id: 'azaharplus',
     name: 'AzaharPlus',
-    extensions: ['.3ds', '.3dsx', '.cia', '.cxi', '.cci', '.app'],
+    extensions: ['.3ds', '.3dsx', '.cia', '.cxi', '.cci'],
     website: 'https://github.com/AzaharPlus/AzaharPlus/releases',
     description: 'Nintendo 3DS emulator fork',
     binaryPatterns: ['azaharplus', 'azahar-plus', 'azahar_plus'],
@@ -88,7 +157,7 @@ export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
   {
     id: 'azahar',
     name: 'Azahar / Citra',
-    extensions: ['.3ds', '.3dsx', '.cia', '.cxi', '.cci', '.app'],
+    extensions: ['.3ds', '.3dsx', '.cia', '.cxi', '.cci'],
     website: 'https://azahar-emu.org/',
     description: 'Nintendo 3DS emulator',
     binaryPatterns: ['azahar', 'lime3ds', 'citra', 'citra-qt'],
@@ -235,6 +304,166 @@ export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
     flatpakIds: ['org.libretro.RetroArch'],
   },
 ];
+
+const DISC_EXTENSIONS = ['.iso', '.bin', '.cue', '.chd', '.cso', '.gz'];
+
+export const SYSTEM_DEFS: SystemDef[] = [
+  {
+    id: 'switch',
+    name: 'Nintendo Switch',
+    uniqueExtensions: ['.nsp', '.xci', '.nca', '.nro'],
+    sharedExtensions: [],
+    emulatorIds: ['eden', 'ryubing'],
+    folderKeywords: ['switch', 'nintendo switch'],
+  },
+  {
+    id: '3ds',
+    name: 'Nintendo 3DS',
+    uniqueExtensions: ['.3ds', '.3dsx', '.cia', '.cxi', '.cci'],
+    sharedExtensions: [],
+    emulatorIds: ['azaharplus', 'azahar'],
+    folderKeywords: ['3ds', 'nintendo 3ds'],
+  },
+  {
+    id: 'gamecube',
+    name: 'GameCube',
+    uniqueExtensions: ['.gcz', '.ciso'],
+    sharedExtensions: ['.iso', '.rvz', '.dol', '.elf', '.chd'],
+    emulatorIds: ['dolphin', 'retroarch'],
+    folderKeywords: ['gamecube', 'game cube', 'ngc', 'gcn'],
+  },
+  {
+    id: 'wii',
+    name: 'Wii',
+    uniqueExtensions: ['.wbfs', '.wad'],
+    sharedExtensions: ['.iso', '.rvz', '.dol', '.elf', '.chd'],
+    emulatorIds: ['dolphin', 'retroarch'],
+    folderKeywords: ['wii'],
+  },
+  {
+    id: 'n64',
+    name: 'Nintendo 64',
+    uniqueExtensions: ['.n64', '.z64', '.v64'],
+    sharedExtensions: [],
+    emulatorIds: ['mupen64plus', 'ares', 'retroarch'],
+    folderKeywords: ['n64', 'nintendo 64'],
+  },
+  {
+    id: 'snes',
+    name: 'Super Nintendo',
+    uniqueExtensions: ['.sfc', '.smc', '.swc', '.fig'],
+    sharedExtensions: [],
+    emulatorIds: ['snes9x', 'ares', 'retroarch'],
+    folderKeywords: ['snes', 'super nintendo', 'super famicom'],
+  },
+  {
+    id: 'nes',
+    name: 'NES',
+    uniqueExtensions: ['.nes'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['nes', 'famicom'],
+  },
+  {
+    id: 'gb',
+    name: 'Game Boy / GBA',
+    uniqueExtensions: ['.gb', '.gbc', '.gba'],
+    sharedExtensions: [],
+    emulatorIds: ['mgba', 'ares', 'retroarch'],
+    folderKeywords: ['game boy', 'gameboy', 'gba', 'gbc'],
+  },
+  {
+    id: 'ds',
+    name: 'Nintendo DS',
+    uniqueExtensions: ['.nds', '.dsi'],
+    sharedExtensions: [],
+    emulatorIds: ['melonds', 'retroarch'],
+    folderKeywords: ['nds', 'nintendo ds', 'ds roms'],
+  },
+  {
+    id: 'ps1',
+    name: 'PlayStation 1',
+    uniqueExtensions: [],
+    sharedExtensions: ['.iso', '.bin', '.cue', '.chd', '.m3u'],
+    emulatorIds: ['duckstation', 'retroarch'],
+    folderKeywords: ['ps1', 'psx', 'playstation 1', 'playstation'],
+  },
+  {
+    id: 'ps2',
+    name: 'PlayStation 2',
+    uniqueExtensions: [],
+    sharedExtensions: ['.iso', '.bin', '.cue', '.chd', '.cso', '.gz'],
+    emulatorIds: ['pcsx2', 'retroarch'],
+    folderKeywords: ['ps2', 'playstation 2'],
+  },
+  {
+    id: 'psp',
+    name: 'PSP',
+    uniqueExtensions: ['.pbp'],
+    sharedExtensions: ['.iso', '.cso', '.chd'],
+    emulatorIds: ['ppsspp', 'retroarch'],
+    folderKeywords: ['psp'],
+  },
+  {
+    id: 'ps3',
+    name: 'PlayStation 3',
+    uniqueExtensions: ['.pkg'],
+    sharedExtensions: [],
+    emulatorIds: ['rpcs3'],
+    folderKeywords: ['ps3', 'playstation 3'],
+  },
+  {
+    id: 'wiiu',
+    name: 'Wii U',
+    uniqueExtensions: ['.wua', '.wux', '.wud', '.rpx'],
+    sharedExtensions: [],
+    emulatorIds: ['cemu'],
+    folderKeywords: ['wii u', 'wiiu'],
+  },
+  {
+    id: 'genesis',
+    name: 'Genesis / Mega Drive',
+    uniqueExtensions: ['.md', '.gen'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['genesis', 'mega drive', 'megadrive'],
+  },
+  {
+    id: 'sms',
+    name: 'Master System',
+    uniqueExtensions: ['.sms'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['master system', 'sms'],
+  },
+  {
+    id: 'gg',
+    name: 'Game Gear',
+    uniqueExtensions: ['.gg'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['game gear'],
+  },
+  {
+    id: 'pce',
+    name: 'PC Engine / TurboGrafx',
+    uniqueExtensions: ['.pce'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['pc engine', 'turbografx', 'tg16'],
+  },
+  {
+    id: 'ngp',
+    name: 'Neo Geo Pocket',
+    uniqueExtensions: ['.ngp'],
+    sharedExtensions: [],
+    emulatorIds: ['ares', 'retroarch'],
+    folderKeywords: ['neo geo pocket', 'ngp', 'ngpc'],
+  },
+];
+
+const SYSTEM_BY_ID = new Map(SYSTEM_DEFS.map((s) => [s.id, s]));
+const CATALOG_BY_ID = new Map(EMULATOR_CATALOG.map((e) => [e.id, e]));
 
 function cleanGameTitle(filePath: string): string {
   const base = path.basename(filePath, path.extname(filePath));
@@ -428,9 +657,11 @@ export function detectProtonVersions(): ProtonVersionInfo[] {
   return versions.sort((a, b) => protonSortWeight(b.name) - protonSortWeight(a.name));
 }
 
-function matchSteamGameForPath(filePath: string): SteamGameInfo | null {
+function matchSteamGameForPath(
+  filePath: string,
+  games: SteamGameInfo[] = scanSteamGames()
+): SteamGameInfo | null {
   const normalized = path.resolve(filePath);
-  const games = scanSteamGames();
 
   // Check if picking appmanifest_<id>.acf directly
   const acfMatch = /^appmanifest_(\d+)\.acf$/i.exec(path.basename(normalized));
@@ -652,12 +883,449 @@ function detectEmulatorInstall(
   return null;
 }
 
-export function resolvePickedFile(filePath: string): FileResolutionResult {
+/* --- System identification: unique extension -> disc header -> folder hint --- */
+
+type SectorReader = (sector: number) => Buffer | null;
+
+function readFileRange(fd: number, offset: number, length: number): Buffer | null {
+  try {
+    const buf = Buffer.alloc(length);
+    const read = fs.readSync(fd, buf, 0, length, offset);
+    return read === length ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+function nintendoMagicSystem(sector0: Buffer): 'gamecube' | 'wii' | null {
+  if (sector0.length >= 0x20) {
+    if (sector0.readUInt32BE(0x18) === 0x5d1c9ea3) return 'wii';
+    if (sector0.readUInt32BE(0x1c) === 0xc2339f3d) return 'gamecube';
+  }
+  return null;
+}
+
+interface IsoDirEntry {
+  name: string;
+  extent: number;
+  size: number;
+  isDir: boolean;
+}
+
+function parseIsoRootDir(readSector: SectorReader): IsoDirEntry[] | null {
+  const pvd = readSector(16);
+  if (!pvd || pvd[0] !== 1 || pvd.toString('ascii', 1, 6) !== 'CD001') return null;
+  const rootExtent = pvd.readUInt32LE(156 + 2);
+  const rootSize = pvd.readUInt32LE(156 + 10);
+  if (rootSize <= 0 || rootSize > 16 * 1024 * 1024) return null;
+
+  const chunks: Buffer[] = [];
+  const sectorCount = Math.ceil(rootSize / 2048);
+  for (let i = 0; i < sectorCount; i++) {
+    const sector = readSector(rootExtent + i);
+    if (!sector) return null;
+    chunks.push(sector);
+  }
+  const dir = Buffer.concat(chunks).subarray(0, rootSize);
+
+  const entries: IsoDirEntry[] = [];
+  let pos = 0;
+  while (pos < dir.length) {
+    const len = dir[pos];
+    if (len === 0) {
+      pos = (Math.floor(pos / 2048) + 1) * 2048;
+      continue;
+    }
+    if (pos + len > dir.length || len < 34) break;
+    const nameLen = dir[pos + 32];
+    const rawName = dir.toString('ascii', pos + 33, pos + 33 + nameLen);
+    const name = rawName.replace(/;1$/, '').toUpperCase();
+    entries.push({
+      name,
+      extent: dir.readUInt32LE(pos + 2),
+      size: dir.readUInt32LE(pos + 10),
+      isDir: (dir[pos + 25] & 0x02) !== 0,
+    });
+    pos += len;
+  }
+  return entries;
+}
+
+function readIsoFile(readSector: SectorReader, entry: IsoDirEntry, cap: number): Buffer | null {
+  const size = Math.min(entry.size, cap);
+  const chunks: Buffer[] = [];
+  const sectorCount = Math.ceil(size / 2048);
+  for (let i = 0; i < sectorCount; i++) {
+    const sector = readSector(entry.extent + i);
+    if (!sector) return null;
+    chunks.push(sector);
+  }
+  return Buffer.concat(chunks).subarray(0, size);
+}
+
+function sniffWithSectorReader(readSector: SectorReader): string | null {
+  const sector0 = readSector(0);
+  if (sector0) {
+    const nintendo = nintendoMagicSystem(sector0);
+    if (nintendo) return nintendo;
+  }
+  const entries = parseIsoRootDir(readSector);
+  if (!entries) return null;
+  const names = new Set(entries.map((e) => e.name));
+  if (names.has('PSP_GAME') || names.has('UMD_DATA.BIN')) return 'psp';
+  const cnf = entries.find((e) => e.name === 'SYSTEM.CNF' && !e.isDir);
+  if (cnf) {
+    const data = readIsoFile(readSector, cnf, 65536);
+    if (data) {
+      const text = data.toString('ascii');
+      if (/BOOT2\s*=/i.test(text)) return 'ps2';
+      if (/BOOT\s*=/i.test(text)) return 'ps1';
+    }
+  }
+  return null;
+}
+
+function sectorReaderForFile(
+  fd: number,
+  sectorSize: number,
+  dataOffset: number
+): SectorReader {
+  return (sector) => readFileRange(fd, sector * sectorSize + dataOffset, 2048);
+}
+
+function sniffRawDiscFile(filePath: string, preferRaw: boolean): string | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const modes: [number, number][] = preferRaw
+      ? [
+          [2352, 24],
+          [2352, 16],
+          [2048, 0],
+        ]
+      : [
+          [2048, 0],
+          [2352, 24],
+          [2352, 16],
+        ];
+    for (const [sectorSize, dataOffset] of modes) {
+      const found = sniffWithSectorReader(sectorReaderForFile(fd, sectorSize, dataOffset));
+      if (found) return found;
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function parseCueReferencedFile(cuePath: string): string | null {
+  try {
+    const text = fs.readFileSync(cuePath, 'utf-8');
+    const match = /FILE\s+"([^"]+)"/i.exec(text) ?? /FILE\s+(\S+)/i.exec(text);
+    if (!match) return null;
+    const resolved = path.resolve(path.dirname(cuePath), match[1]);
+    return fs.existsSync(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseM3uReferences(m3uPath: string): string[] {
+  try {
+    const text = fs.readFileSync(m3uPath, 'utf-8');
+    const refs: string[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const resolved = path.resolve(path.dirname(m3uPath), trimmed);
+      if (fs.existsSync(resolved)) refs.push(resolved);
+    }
+    return refs;
+  } catch {
+    return [];
+  }
+}
+
+function sniffCsoFile(filePath: string): string | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const header = readFileRange(fd, 0, 0x18);
+    if (!header || header.toString('ascii', 0, 4) !== 'CISO') return null;
+    const headerSize = header.readUInt32LE(4);
+    const totalBytes = Number(header.readBigUInt64LE(8));
+    const blockSize = header.readUInt32LE(16);
+    const align = header[21];
+    if (blockSize <= 0 || totalBytes <= 0) return null;
+    const blockCount = Math.ceil(totalBytes / blockSize);
+    const index = readFileRange(fd, headerSize, (blockCount + 1) * 4);
+    if (!index) return null;
+
+    const blockCache = new Map<number, Buffer | null>();
+    const readBlock = (block: number): Buffer | null => {
+      if (blockCache.has(block)) return blockCache.get(block) ?? null;
+      let result: Buffer | null = null;
+      const entry = index.readUInt32LE(block * 4);
+      const nextEntry = index.readUInt32LE((block + 1) * 4);
+      const offset = (entry & 0x7fffffff) * 2 ** align;
+      const nextOffset = (nextEntry & 0x7fffffff) * 2 ** align;
+      const compressed = (entry & 0x80000000) === 0;
+      const stored = readFileRange(fd, offset, nextOffset - offset);
+      if (stored) {
+        if (!compressed) {
+          result = stored.subarray(0, blockSize);
+        } else {
+          try {
+            result = zlib.inflateSync(stored);
+          } catch {
+            try {
+              result = zlib.inflateRawSync(stored);
+            } catch {
+              result = null;
+            }
+          }
+        }
+      }
+      blockCache.set(block, result);
+      return result;
+    };
+
+    const readSector: SectorReader = (sector) => {
+      const byteOffset = sector * 2048;
+      const block = Math.floor(byteOffset / blockSize);
+      const data = readBlock(block);
+      if (!data) return null;
+      const within = byteOffset - block * blockSize;
+      const out = Buffer.alloc(2048);
+      data.copy(out, 0, within, Math.min(within + 2048, data.length));
+      if (within + 2048 > data.length) {
+        const next = readBlock(block + 1);
+        if (next) next.copy(out, data.length - within, 0, within + 2048 - data.length);
+      }
+      return out;
+    };
+    return sniffWithSectorReader(readSector);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function sniffGzFile(filePath: string): string | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size > 128 * 1024 * 1024) return null;
+    const data = zlib.gunzipSync(fs.readFileSync(filePath));
+    const readSector: SectorReader = (sector) => {
+      const start = sector * 2048;
+      if (start + 2048 > data.length) return null;
+      return data.subarray(start, start + 2048);
+    };
+    return sniffWithSectorReader(readSector);
+  } catch {
+    return null;
+  }
+}
+
+function sniffChdFile(filePath: string): string | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const header = readFileRange(fd, 0, 124);
+    if (!header || header.toString('ascii', 0, 8) !== 'MComprHD') return null;
+    const version = header.readUInt32BE(12);
+    if (version < 5) return null;
+    let metaOffset = Number(header.readBigUInt64BE(40));
+    const texts: string[] = [];
+    for (let i = 0; i < 32 && metaOffset > 0; i++) {
+      const metaHeader = readFileRange(fd, metaOffset, 16);
+      if (!metaHeader) break;
+      const length = metaHeader.readUIntBE(5, 3);
+      const next = Number(metaHeader.readBigUInt64BE(8));
+      const data = readFileRange(fd, metaOffset + 16, Math.min(length, 4096));
+      if (data) texts.push(data.toString('utf-8'));
+      if (next === 0 || next === metaOffset) break;
+      metaOffset = next;
+    }
+    const haystack = texts.join('\n').toLowerCase();
+    if (/playstation\s*2|\bps2\b/.test(haystack)) return 'ps2';
+    if (/\bpsp\b/.test(haystack)) return 'psp';
+    if (/gamecube/.test(haystack)) return 'gamecube';
+    if (/\bwii\b/.test(haystack)) return 'wii';
+    if (/playstation|\bpsx\b|\bps1\b/.test(haystack)) return 'ps1';
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function sniffDiscSystem(filePath: string, ext: string): string | null {
+  switch (ext) {
+    case '.iso':
+      return sniffRawDiscFile(filePath, false);
+    case '.bin':
+      return sniffRawDiscFile(filePath, true);
+    case '.cue': {
+      const bin = parseCueReferencedFile(filePath);
+      return bin ? sniffRawDiscFile(bin, true) : null;
+    }
+    case '.cso':
+      return sniffCsoFile(filePath);
+    case '.gz':
+      return sniffGzFile(filePath);
+    case '.chd':
+      return sniffChdFile(filePath);
+    default:
+      return null;
+  }
+}
+
+function folderHintSystem(filePath: string): string | null {
+  const dirs: string[] = [];
+  let cursor = path.dirname(path.resolve(filePath));
+  for (let i = 0; i < 4; i++) {
+    dirs.push(path.basename(cursor).toLowerCase().replace(/[_\-.]+/g, ' '));
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  for (const dir of dirs) {
+    let best: { systemId: string; keywordLength: number } | null = null;
+    for (const system of SYSTEM_DEFS) {
+      for (const keyword of system.folderKeywords) {
+        const pattern = new RegExp(
+          `(^|[^a-z0-9])${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`
+        );
+        if (pattern.test(dir) && (!best || keyword.length > best.keywordLength)) {
+          best = { systemId: system.id, keywordLength: keyword.length };
+        }
+      }
+    }
+    if (best) return best.systemId;
+  }
+  return null;
+}
+
+export function identifySystem(filePath: string, depth = 0): SystemIdentification {
+  const ext = path.extname(filePath).toLowerCase();
+
+  if (ext === '.m3u' && depth < 2) {
+    const refs = parseM3uReferences(filePath);
+    if (refs.length > 0) {
+      const inner = identifySystem(refs[0], depth + 1);
+      if (inner.systemId) return inner;
+    }
+    return { systemId: null, via: 'unknown' };
+  }
+
+  for (const system of SYSTEM_DEFS) {
+    if (system.uniqueExtensions.includes(ext)) {
+      return { systemId: system.id, via: 'extension' };
+    }
+  }
+
+  if (DISC_EXTENSIONS.includes(ext)) {
+    const sniffed = sniffDiscSystem(filePath, ext);
+    if (sniffed) return { systemId: sniffed, via: 'header' };
+  }
+
+  const hinted = folderHintSystem(filePath);
+  if (hinted) return { systemId: hinted, via: 'folder' };
+
+  return { systemId: null, via: 'unknown' };
+}
+
+/* --- Emulator selection for an identified system --- */
+
+type ExecEnv = ReturnType<typeof collectExecutableCandidates>;
+
+function installedOptionsForSystem(systemId: string, env: ExecEnv): DetectedEmulator[] {
+  const system = SYSTEM_BY_ID.get(systemId);
+  if (!system) return [];
+  const options: DetectedEmulator[] = [];
+  for (const emulatorId of system.emulatorIds) {
+    const entry = CATALOG_BY_ID.get(emulatorId);
+    if (!entry) continue;
+    const found = detectEmulatorInstall(entry, env);
+    if (found) options.push(found);
+  }
+  return options;
+}
+
+function missingPromptsForSystem(
+  systemId: string,
+  installed: DetectedEmulator[]
+): MissingEmulatorPrompt[] {
+  const system = SYSTEM_BY_ID.get(systemId);
+  if (!system) return [];
+  const installedIds = new Set(installed.map((o) => o.id));
+  const missing: MissingEmulatorPrompt[] = [];
+  for (const emulatorId of system.emulatorIds) {
+    if (installedIds.has(emulatorId)) continue;
+    const entry = CATALOG_BY_ID.get(emulatorId);
+    if (entry) {
+      missing.push({
+        id: entry.id,
+        name: entry.name,
+        website: entry.website,
+        description: entry.description,
+      });
+    }
+  }
+  return missing;
+}
+
+function chooseEmulatorForSystem(
+  systemId: string,
+  env: ExecEnv,
+  defaults: Record<string, string>
+): { chosen: DetectedEmulator | null; options: DetectedEmulator[] } {
+  const options = installedOptionsForSystem(systemId, env);
+  const preferredId = defaults[systemId];
+  const chosen =
+    (preferredId ? options.find((o) => o.id === preferredId) : undefined) ??
+    options[0] ??
+    null;
+  return { chosen, options };
+}
+
+export function listEmulatorSystems(): SystemEmulatorOptions[] {
+  const env = collectExecutableCandidates();
+  return SYSTEM_DEFS.map((system) => ({
+    systemId: system.id,
+    systemName: system.name,
+    options: installedOptionsForSystem(system.id, env).map((o) => ({
+      id: o.id,
+      name: o.name,
+      command: o.command,
+    })),
+  }));
+}
+
+const DISC_FALLBACK_PRIORITY = ['pcsx2', 'duckstation', 'ppsspp', 'dolphin', 'retroarch'];
+
+interface ResolveContext {
+  env: ExecEnv;
+  steamGames: SteamGameInfo[];
+  defaults: Record<string, string>;
+}
+
+function resolveWithContext(filePath: string, ctx: ResolveContext): FileResolutionResult {
   const ext = path.extname(filePath).toLowerCase();
   const baseTitle = cleanGameTitle(filePath) || path.basename(filePath);
 
-  // 1. Check if inside a Steam directory
-  const steamGame = matchSteamGameForPath(filePath);
+  const steamGame = matchSteamGameForPath(filePath, ctx.steamGames);
   if (steamGame) {
     return {
       kind: 'steam',
@@ -672,7 +1340,6 @@ export function resolvePickedFile(filePath: string): FileResolutionResult {
     };
   }
 
-  // 2. Check if it's a Windows .EXE outside Steam
   if (ext === '.exe') {
     return {
       kind: 'exe',
@@ -686,54 +1353,93 @@ export function resolvePickedFile(filePath: string): FileResolutionResult {
     };
   }
 
-  // 3. Check if it matches any emulator ROM extension
-  const matchingCatalog = EMULATOR_CATALOG.filter((em) => em.extensions.includes(ext));
-  if (matchingCatalog.length > 0) {
-    const env = collectExecutableCandidates();
-    const detected: DetectedEmulator[] = [];
-    const missing: MissingEmulatorPrompt[] = [];
-
-    for (const em of matchingCatalog) {
-      const found = detectEmulatorInstall(em, env);
-      if (found) {
-        detected.push(found);
-      } else {
-        missing.push({
-          id: em.id,
-          name: em.name,
-          website: em.website,
-          description: em.description,
-        });
-      }
-    }
-
-    if (detected.length > 0) {
+  const identification = identifySystem(filePath);
+  if (identification.systemId) {
+    const system = SYSTEM_BY_ID.get(identification.systemId);
+    const { chosen, options } = chooseEmulatorForSystem(
+      identification.systemId,
+      ctx.env,
+      ctx.defaults
+    );
+    const systemName = system?.name ?? identification.systemId;
+    const viaLabel =
+      identification.via === 'header'
+        ? 'identified from disc header'
+        : identification.via === 'folder'
+          ? 'identified from folder name'
+          : 'identified by file type';
+    if (chosen) {
       return {
         kind: 'emulator',
         sourceType: 'emulator',
         suggestedTitle: baseTitle,
-        suggestedSubtitle: `${detected[0].name} • ${ext.slice(1).toUpperCase()}`,
+        suggestedSubtitle: `${systemName} • ${chosen.name}`,
         targetPath: filePath,
-        launchArgs: detected[0].command,
-        detectedEmulators: detected,
+        launchArgs: chosen.command,
+        detectedEmulators: options,
         missingEmulators: [],
-        statusMessage: `Auto-configured to run with ${detected[0].name}.`,
+        statusMessage: `${systemName} game ${viaLabel} — auto-configured to run with ${chosen.name}.`,
+        systemId: identification.systemId,
+        systemName,
+        identifiedVia: identification.via,
       };
     }
-
     return {
       kind: 'emulator',
       sourceType: 'emulator',
       suggestedTitle: baseTitle,
-      suggestedSubtitle: `${matchingCatalog[0].name} • ${ext.slice(1).toUpperCase()}`,
+      suggestedSubtitle: `${systemName} • ${ext.slice(1).toUpperCase()}`,
       targetPath: filePath,
       detectedEmulators: [],
-      missingEmulators: missing,
-      statusMessage: `No installed emulator found for ${ext} files. You can download one below.`,
+      missingEmulators: missingPromptsForSystem(identification.systemId, options),
+      statusMessage: `${systemName} game ${viaLabel}, but no ${systemName} emulator is installed. You can download one below.`,
+      systemId: identification.systemId,
+      systemName,
+      identifiedVia: identification.via,
     };
   }
 
-  // 4. Video / Audio / Native fallback
+  if (DISC_EXTENSIONS.includes(ext) || ext === '.m3u') {
+    const claiming = EMULATOR_CATALOG.filter((em) => em.extensions.includes(ext));
+    const detected: DetectedEmulator[] = [];
+    for (const emulatorId of DISC_FALLBACK_PRIORITY) {
+      const entry = claiming.find((em) => em.id === emulatorId);
+      if (!entry) continue;
+      const found = detectEmulatorInstall(entry, ctx.env);
+      if (found) detected.push(found);
+    }
+    for (const entry of claiming) {
+      if (DISC_FALLBACK_PRIORITY.includes(entry.id)) continue;
+      const found = detectEmulatorInstall(entry, ctx.env);
+      if (found) detected.push(found);
+    }
+    const onlyOption = detected.length === 1 ? detected[0] : null;
+    return {
+      kind: 'emulator',
+      sourceType: 'emulator',
+      suggestedTitle: baseTitle,
+      suggestedSubtitle: `Disc image • ${ext.slice(1).toUpperCase()}`,
+      targetPath: filePath,
+      launchArgs: onlyOption?.command,
+      detectedEmulators: detected,
+      missingEmulators:
+        detected.length === 0
+          ? claiming.map((em) => ({
+              id: em.id,
+              name: em.name,
+              website: em.website,
+              description: em.description,
+            }))
+          : [],
+      statusMessage: onlyOption
+        ? `Couldn't identify the system for this disc image — connected to ${onlyOption.name}, the only matching emulator installed.`
+        : detected.length > 1
+          ? "Couldn't identify the system for this disc image — pick an emulator below."
+          : `No installed emulator found for ${ext} files. You can download one below.`,
+      identifiedVia: 'unknown',
+    };
+  }
+
   if (['.mp4', '.mkv', '.avi', '.mov', '.webm'].includes(ext)) {
     return {
       kind: 'movie',
@@ -767,4 +1473,183 @@ export function resolvePickedFile(filePath: string): FileResolutionResult {
     detectedEmulators: [],
     missingEmulators: [],
   };
+}
+
+export function resolvePickedFile(
+  filePath: string,
+  defaults: Record<string, string> = {}
+): FileResolutionResult {
+  return resolveWithContext(filePath, {
+    env: collectExecutableCandidates(),
+    steamGames: scanSteamGames(),
+    defaults,
+  });
+}
+
+/* --- Folder scan --- */
+
+const SCAN_DEPTH_CAP = 12;
+const SCAN_FILE_CAP = 5000;
+
+function collectScanCandidates(rootPath: string): string[] {
+  const candidates: string[] = [];
+  const visitedDirs = new Set<string>();
+  const stack: { dir: string; depth: number }[] = [{ dir: rootPath, depth: 0 }];
+
+  while (stack.length > 0 && candidates.length < SCAN_FILE_CAP) {
+    const { dir, depth } = stack.pop() as { dir: string; depth: number };
+    let real: string;
+    try {
+      real = fs.realpathSync(dir);
+    } catch {
+      continue;
+    }
+    if (visitedDirs.has(real)) continue;
+    visitedDirs.add(real);
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      if (candidates.length >= SCAN_FILE_CAP) break;
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < SCAN_DEPTH_CAP) stack.push({ dir: full, depth: depth + 1 });
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        try {
+          if (fs.statSync(full).isFile()) candidates.push(full);
+        } catch {
+          // skip broken links
+        }
+      }
+    }
+  }
+  return candidates.sort((a, b) => a.localeCompare(b));
+}
+
+export function scanFolder(
+  rootPath: string,
+  defaults: Record<string, string> = {}
+): ScanFolderResult {
+  const ctx: ResolveContext = {
+    env: collectExecutableCandidates(),
+    steamGames: scanSteamGames(),
+    defaults,
+  };
+  const candidates = collectScanCandidates(rootPath);
+
+  const consumed = new Set<string>();
+  for (const file of candidates) {
+    const ext = path.extname(file).toLowerCase();
+    if (ext === '.cue') {
+      const bin = parseCueReferencedFile(file);
+      if (bin) consumed.add(path.resolve(bin));
+    } else if (ext === '.m3u') {
+      for (const ref of parseM3uReferences(file)) {
+        consumed.add(path.resolve(ref));
+        if (path.extname(ref).toLowerCase() === '.cue') {
+          const bin = parseCueReferencedFile(ref);
+          if (bin) consumed.add(path.resolve(bin));
+        }
+      }
+    }
+  }
+
+  const entries: ScanEntry[] = [];
+  let skippedCount = 0;
+  for (const file of candidates) {
+    if (consumed.has(path.resolve(file))) continue;
+    const resolution = resolveWithContext(file, ctx);
+    if (
+      resolution.kind !== 'emulator' &&
+      resolution.kind !== 'exe' &&
+      resolution.kind !== 'movie' &&
+      resolution.kind !== 'music' &&
+      resolution.kind !== 'steam'
+    ) {
+      skippedCount++;
+      continue;
+    }
+    const emulatorOptions = resolution.detectedEmulators.map((o) => ({
+      id: o.id,
+      name: o.name,
+      command: o.command,
+    }));
+    const suggested =
+      emulatorOptions.find((o) => o.command === resolution.launchArgs) ?? null;
+    entries.push({
+      path: file,
+      targetPath: resolution.targetPath,
+      relativeDir: path.relative(rootPath, path.dirname(file)).split(path.sep).join('/'),
+      title: resolution.suggestedTitle,
+      subtitle: resolution.suggestedSubtitle,
+      kind: resolution.kind,
+      systemId: resolution.systemId ?? null,
+      systemName: resolution.systemName,
+      identifiedVia: resolution.identifiedVia ?? 'unknown',
+      emulatorOptions,
+      suggestedEmulatorId: suggested?.id ?? null,
+      ext: path.extname(file).toLowerCase(),
+      coverImage: resolution.coverImage,
+    });
+  }
+
+  return {
+    rootPath,
+    entries,
+    skippedCount,
+    systems: SYSTEM_DEFS.map((system) => ({
+      systemId: system.id,
+      systemName: system.name,
+      options: installedOptionsForSystem(system.id, ctx.env).map((o) => ({
+        id: o.id,
+        name: o.name,
+        command: o.command,
+      })),
+    })),
+  };
+}
+
+/* --- Re-check existing library connections --- */
+
+export function recheckEmulatorItems(
+  items: { id: string; targetPath?: string; launchArgs?: string }[],
+  defaults: Record<string, string> = {}
+): RecheckProposal[] {
+  const env = collectExecutableCandidates();
+  const allDetectedCommands = new Set<string>();
+  for (const entry of EMULATOR_CATALOG) {
+    const found = detectEmulatorInstall(entry, env);
+    if (found) allDetectedCommands.add(found.command);
+  }
+
+  const proposals: RecheckProposal[] = [];
+  for (const item of items) {
+    const target = item.targetPath?.trim();
+    if (!target || target.startsWith('steam://') || !fs.existsSync(target)) continue;
+    const identification = identifySystem(target);
+    if (!identification.systemId) continue;
+    const { chosen } = chooseEmulatorForSystem(identification.systemId, env, defaults);
+    if (!chosen) continue;
+    const current = (item.launchArgs ?? '').trim();
+    if (current === chosen.command) continue;
+    const isManual = current.length > 0 && !allDetectedCommands.has(current);
+    if (isManual) continue;
+    proposals.push({
+      itemId: item.id,
+      systemId: identification.systemId,
+      systemName: SYSTEM_BY_ID.get(identification.systemId)?.name ?? identification.systemId,
+      identifiedVia: identification.via,
+      currentCommand: current,
+      proposedCommand: chosen.command,
+      proposedEmulatorName: chosen.name,
+    });
+  }
+  return proposals;
 }
