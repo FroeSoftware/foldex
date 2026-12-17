@@ -6,6 +6,14 @@ import { Readable } from 'node:stream';
 import { detectProtonVersions, resolvePickedFile, scanSteamGames } from './resolvers';
 import { fetchCoverArt } from './coverFetcher';
 
+// AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
+// restricts the unprivileged user namespaces Electron's sandbox needs, so
+// AppImage launches fail silently on double-click. The .deb install keeps
+// the sandbox; only the portable AppImage runs without it.
+if (process.env.APPIMAGE) {
+  app.commandLine.appendSwitch('no-sandbox');
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'foldex-media',

@@ -66,6 +66,9 @@
     },
     "appImage": {
       "artifactName": "Foldex-${version}.AppImage"
+    },
+    "toolsets": {
+      "appimage": "1.0.3"
     }
   },
   "homepage": "https://froesoftware.github.io/froe.github.io/",
