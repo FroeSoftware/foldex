@@ -1,0 +1,73 @@
+{
+  "name": "foldex",
+  "version": "0.2.0",
+  "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:vite": "vite --port 5173 --strictPort",
+    "dev:electron": "tsc -p tsconfig.electron.json && wait-on http://127.0.0.1:5173 && electron .",
+    "dev": "concurrently -k \"npm run dev:vite\" \"npm run dev:electron\"",
+    "build": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json && vite build",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --linux deb AppImage"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.18.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "wait-on": "^8.0.3"
+  },
+  "allowScripts": {
+    "electron@35.7.5": true,
+    "esbuild@0.25.12": true
+  },
+  "author": "FroeSoftware",
+  "license": "MIT",
+  "build": {
+    "appId": "com.froe.foldex",
+    "productName": "Foldex",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "linux": {
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "category": "Game",
+      "maintainer": "FroeSoftware",
+      "synopsis": "Folder-driven library and game/media hub for Ubuntu Linux",
+      "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux. Organize games, movies, shows, and music into nested subsections with automatic cover art, Steam scanning, Proton/Wine launching, and an emulator catalog.",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "packageName": "foldex"
+    },
+    "appImage": {
+      "artifactName": "Foldex-${version}.AppImage"
+    }
+  },
+  "homepage": "https://froesoftware.github.io/froe.github.io/",
+  "desktopName": "com.froe.foldex.desktop"
+}
