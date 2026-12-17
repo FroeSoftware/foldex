@@ -1,13 +1,13 @@
 # Foldex
 
-A customizable, folder-driven library and game/media hub for Ubuntu Linux — organize your games, movies, shows, and music into folders that look as good as they feel.
+A customizable, folder-driven media library for Ubuntu Linux.
 
 ![Foldex games library with automatically fetched cover art](docs/screenshots/games-library.png)
 
 ## Features
 
-- **One library for everything** — Games, Movies, Shows, and Music tabs in a single cover-driven hub
-- **Nested subsections** — folders inside folders, with breadcrumbs, recursive item counts, drag-to-file, and safe deletes that move contents up instead of destroying them
+- **One library for everything** — Games, Movies, Shows, and Music tabs in a single place.
+
 - **Automatic cover art** — covers fetch themselves by default (Steam art for games, poster/artwork lookup for movies, shows, and music), cached locally; a manual "Fetch Cover" button and a settings toggle are included
 - **Steam integration** — scan your installed Steam library and launch games straight from Foldex
 - **Proton & Wine launching** — run Windows .exe games through detected Proton versions or Wine, with per-game Proton prefixes
@@ -56,4 +56,4 @@ npm run dist    # build .deb + AppImage into release/
 
 MIT — see [LICENSE](LICENSE).
 
-Built with Muse, directed and tested by froe.
+Built with Muse & Antigravity
