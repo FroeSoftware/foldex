@@ -2088,42 +2088,47 @@ select {
   background: var(--bg-app, #1e1e1e);
 }
 
-.player-window-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px 6px;
+/* No header bar: the video fills the window edge to edge and the
+   channel title floats over it (see .player-title-overlay). */
+.player-window-stage {
+  margin: 0;
+  border-radius: 0;
 }
 
-.player-window-titles {
+/* Netflix-style title overlay, top-left over the video. The scrim
+   gradient + text shadow keep it readable over bright frames; it
+   fades out together with the controls when they auto-hide. */
+.player-title-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: baseline;
   gap: 10px;
   min-width: 0;
+  padding: 14px 16px 30px;
+  background: linear-gradient(rgba(0, 0, 0, 0.55), transparent);
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+  z-index: 5;
 }
 
-.player-window-title {
+.player-title-overlay-title {
   font-size: 15px;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-weight: 600;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.player-window-subtitle {
+.player-title-overlay-subtitle {
   font-size: 12px;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   white-space: nowrap;
-}
-
-.player-close-btn {
-  flex-shrink: 0;
-}
-
-.player-window-stage {
-  margin: 6px 12px 12px;
 }
 
 .iptv-player-video {
@@ -2150,44 +2155,30 @@ select {
   z-index: 4;
 }
 
+/* Controls float over the video (windowed and fullscreen alike) so
+   the picture fills the window; in fullscreen they fade out when
+   idle, together with the title overlay. */
 .iptv-player-controls {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
-  background: rgba(12, 12, 16, 0.92);
+  padding: 28px 14px 10px;
+  background: linear-gradient(transparent, rgba(12, 12, 16, 0.92));
   transition: opacity 0.25s ease;
   /* Above the connecting/error overlay so controls stay clickable. */
-  position: relative;
-  z-index: 5;
-}
-
-/* Fullscreen (Electron window state, .is-fullscreen): the header
-   hides, the stage fills the window, and controls float over the
-   video and fade out when idle. */
-.player-window.is-fullscreen .player-window-header {
-  display: none;
-}
-
-.iptv-player-stage.is-fullscreen {
-  margin: 0;
-  border-radius: 0;
-}
-
-.iptv-player-stage.is-fullscreen .iptv-player-controls {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  background: linear-gradient(transparent, rgba(12, 12, 16, 0.92));
-  padding-top: 28px;
+  z-index: 5;
 }
 
 .iptv-player-stage.controls-hidden {
   cursor: none;
 }
 
-.iptv-player-stage.controls-hidden .iptv-player-controls {
+.iptv-player-stage.controls-hidden .iptv-player-controls,
+.iptv-player-stage.controls-hidden .player-title-overlay {
   opacity: 0;
   pointer-events: none;
 }

@@ -373,7 +373,6 @@ export const de: Record<string, string> = {
   "iptv.playlistLoading": "Playlist wird geladen…",
   "iptv.playlistFailed": "Diese Playlist konnte nicht geladen werden. Prüfen Sie die URL und versuchen Sie es erneut.",
   "iptv.addPlaylistButton": "Playlist hinzufügen",
-  "iptv.playerClose": "Player schließen",
   "iptv.healthConsentTitle": "Prüfen, welche Sender funktionieren?",
   "iptv.healthConsentMessage": "Foldex kontaktiert Senderserver, um zu prüfen, welche Streams funktionieren, und blendet tote aus. Diese Server können deine IP-Adresse sehen, wie bei jeder Streaming-App.",
   "iptv.healthConsentStart": "Prüfungen starten",

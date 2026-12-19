@@ -2,8 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 /**
  * Minimal bridge for the standalone IPTV player window: receive the
- * channel payload, report playback outcomes, follow language changes,
- * and close. Nothing else — no launch/save/pick APIs reach this window.
+ * channel payload, report playback outcomes, and follow language
+ * changes. Nothing else — no launch/save/pick APIs reach this window.
+ * Closing is the window's own titlebar X.
  */
 
 interface PlayerPayloadLike {
@@ -29,7 +30,6 @@ contextBridge.exposeInMainWorld('foldexPlayer', {
     ipcRenderer.on('foldex:player-language', listener);
     return () => ipcRenderer.removeListener('foldex:player-language', listener);
   },
-  closePlayer: () => ipcRenderer.send('foldex:close-player'),
   setFullscreen: (on: boolean) => ipcRenderer.invoke('foldex:player-set-fullscreen', on),
   getFullscreen: () => ipcRenderer.invoke('foldex:player-get-fullscreen'),
   onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => {

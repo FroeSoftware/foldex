@@ -373,7 +373,6 @@ export const ja: Record<string, string> = {
   "iptv.playlistLoading": "プレイリストを読み込み中…",
   "iptv.playlistFailed": "そのプレイリストを読み込めませんでした。URL を確認して再試行してください。",
   "iptv.addPlaylistButton": "プレイリストを追加",
-  "iptv.playerClose": "プレーヤーを閉じる",
   "iptv.healthConsentTitle": "どのチャンネルが再生できるか確認しますか？",
   "iptv.healthConsentMessage": "Foldex はチャンネルのサーバーに接続して、再生できるストリームを確認し、再生できないものを非表示にします。他のストリーミングアプリと同様、それらのサーバーにはあなたの IP アドレスが見えます。",
   "iptv.healthConsentStart": "確認を開始",

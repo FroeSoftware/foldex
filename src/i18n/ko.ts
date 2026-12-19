@@ -373,7 +373,6 @@ export const ko: Record<string, string> = {
   "iptv.playlistLoading": "재생 목록 불러오는 중…",
   "iptv.playlistFailed": "해당 재생 목록을 불러올 수 없습니다. URL을 확인하고 다시 시도하세요.",
   "iptv.addPlaylistButton": "재생 목록 추가",
-  "iptv.playerClose": "플레이어 닫기",
   "iptv.healthConsentTitle": "어떤 채널이 재생되는지 확인할까요?",
   "iptv.healthConsentMessage": "Foldex가 채널 서버에 연결해 재생 가능한 스트림을 확인하고 재생할 수 없는 스트림을 숨깁니다. 다른 스트리밍 앱과 마찬가지로 해당 서버는 사용자의 IP 주소를 볼 수 있습니다.",
   "iptv.healthConsentStart": "확인 시작",

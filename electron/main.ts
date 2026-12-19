@@ -1748,11 +1748,6 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.on('foldex:close-player', (event) => {
-    if (!isPlayerSender(event)) return;
-    BrowserWindow.fromWebContents(event.sender)?.close();
-  });
-
   handleMain('foldex:open-external', { ok: false }, async (_event, rawUrl: unknown) => {
     if (parseHttpUrl(rawUrl)) {
       await shell.openExternal((rawUrl as string).trim());

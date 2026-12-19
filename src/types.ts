@@ -432,8 +432,6 @@ declare global {
       reportPlayerResult: (streamUrl: string, ok: boolean) => void;
       /** Player window: subscribe to UI-language changes. */
       onPlayerLanguage: (cb: (language: LanguageCode) => void) => () => void;
-      /** Player window: close itself (stops playback). */
-      closePlayer: () => void;
       /** Player window: ask main to enter/leave window fullscreen. */
       setFullscreen: (on: boolean) => Promise<boolean>;
       /** Player window: read the current window fullscreen state. */
