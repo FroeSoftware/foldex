@@ -479,6 +479,15 @@ function openPlayerWindow(payload: PlayerPayload): void {
     },
   });
   hardenWindow(playerWindow, 'player.html');
+  // Fullscreen is a window state owned here (main-authoritative): the
+  // player asks over IPC, and enter/leave events keep its UI in sync
+  // however fullscreen changes (button, Esc, or the window manager).
+  playerWindow.on('enter-full-screen', () => {
+    playerWindow?.webContents.send('foldex:player-fullscreen-changed', true);
+  });
+  playerWindow.on('leave-full-screen', () => {
+    playerWindow?.webContents.send('foldex:player-fullscreen-changed', false);
+  });
   playerWindow.on('closed', () => {
     playerWindow = null;
   });
@@ -1712,6 +1721,16 @@ function registerIpcHandlers(): void {
 
   handlePlayer('foldex:get-player-payload', null, async () => pendingPlayerPayload);
 
+  handlePlayer('foldex:player-set-fullscreen', false, async (_event, on: unknown) => {
+    if (!playerWindow || playerWindow.isDestroyed()) return false;
+    playerWindow.setFullScreen(on === true);
+    return playerWindow.isFullScreen();
+  });
+
+  handlePlayer('foldex:player-get-fullscreen', false, async () =>
+    playerWindow && !playerWindow.isDestroyed() ? playerWindow.isFullScreen() : false
+  );
+
   ipcMain.on('foldex:player-result', (event, streamUrl: unknown, ok: unknown) => {
     if (!isPlayerSender(event)) return;
     if (typeof streamUrl !== 'string') return;
@@ -1881,11 +1900,20 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
-  // Foldex needs no mic/camera/geolocation/notifications — deny all.
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
+  // Foldex needs no mic/camera/geolocation/notifications — deny all,
+  // except fullscreen for the player window (its whole job). The
+  // deny-all handler previously also blocked the player's HTML
+  // fullscreen with "Permissions check failed".
+  const isPlayerContents = (contents: Electron.WebContents | null): boolean =>
+    Boolean(
+      contents && playerWindow && !playerWindow.isDestroyed() && contents === playerWindow.webContents
+    );
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    callback(permission === 'fullscreen' && isPlayerContents(webContents));
   });
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionCheckHandler(
+    (webContents, permission) => permission === 'fullscreen' && isPlayerContents(webContents)
+  );
   await initEncryption();
   registerNetworkGuards();
   setCoverHostResolver(resolveHostAddresses);
