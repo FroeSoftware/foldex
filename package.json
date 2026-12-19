@@ -82,5 +82,8 @@
     }
   },
   "homepage": "https://froesoftware.github.io/froe.github.io/",
-  "desktopName": "com.froe.foldex.desktop"
+  "desktopName": "com.froe.foldex.desktop",
+  "overrides": {
+    "tar": "^8.1.10"
+  }
 }
