@@ -65,6 +65,13 @@ export interface LibraryEntry {
   countryCode?: string;
   countryName?: string;
   category?: string;
+  /**
+   * Where a channel came from. 'catalog' channels (built-in defaults)
+   * are restricted to public hosts at every network hop; 'user'
+   * channels (pasted URL / own playlist) may use LAN hosts. Undefined
+   * (pre-0.3.1 state) is treated as 'catalog'.
+   */
+  channelOrigin?: 'catalog' | 'user';
 }
 
 export interface RecentEntry {
@@ -116,6 +123,22 @@ export interface DisplaySettings {
    * timer). Undefined means enabled.
    */
   channelSnapshots?: boolean;
+  /**
+   * Automatically health-check IPTV channels (contacts stream servers).
+   * Undefined means enabled once the user has consented to checks.
+   */
+  checkChannelsAutomatically?: boolean;
+  /**
+   * Health-check scope: 'off' never probes automatically, 'visible'
+   * probes only channels on screen, 'all' probes the whole tab.
+   * Undefined migrates from checkChannelsAutomatically.
+   */
+  healthCheckMode?: 'off' | 'visible' | 'all';
+  /**
+   * Cover-art consent: true once the user agreed that missing covers
+   * may be looked up on Steam/iTunes/Wikipedia. Undefined = not asked.
+   */
+  coverFetchConsent?: boolean;
 }
 
 export type TrimColorOption =
@@ -162,6 +185,11 @@ export interface FoldexState {
   launchFullscreen?: boolean;
   /** True once the built-in IPTV tab has been seeded (so deleting it sticks). */
   iptvSeeded?: boolean;
+  /**
+   * IPTV health-check consent: true = user agreed to automatic checks,
+   * false = declined ("Not now"), undefined = not asked yet.
+   */
+  iptvHealthConsent?: boolean;
 }
 
 /** One parsed channel from an M3U playlist / the iptv-org catalog. */
@@ -189,6 +217,10 @@ export interface DetectedEmulatorInfo {
   launchCommand?: string;
   source: 'path' | 'snap' | 'flatpak' | 'appimage' | 'desktop';
   website: string;
+  /** 'system' = installed system-wide; 'user' = found in a home folder (Foldex asks before first launch). */
+  trust?: 'system' | 'user';
+  /** Resolved executable path (or command line for flatpak/desktop), shown before adoption. */
+  commandPath?: string;
 }
 
 export interface MissingEmulatorInfo {
@@ -234,6 +266,8 @@ interface EmulatorOptionInfo {
   name: string;
   command: string;
   launchCommand?: string;
+  trust?: 'system' | 'user';
+  commandPath?: string;
 }
 
 export interface SystemEmulatorOptionsInfo {
@@ -277,6 +311,8 @@ export interface RecheckProposalInfo {
   currentCommand: string;
   proposedCommand: string;
   templateOnly?: boolean;
+  proposedTrust?: 'system' | 'user';
+  proposedCommandPath?: string;
 }
 
 interface SteamGameDetected {
@@ -329,18 +365,7 @@ declare global {
       scanSteam: () => Promise<SteamGameDetected[]>;
       listProtons: () => Promise<ProtonVersionInfo[]>;
       openExternal: (url: string) => Promise<{ ok: boolean }>;
-      launchItem: (payload: {
-        itemId?: string;
-        title: string;
-        sourceType: string;
-        targetPath?: string;
-        args?: string;
-        exeRunner?: 'wine' | 'proton';
-        protonDir?: string;
-        steamRoot?: string;
-        defaults?: Record<string, string>;
-        launchFullscreen?: boolean;
-      }) => Promise<{
+      launchItem: (payload: { itemId: string }) => Promise<{
         ok: boolean;
         message: string;
         updatedTargetPath?: string;
@@ -348,7 +373,8 @@ declare global {
       }>;
       fetchCover: (
         title: string,
-        sourceType: string
+        sourceType: string,
+        force?: boolean
       ) => Promise<{ ok: boolean; coverPath?: string }>;
       /** Fetch the iptv-org catalog M3U (cached on disk by the main process). */
       fetchIptvCatalog: (force?: boolean) => Promise<{
@@ -368,16 +394,42 @@ declare global {
       saveIptvHealth: (map: IptvHealthMap) => Promise<{ ok: boolean }>;
       /** Open (or reuse + focus) the standalone IPTV player window. */
       openPlayer: (payload: PlayerPayload) => Promise<{ ok: boolean }>;
+      /** Main window: subscribe to playback outcomes from the player window. */
+      onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
+      /** Main window: keep the player window's UI language in sync. */
+      updatePlayerLanguage: (language: LanguageCode) => void;
+      /** Prune orphaned snapshots/covers and enforce the extracted-ROM cap. */
+      cleanupCaches: (payload: {
+        snapshotKeys: string[];
+        coverPaths: string[];
+        extractedPaths: string[];
+      }) => Promise<{
+        ok: boolean;
+        removedSnapshots: number;
+        removedCovers: number;
+        evictedExtractedDirs: number;
+      }>;
+      /** Immediately delete cached data for removed channels/items (cascading delete). */
+      deleteCachedData: (payload: {
+        snapshotKeys: string[];
+        coverPaths: string[];
+        extractedPaths: string[];
+        protonItemIds: string[];
+        healthUrls: string[];
+      }) => Promise<{ ok: boolean }>;
+      /** Clear one category of cached data from Settings. */
+      clearData: (
+        kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+      ) => Promise<{ ok: boolean }>;
+    };
+    /** Minimal bridge exposed only to the standalone player window. */
+    foldexPlayer?: {
       /** Player window: fetch the payload it was opened with. */
       getPlayerPayload: () => Promise<PlayerPayload | null>;
       /** Player window: subscribe to channel-switch payloads. Returns unsubscribe. */
       onPlayerLoad: (cb: (payload: PlayerPayload) => void) => () => void;
       /** Player window: report a playback outcome back to the main window. */
       reportPlayerResult: (streamUrl: string, ok: boolean) => void;
-      /** Main window: subscribe to playback outcomes from the player window. */
-      onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
-      /** Main window: keep the player window's UI language in sync. */
-      updatePlayerLanguage: (language: LanguageCode) => void;
       /** Player window: subscribe to UI-language changes. */
       onPlayerLanguage: (cb: (language: LanguageCode) => void) => () => void;
       /** Player window: close itself (stops playback). */
@@ -392,4 +444,6 @@ export interface PlayerPayload {
   title: string;
   subtitle?: string;
   language: LanguageCode;
+  /** True for user-added channels, whose streams may live on the LAN. */
+  allowPrivateHosts?: boolean;
 }

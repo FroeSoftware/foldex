@@ -31,6 +31,16 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
+    const prevent = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+    };
+  }, []);
+
+  useEffect(() => {
     document.title = payload.title;
   }, [payload.title]);
 
@@ -41,16 +51,17 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     setFailed(false);
     setPlaying(false);
     const cleanup = attachStream(video, payload.streamUrl, {
+      allowPrivateHosts: payload.allowPrivateHosts === true,
       onFatalError: () => {
         setFailed(true);
         setConnecting(false);
-        window.foldex?.reportPlayerResult(payload.streamUrl, false);
+        window.foldexPlayer?.reportPlayerResult(payload.streamUrl, false);
       },
     });
     const onPlaying = () => {
       setPlaying(true);
       setConnecting(false);
-      window.foldex?.reportPlayerResult(payload.streamUrl, true);
+      window.foldexPlayer?.reportPlayerResult(payload.streamUrl, true);
     };
     const onPause = () => setPlaying(false);
     video.addEventListener('playing', onPlaying);
@@ -87,7 +98,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
         <button
           type="button"
           className="player-ctrl-btn player-close-btn"
-          onClick={() => window.foldex?.closePlayer()}
+          onClick={() => window.foldexPlayer?.closePlayer()}
           title={t('iptv.playerClose')}
           aria-label={t('iptv.playerClose')}
         >

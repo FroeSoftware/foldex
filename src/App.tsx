@@ -39,8 +39,10 @@ import {
   filterNewChannels,
   nameFromStreamUrl,
   parseM3u,
+  snapshotKeyForUrl,
   streamUrlKey,
 } from './utils/m3u';
+import { sanitizeLogoUrl } from './utils/urlSafety';
 import { runHealthChecks } from './utils/iptvEngine';
 
 function reorderByIds<T extends { id: string; order: number }>(
@@ -224,6 +226,11 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
   useEffect(() => {
     if (!loaded) return;
     const timer = window.setTimeout(() => {
@@ -232,15 +239,47 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [state, loaded]);
 
+  // Dragging a file over the window must never navigate the app to it.
+  useEffect(() => {
+    const prevent = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+    };
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const autoFetchCoversRef = useRef(true);
+  useEffect(() => {
+    autoFetchCoversRef.current = state.display.autoFetchCovers !== false;
+  }, [state.display.autoFetchCovers]);
+
+  // Cover lookups send titles to Steam/iTunes/Wikipedia, so automatic
+  // fetching asks first (M7). The manual Fetch Cover button is
+  // user-initiated and does not need this consent.
+  const coverConsentRef = useRef(false);
+  useEffect(() => {
+    coverConsentRef.current = state.display.coverFetchConsent === true;
+  }, [state.display.coverFetchConsent]);
+  const [coverConsentOpen, setCoverConsentOpen] = useState(false);
+  const coverConsentAskedRef = useRef(false);
+
   const fetchAndApplyCover = async (itemId: string, title: string, kind: string) => {
+    // Auto-fetch only: the Settings toggle is honored strictly, including
+    // mid-backfill. (The manual Fetch Cover button is a separate,
+    // user-initiated path.)
+    if (!autoFetchCoversRef.current) return;
+    if (!coverConsentRef.current) return;
     if (!window.foldex?.fetchCover) return;
     const res = await window.foldex.fetchCover(title, kind);
+    if (!autoFetchCoversRef.current) return;
     if (!res?.ok || !res.coverPath) return;
     const coverPath = res.coverPath;
     setState((prev) => ({
@@ -255,12 +294,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!loaded || coverBackfillStartedRef.current) return;
     if (state.display.autoFetchCovers === false) return;
+    if (state.display.coverFetchConsent === undefined) {
+      if (
+        state.items.some(needsAutoCover) &&
+        !coverConsentAskedRef.current
+      ) {
+        coverConsentAskedRef.current = true;
+        setCoverConsentOpen(true);
+      }
+      return;
+    }
+    if (state.display.coverFetchConsent !== true) return;
     coverBackfillStartedRef.current = true;
     let cancelled = false;
     (async () => {
       const queue = state.items.filter(needsAutoCover);
       for (const item of queue) {
-        if (cancelled) break;
+        if (cancelled || !autoFetchCoversRef.current) break;
         const tab = state.tabs.find((t) => t.id === item.tabId);
         await fetchAndApplyCover(
           item.id,
@@ -272,7 +322,15 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [loaded, state.display.autoFetchCovers]);
+  }, [loaded, state.display.autoFetchCovers, state.display.coverFetchConsent]);
+
+  const handleCoverConsent = (granted: boolean) => {
+    setCoverConsentOpen(false);
+    setState((prev) => ({
+      ...prev,
+      display: { ...prev.display, coverFetchConsent: granted },
+    }));
+  };
 
   const showToast = (msg: string) => setToast(msg);
 
@@ -416,6 +474,10 @@ export const App: React.FC = () => {
       message: t('confirm.removeTabMessage', { name: tab.name }),
       confirmLabel: t('confirm.removeTab'),
       onConfirm: () => {
+        cascadeDeleteItems(
+          state.items.filter((i) => i.tabId === tab.id),
+          state.items.filter((i) => i.tabId !== tab.id)
+        );
         setState((prev) => {
           const remainingTabs = prev.tabs.filter((t) => t.id !== tab.id);
           const nextActiveTab =
@@ -629,18 +691,10 @@ export const App: React.FC = () => {
         : prev.recent,
     }));
 
-    const result = await window.foldex?.launchItem({
-      itemId: item.id,
-      title: item.title,
-      sourceType: item.sourceType,
-      targetPath: item.targetPath,
-      args: item.launchArgs,
-      exeRunner: item.exeRunner,
-      protonDir: item.protonDir,
-      steamRoot: item.steamRoot,
-      defaults: state.emulatorDefaults ?? {},
-      launchFullscreen: state.launchFullscreen === true,
-    });
+    // Main resolves the launch from the saved state + its own
+    // detection; flush the latest state first, then send identity only.
+    await window.foldex?.saveState(stateRef.current);
+    const result = await window.foldex?.launchItem({ itemId: item.id });
 
     // A zipped ROM was unzipped during launch — point the item at the ROM.
     if (result?.updatedTargetPath) {
@@ -675,7 +729,8 @@ export const App: React.FC = () => {
     if (!window.foldex?.fetchCover) return null;
     const res = await window.foldex.fetchCover(
       title,
-      coverKindFor(activeTab.id, activeTab.name, sourceType)
+      coverKindFor(activeTab.id, activeTab.name, sourceType),
+      true
     );
     return res?.ok && res.coverPath ? res.coverPath : null;
   };
@@ -1035,6 +1090,8 @@ export const App: React.FC = () => {
   const isIptvTab = activeTab.kind === 'iptv';
   const [iptvHealth, setIptvHealth] = useState<IptvHealthMap>({});
   const [iptvHealthProgress, setIptvHealthProgress] = useState<{ done: number; total: number } | null>(null);
+  const [healthConsentOpen, setHealthConsentOpen] = useState(false);
+  const healthConsentAskedRef = useRef(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const catalogCacheRef = useRef<IptvChannelInfo[] | null>(null);
@@ -1073,6 +1130,53 @@ export const App: React.FC = () => {
     [persistHealth]
   );
 
+  /**
+   * Cascading delete (M3): removing items/channels also removes their
+   * snapshots, cached covers, extracted ROM files, Proton prefixes and
+   * health records immediately.
+   */
+  const cascadeDeleteItems = useCallback(
+    (deleted: LibraryEntry[], remaining: LibraryEntry[]) => {
+      if (deleted.length === 0) return;
+      const remainingUrls = new Set(
+        remaining.map((i) => i.streamUrl).filter((u): u is string => Boolean(u))
+      );
+      const snapshotKeys: string[] = [];
+      const coverPaths: string[] = [];
+      const extractedPaths: string[] = [];
+      const protonItemIds: string[] = [];
+      const healthUrls: string[] = [];
+      for (const item of deleted) {
+        if (
+          item.sourceType === 'channel' &&
+          item.streamUrl &&
+          !remainingUrls.has(item.streamUrl)
+        ) {
+          snapshotKeys.push(snapshotKeyForUrl(item.streamUrl));
+          healthUrls.push(item.streamUrl);
+        }
+        if (item.coverImage) coverPaths.push(item.coverImage);
+        if (item.targetPath) extractedPaths.push(item.targetPath);
+        if (item.sourceType === 'exe') protonItemIds.push(item.id);
+      }
+      if (healthUrls.length > 0) {
+        const next = { ...healthRef.current };
+        for (const url of healthUrls) delete next[url];
+        healthRef.current = next;
+        setIptvHealth(next);
+        persistHealth();
+      }
+      void window.foldex?.deleteCachedData({
+        snapshotKeys,
+        coverPaths,
+        extractedPaths,
+        protonItemIds,
+        healthUrls,
+      });
+    },
+    [persistHealth]
+  );
+
   /* Playback outcomes from the standalone player window feed the health filter. */
   useEffect(() => {
     const off = window.foldex?.onPlaybackResult((url, ok) => recordHealth(url, ok));
@@ -1089,20 +1193,25 @@ export const App: React.FC = () => {
     [state.items, activeTab.id]
   );
 
+  const healthMode: 'off' | 'visible' | 'all' =
+    state.display.healthCheckMode ??
+    (state.display.checkChannelsAutomatically === false ? 'off' : 'all');
+  const [visibleChannelUrls, setVisibleChannelUrls] = useState<string[]>([]);
+
   const startHealthChecks = useCallback(
-    (urls: string[]) => {
-      if (urls.length === 0) return;
+    (entries: { url: string; allowPrivateHosts: boolean }[]) => {
+      if (entries.length === 0) return;
       const runId = ++healthRunRef.current;
       let done = 0;
-      setIptvHealthProgress({ done: 0, total: urls.length });
+      setIptvHealthProgress({ done: 0, total: entries.length });
       void runHealthChecks(
-        urls,
+        entries,
         (url, ok) => {
           recordHealth(url, ok);
           done += 1;
           if (healthRunRef.current === runId) {
             setIptvHealthProgress(
-              done >= urls.length ? null : { done, total: urls.length }
+              done >= entries.length ? null : { done, total: entries.length }
             );
           }
         },
@@ -1112,33 +1221,81 @@ export const App: React.FC = () => {
     [recordHealth]
   );
 
-  // Health-check unchecked/stale channels whenever an IPTV tab is open.
+  const stopHealthChecks = useCallback(() => {
+    healthRunRef.current += 1;
+    setIptvHealthProgress(null);
+  }, []);
+
+  // Health-check unchecked/stale channels whenever an IPTV tab is open —
+  // but only with the user's consent and the automatic-checks toggle on.
+  // The first time checks would run, ask first: probing contacts every
+  // channel's server, which can see the user's IP address.
   useEffect(() => {
     if (!loaded || !isIptvTab) return;
+    if (healthMode === 'off') return;
     const staleMs = 7 * 24 * 60 * 60 * 1000;
     const now = Date.now();
-    const urls = tabChannels
-      .map((c) => c.streamUrl)
-      .filter((u): u is string => Boolean(u))
-      .filter((u) => {
-        const rec = healthRef.current[u];
+    const visibleSet = new Set(visibleChannelUrls);
+    const entries = tabChannels
+      .filter((c) => c.streamUrl)
+      .filter((c) => healthMode === 'all' || visibleSet.has(c.streamUrl as string))
+      .filter((c) => {
+        const rec = healthRef.current[c.streamUrl as string];
         return !rec || now - rec.checkedAt > staleMs;
-      });
-    if (urls.length > 0) startHealthChecks(urls);
+      })
+      .map((c) => ({
+        url: c.streamUrl as string,
+        allowPrivateHosts: c.channelOrigin === 'user',
+      }));
+    if (entries.length === 0) return;
+    if (state.iptvHealthConsent === undefined) {
+      if (!healthConsentAskedRef.current) {
+        healthConsentAskedRef.current = true;
+        setHealthConsentOpen(true);
+      }
+      return;
+    }
+    if (state.iptvHealthConsent !== true) return;
+    startHealthChecks(entries);
     return () => {
       healthRunRef.current += 1;
       setIptvHealthProgress(null);
     };
     // tabChannels identity changes on item edits; keyed on tab + count instead.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, isIptvTab, activeTab.id, tabChannels.length]);
+  }, [
+    loaded,
+    isIptvTab,
+    activeTab.id,
+    tabChannels.length,
+    state.iptvHealthConsent,
+    healthMode,
+    visibleChannelUrls,
+  ]);
+
+  const handleHealthConsent = (granted: boolean) => {
+    setHealthConsentOpen(false);
+    setState((prev) => ({
+      ...prev,
+      iptvHealthConsent: granted,
+      display: granted
+        ? {
+            ...prev.display,
+            checkChannelsAutomatically: true,
+            healthCheckMode: prev.display.healthCheckMode ?? 'all',
+          }
+        : prev.display,
+    }));
+  };
 
   const handleRecheckUnavailable = useCallback(() => {
-    const urls = tabChannels
-      .map((c) => c.streamUrl)
-      .filter((u): u is string => Boolean(u))
-      .filter((u) => healthRef.current[u]?.ok === false);
-    startHealthChecks(urls);
+    const entries = tabChannels
+      .filter((c) => c.streamUrl && healthRef.current[c.streamUrl]?.ok === false)
+      .map((c) => ({
+        url: c.streamUrl as string,
+        allowPrivateHosts: c.channelOrigin === 'user',
+      }));
+    startHealthChecks(entries);
   }, [tabChannels, startHealthChecks]);
 
   const ensureCatalog = useCallback(
@@ -1153,7 +1310,9 @@ export const App: React.FC = () => {
           setCatalogError(true);
           return null;
         }
-        const parsed = parseM3u(res.text);
+        // Default-catalog entries must point at public hosts; private/LAN
+        // entries are dropped. User-added playlists keep LAN access.
+        const parsed = parseM3u(res.text, { allowPrivateHosts: false });
         catalogCacheRef.current = parsed;
         return parsed;
       } finally {
@@ -1164,7 +1323,7 @@ export const App: React.FC = () => {
   );
 
   const addChannelsToTab = useCallback(
-    (tabId: string, incoming: IptvChannelInfo[]): number => {
+    (tabId: string, incoming: IptvChannelInfo[], origin: 'catalog' | 'user'): number => {
       const existing = new Set(
         state.items
           .filter((i) => i.tabId === tabId && i.streamUrl)
@@ -1186,6 +1345,7 @@ export const App: React.FC = () => {
         countryCode: ch.countryCode,
         countryName: ch.countryName,
         category: ch.category,
+        channelOrigin: origin,
         order: baseOrder + idx,
         createdAt: now + idx,
       }));
@@ -1202,7 +1362,7 @@ export const App: React.FC = () => {
         showToast(t('iptv.catalogFailed'));
         return;
       }
-      const added = addChannelsToTab(activeTab.id, catalog);
+      const added = addChannelsToTab(activeTab.id, catalog, 'catalog');
       setState((prev) => ({
         ...prev,
         tabs: prev.tabs.map((tab) =>
@@ -1232,6 +1392,7 @@ export const App: React.FC = () => {
     const countryCode = /^[A-Z]{2}$/.test(data.countryCode) ? data.countryCode : undefined;
     const name = data.name || nameFromStreamUrl(data.streamUrl);
     if (editingChannel) {
+      const oldUrl = editingChannel.streamUrl;
       setState((prev) => ({
         ...prev,
         items: prev.items.map((i) =>
@@ -1240,13 +1401,21 @@ export const App: React.FC = () => {
                 ...i,
                 title: name,
                 streamUrl: data.streamUrl,
-                logoUrl: data.logoUrl || undefined,
+                logoUrl: sanitizeLogoUrl(data.logoUrl),
                 countryCode,
                 countryName: countryNameForCode(countryCode),
+                // A hand-edited stream URL is the user's own source.
+                channelOrigin: 'user' as const,
               }
             : i
         ),
       }));
+      if (oldUrl && oldUrl !== data.streamUrl) {
+        cascadeDeleteItems(
+          [{ ...editingChannel, streamUrl: oldUrl }],
+          state.items.filter((i) => i.id !== editingChannel.id)
+        );
+      }
       return;
     }
     const duplicate = state.items.some(
@@ -1256,15 +1425,19 @@ export const App: React.FC = () => {
       showToast(t('iptv.channelDuplicate'));
       return;
     }
-    const added = addChannelsToTab(activeTab.id, [
-      {
-        name,
-        streamUrl: data.streamUrl,
-        logoUrl: data.logoUrl || undefined,
-        countryCode,
-        countryName: countryNameForCode(countryCode),
-      },
-    ]);
+    const added = addChannelsToTab(
+      activeTab.id,
+      [
+        {
+          name,
+          streamUrl: data.streamUrl,
+          logoUrl: sanitizeLogoUrl(data.logoUrl),
+          countryCode,
+          countryName: countryNameForCode(countryCode),
+        },
+      ],
+      'user'
+    );
     if (added > 0) showToast(t('iptv.channelAdded', { name }));
   };
 
@@ -1272,9 +1445,9 @@ export const App: React.FC = () => {
     if (!window.foldex?.fetchPlaylist) return false;
     const res = await window.foldex.fetchPlaylist(url);
     if (!res?.ok || !res.text) return false;
-    const parsed = parseM3u(res.text);
+    const parsed = parseM3u(res.text, { allowPrivateHosts: true });
     if (parsed.length === 0) return false;
-    const added = addChannelsToTab(activeTab.id, parsed);
+    const added = addChannelsToTab(activeTab.id, parsed, 'user');
     showToast(
       added > 0 ? t('iptv.playlistAdded', { count: added }) : t('iptv.playlistNoneNew')
     );
@@ -1287,6 +1460,10 @@ export const App: React.FC = () => {
       message: t('confirm.removeChannelMessage'),
       confirmLabel: t('confirm.removeChannel'),
       onConfirm: () => {
+        cascadeDeleteItems(
+          [item],
+          state.items.filter((i) => i.id !== item.id)
+        );
         setState((prev) => ({
           ...prev,
           items: prev.items.filter((i) => i.id !== item.id),
@@ -1309,8 +1486,32 @@ export const App: React.FC = () => {
     setState((prev) => ({
       ...prev,
       display: { ...prev.display, ...patch },
+      // Turning automatic checks on in Settings is explicit consent.
+      iptvHealthConsent:
+        patch.checkChannelsAutomatically === true ? true : prev.iptvHealthConsent,
     }));
   };
+
+  /* Cache cleanup: prune snapshots/covers for deleted entries and keep
+     extracted ROMs under their LRU cap. Runs after load and (debounced)
+     after library changes; the main process protects recent files. */
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => {
+      const snapshotKeys = state.items
+        .filter((i) => i.sourceType === 'channel' && i.streamUrl)
+        .map((i) => snapshotKeyForUrl(i.streamUrl as string));
+      const coverPaths = [
+        ...state.items.map((i) => i.coverImage),
+        ...state.subsections.map((s) => s.coverImage),
+      ].filter((p): p is string => Boolean(p && p.startsWith('/')));
+      const extractedPaths = state.items
+        .map((i) => i.targetPath)
+        .filter((p): p is string => Boolean(p && p.startsWith('/')));
+      void window.foldex?.cleanupCaches({ snapshotKeys, coverPaths, extractedPaths });
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [loaded, state.items, state.subsections]);
 
   const updateTrim = (patch: Partial<TrimSettings>) => {
     setState((prev) => ({
@@ -1480,6 +1681,8 @@ export const App: React.FC = () => {
               }}
               onDeleteChannel={handleDeleteChannel}
               onRecheckUnavailable={handleRecheckUnavailable}
+              onStopHealthChecks={stopHealthChecks}
+              onVisibleChannelsChange={setVisibleChannelUrls}
               onChannelPlayed={handleChannelPlayed}
               onPlaybackResult={recordHealth}
             />
@@ -1527,6 +1730,10 @@ export const App: React.FC = () => {
                 message: t('confirm.removeItemMessage'),
                 confirmLabel: t('confirm.removeItem'),
                 onConfirm: () => {
+                  cascadeDeleteItems(
+                    [item],
+                    state.items.filter((i) => i.id !== item.id)
+                  );
                   setState((prev) => ({
                     ...prev,
                     items: prev.items.filter((i) => i.id !== item.id),
@@ -1680,6 +1887,28 @@ export const App: React.FC = () => {
         confirmLabel={confirmState?.confirmLabel}
         onConfirm={() => confirmState?.onConfirm()}
         onCancel={() => setConfirmState(null)}
+      />
+
+      <ConfirmDialog
+        open={coverConsentOpen}
+        title={t('cover.consentTitle')}
+        message={t('cover.consentMessage')}
+        confirmLabel={t('cover.consentAllow')}
+        cancelLabel={t('iptv.healthConsentNotNow')}
+        confirmClassName="primary"
+        onConfirm={() => handleCoverConsent(true)}
+        onCancel={() => handleCoverConsent(false)}
+      />
+
+      <ConfirmDialog
+        open={healthConsentOpen}
+        title={t('iptv.healthConsentTitle')}
+        message={t('iptv.healthConsentMessage')}
+        confirmLabel={t('iptv.healthConsentStart')}
+        cancelLabel={t('iptv.healthConsentNotNow')}
+        confirmClassName="primary"
+        onConfirm={() => handleHealthConsent(true)}
+        onCancel={() => handleHealthConsent(false)}
       />
 
       {toast && <div className="toast-banner">{toast}</div>}

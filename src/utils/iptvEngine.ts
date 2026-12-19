@@ -1,16 +1,61 @@
 import Hls from 'hls.js';
+import { isStreamUrlAllowed, parseHttpUrl } from './urlSafety';
+
+export interface HealthCheckEntry {
+  url: string;
+  /** User-added channels may live on the LAN; catalog channels may not. */
+  allowPrivateHosts: boolean;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Fetch following redirects manually, validating every hop against the
+ * channel's policy (H1/M2). The main process re-checks every request
+ * at the session level; this keeps renderer probes honest on their own.
+ */
+async function fetchWithPolicy(
+  url: string,
+  allowPrivateHosts: boolean,
+  signal: AbortSignal
+): Promise<Response | null> {
+  let current = url;
+  for (let hop = 0; hop <= 5; hop++) {
+    if (!isStreamUrlAllowed(current, allowPrivateHosts)) return null;
+    const res = await fetch(current, {
+      signal,
+      redirect: 'manual',
+      credentials: 'omit',
+    });
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+    const location = res.headers.get('location');
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    if (!location) return res;
+    current = new URL(location, current).toString();
+  }
+  return null;
+}
 
 /**
  * Probe one stream the same way playback would reach it: a direct renderer
  * fetch (so CORS-blocked streams count as unavailable, matching real
  * playback). Reads only the first chunk of the manifest/body.
  */
-export async function probeStream(url: string, timeoutMs = 7000): Promise<boolean> {
+export async function probeStream(
+  url: string,
+  allowPrivateHosts = false,
+  timeoutMs = 7000
+): Promise<boolean> {
+  if (!parseHttpUrl(url)) return false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal, redirect: 'follow' });
-    if (!res.ok) return false;
+    const res = await fetchWithPolicy(url, allowPrivateHosts, controller.signal);
+    if (!res || !res.ok) return false;
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     const isHls =
       /\.m3u8?(\?|$)/i.test(url) ||
@@ -47,28 +92,66 @@ export async function probeStream(url: string, timeoutMs = 7000): Promise<boolea
   }
 }
 
+/** Max simultaneous probes against one host (many channels share a host). */
+export const MAX_PROBES_PER_HOST = 2;
+
+function hostKeyForUrl(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 /**
- * Run health probes over a queue with a small concurrency cap.
- * onResult fires per channel; returns when the queue drains or is cancelled.
+ * Run health probes over a queue with a small global concurrency cap and
+ * a per-host cap, so one shared host (e.g. a big FAST provider) never sees
+ * a burst. onResult fires per channel; returns when the queue drains or
+ * is cancelled.
  */
 export async function runHealthChecks(
-  urls: string[],
+  entries: HealthCheckEntry[],
   onResult: (url: string, ok: boolean) => void,
   isCancelled: () => boolean,
   concurrency = 6
 ): Promise<void> {
-  let index = 0;
+  const pending = [...entries];
+  const hostActive = new Map<string, number>();
+  let waiters: (() => void)[] = [];
+  const wakeAll = () => {
+    const current = waiters;
+    waiters = [];
+    for (const wake of current) wake();
+  };
+
   const worker = async () => {
-    while (!isCancelled()) {
-      const current = index++;
-      if (current >= urls.length) return;
-      const url = urls[current];
-      const ok = await probeStream(url);
+    for (;;) {
       if (isCancelled()) return;
-      onResult(url, ok);
+      const idx = pending.findIndex(
+        (e) => (hostActive.get(hostKeyForUrl(e.url)) ?? 0) < MAX_PROBES_PER_HOST
+      );
+      if (idx < 0) {
+        if (pending.length === 0) return;
+        // Everything left is host-blocked; wait for a probe to finish.
+        await new Promise<void>((resolve) => waiters.push(resolve));
+        continue;
+      }
+      const [entry] = pending.splice(idx, 1);
+      const host = hostKeyForUrl(entry.url);
+      hostActive.set(host, (hostActive.get(host) ?? 0) + 1);
+      try {
+        const ok = await probeStream(entry.url, entry.allowPrivateHosts);
+        if (isCancelled()) return;
+        onResult(entry.url, ok);
+      } finally {
+        hostActive.set(host, Math.max(0, (hostActive.get(host) ?? 1) - 1));
+        wakeAll();
+      }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, urls.length) }, worker));
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, entries.length) }, worker)
+  );
 }
 
 function isHlsUrl(url: string): boolean {
@@ -86,14 +169,57 @@ export function attachStream(
   options: {
     lowestQuality?: boolean;
     onFatalError?: (message: string) => void;
+    /** User-added channels may use LAN hosts; catalog channels may not. */
+    allowPrivateHosts?: boolean;
   } = {}
 ): () => void {
+  const allowPrivateHosts = options.allowPrivateHosts === true;
+  if (!isStreamUrlAllowed(url, allowPrivateHosts)) {
+    // Only http(s) streams may reach the player, whatever the state
+    // file says; catalog channels additionally stay off the LAN.
+    options.onFatalError?.('network');
+    return () => {};
+  }
   if (isHlsUrl(url) && Hls.isSupported()) {
+    const guardUrl = (candidate: string): void => {
+      if (!isStreamUrlAllowed(candidate, allowPrivateHosts)) {
+        throw new Error('Stream URL blocked by policy');
+      }
+    };
     const hls = new Hls({
       enableWorker: true,
       capLevelToPlayerSize: true,
       startLevel: options.lowestQuality ? 0 : -1,
       maxBufferLength: options.lowestQuality ? 10 : 30,
+      // Feature lockdown (H4): Foldex plays plain live streams. DRM,
+      // ad interstitials, content steering, subtitles/captions and
+      // metadata tracks only widen the attack surface of untrusted
+      // playlists, so they stay off.
+      emeEnabled: false,
+      enableInterstitialPlayback: false,
+      enableWebVTT: false,
+      enableCEA708Captions: false,
+      enableID3MetadataCues: false,
+      enableEmsgMetadataCues: false,
+      enableEmsgKLVMetadata: false,
+      // Every sub-resource (variant playlists, segments, keys) is
+      // policy-checked before it loads; the main process re-checks
+      // at the session level as the authoritative guard.
+      fetchSetup: (context, initParams) => {
+        guardUrl(context.url);
+        return new Request(context.url, initParams);
+      },
+      xhrSetup: (_xhr, xhrUrl) => {
+        guardUrl(xhrUrl);
+      },
+    });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      try {
+        hls.subtitleDisplay = false;
+        hls.subtitleTrack = -1;
+      } catch {
+        /* ignore */
+      }
     });
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (data.fatal) {
@@ -135,7 +261,11 @@ export function attachStream(
  * element at the lowest HLS variant. Resolves null when the stream can't
  * produce a frame (dead, CORS-blocked, timeout).
  */
-export function captureSnapshot(url: string, timeoutMs = 12000): Promise<string | null> {
+export function captureSnapshot(
+  url: string,
+  timeoutMs = 12000,
+  options: { allowPrivateHosts?: boolean; signal?: AbortSignal } = {}
+): Promise<string | null> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
     video.muted = true;
@@ -152,8 +282,17 @@ export function captureSnapshot(url: string, timeoutMs = 12000): Promise<string 
     let poll: ReturnType<typeof setInterval> | undefined;
     const cleanup = attachStream(video, url, {
       lowestQuality: true,
+      allowPrivateHosts: options.allowPrivateHosts,
       onFatalError: () => finish(null),
     });
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        finish(null);
+        return;
+      }
+      options.signal.addEventListener('abort', () => finish(null), { once: true });
+    }
 
     const timer = setTimeout(() => finish(null), timeoutMs);
 

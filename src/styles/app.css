@@ -1775,6 +1775,44 @@ select {
   text-overflow: ellipsis;
 }
 
+.scan-emu-command {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 8px;
+  min-width: 0;
+}
+
+.scan-emu-command-path,
+.emu-command-path {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scan-emu-home-warning,
+.emu-home-warning,
+.emulator-home-warning {
+  font-size: 11px;
+  color: var(--warning, #e5a50a);
+}
+
+.emu-command-note {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 4px;
+}
+
+.emulator-command {
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
 .scan-mirror-row {
   display: flex;
   align-items: center;

@@ -260,6 +260,25 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       ))}
                     </select>
                   )}
+                  {groupOptions.length > 0 &&
+                    (() => {
+                      const selectedOption =
+                        groupOptions.find(
+                          (o) => o.id === (groupEmulator[group.key] ?? groupOptions[0].id)
+                        ) ?? groupOptions[0];
+                      return (
+                        <span className="scan-emu-command">
+                          <span className="scan-emu-command-path">
+                            {selectedOption.commandPath ?? selectedOption.command}
+                          </span>
+                          {selectedOption.trust === 'user' && (
+                            <span className="scan-emu-home-warning">
+                              {t('scan.emulatorFromHome')}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
                   {group.systemId !== null && groupOptions.length === 0 && (
                     <span className="scan-no-emu">{t('scan.noEmulatorInstalled')}</span>
                   )}
@@ -425,6 +444,16 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
                       {proposal.currentCommand || t('recheck.noEmulator')} → {proposal.proposedCommand}
                       {proposal.templateOnly ? t('recheck.flagsUpdated') : ''}
                     </span>
+                    {proposal.proposedCommandPath && (
+                      <span className="scan-entry-meta scan-emu-command-path">
+                        {proposal.proposedCommandPath}
+                      </span>
+                    )}
+                    {proposal.proposedTrust === 'user' && (
+                      <span className="scan-entry-meta scan-emu-home-warning">
+                        {t('scan.emulatorFromHome')}
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}

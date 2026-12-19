@@ -21,6 +21,7 @@ import {
   snapshotKeyForUrl,
 } from '../utils/m3u';
 import { attachStream, captureSnapshot } from '../utils/iptvEngine';
+import { sanitizeLogoUrl } from '../utils/urlSafety';
 import { useT } from '../i18n';
 
 interface IptvViewProps {
@@ -40,6 +41,8 @@ interface IptvViewProps {
   onEditChannel: (item: LibraryEntry) => void;
   onDeleteChannel: (item: LibraryEntry) => void;
   onRecheckUnavailable: () => void;
+  onStopHealthChecks: () => void;
+  onVisibleChannelsChange: (urls: string[]) => void;
   onChannelPlayed: (item: LibraryEntry) => void;
   onPlaybackResult: (streamUrl: string, ok: boolean) => void;
 }
@@ -71,6 +74,8 @@ export const IptvView: React.FC<IptvViewProps> = ({
   onEditChannel,
   onDeleteChannel,
   onRecheckUnavailable,
+  onStopHealthChecks,
+  onVisibleChannelsChange,
   onChannelPlayed,
   onPlaybackResult,
 }) => {
@@ -258,6 +263,14 @@ export const IptvView: React.FC<IptvViewProps> = ({
     return () => observer.disconnect();
   }, [groups, groupLimits, renderedGroupCount]);
 
+  /* Report which channels are on screen (drives 'visible' health mode). */
+  useEffect(() => {
+    const urls = channels
+      .filter((c) => visibleIds.has(c.id) && c.streamUrl)
+      .map((c) => c.streamUrl as string);
+    onVisibleChannelsChange(urls);
+  }, [visibleIds, channels, onVisibleChannelsChange]);
+
   /* --- Load stored snapshots for visible cards --- */
   useEffect(() => {
     let cancelled = false;
@@ -288,6 +301,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
   useEffect(() => {
     if (!snapshotsEnabled) return;
     let cancelled = false;
+    const abort = new AbortController();
     const processQueue = async () => {
       if (snapshotBusyRef.current) return;
       snapshotBusyRef.current = true;
@@ -308,7 +322,10 @@ export const IptvView: React.FC<IptvViewProps> = ({
           if (!candidate?.streamUrl) break;
           const url = candidate.streamUrl;
           const key = snapshotKeyForUrl(url);
-          const dataUrl = await captureSnapshot(url);
+          const dataUrl = await captureSnapshot(url, 12000, {
+            allowPrivateHosts: candidate.channelOrigin === 'user',
+            signal: abort.signal,
+          });
           if (cancelled) break;
           if (dataUrl) {
             // Done for this session — no periodic re-capture.
@@ -334,18 +351,45 @@ export const IptvView: React.FC<IptvViewProps> = ({
     void processQueue();
     return () => {
       cancelled = true;
+      abort.abort();
     };
   }, [channels, visibleIds, snapshotsEnabled, onPlaybackResult]);
 
+  const previewCapTimerRef = useRef<number | null>(null);
+
   const startPreview = (id: string) => {
     if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
-    previewTimerRef.current = window.setTimeout(() => setPreviewId(id), 350);
+    previewTimerRef.current = window.setTimeout(() => {
+      setPreviewId(id);
+      // A preview is a glance, not a stream: stop it after a minute
+      // even if the pointer never moves (L5).
+      if (previewCapTimerRef.current) window.clearTimeout(previewCapTimerRef.current);
+      previewCapTimerRef.current = window.setTimeout(() => setPreviewId(null), 60_000);
+    }, 350);
   };
 
   const stopPreview = () => {
     if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+    if (previewCapTimerRef.current) window.clearTimeout(previewCapTimerRef.current);
     setPreviewId(null);
   };
+
+  /* A hover preview must not keep streaming after alt-tab: stop it when
+     the window loses focus or the page is hidden. */
+  useEffect(() => {
+    const stop = () => stopPreview();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') stopPreview();
+    };
+    window.addEventListener('blur', stop);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', stop);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // stopPreview only touches refs and setState, both stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** Playback opens in its own window; this window stays browsable. */
   const openPlayer = (ch: LibraryEntry) => {
@@ -357,6 +401,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
       title: ch.title,
       subtitle: [ch.countryName, ch.category].filter(Boolean).join(' • ') || undefined,
       language,
+      allowPrivateHosts: ch.channelOrigin === 'user',
     });
   };
 
@@ -523,6 +568,15 @@ export const IptvView: React.FC<IptvViewProps> = ({
             <span>{t('iptv.unavailableHidden', { count: unavailableCount })}</span>
           )}
           <span className="iptv-status-actions">
+            {healthProgress && (
+              <button
+                type="button"
+                className="ubuntu-btn small-link-btn"
+                onClick={onStopHealthChecks}
+              >
+                {t('iptv.stopChecks')}
+              </button>
+            )}
             <button
               type="button"
               className="ubuntu-btn small-link-btn"
@@ -681,6 +735,7 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
     if (!video) return;
     const cleanup = attachStream(video, channel.streamUrl, {
       lowestQuality: true,
+      allowPrivateHosts: channel.channelOrigin === 'user',
       onFatalError: () => {
         if (channel.streamUrl) onPlaybackResult(channel.streamUrl, false);
         setPreviewLive(false);
@@ -697,9 +752,21 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
       cleanup();
       setPreviewLive(false);
     };
-  }, [previewing, channel.streamUrl, onPlaybackResult]);
+  }, [previewing, channel.streamUrl, channel.channelOrigin, onPlaybackResult]);
 
-  const subtitle = [channel.countryName, channel.category].filter(Boolean).join(' • ');
+  const streamHost = (() => {
+    try {
+      return channel.streamUrl ? new URL(channel.streamUrl).hostname : '';
+    } catch {
+      return '';
+    }
+  })();
+  const subtitle = [channel.countryName, channel.category, streamHost]
+    .filter(Boolean)
+    .join(' • ');
+  // Defense in depth for state files written before logo validation:
+  // only http(s)/data:image logos ever render.
+  const safeLogoUrl = sanitizeLogoUrl(channel.logoUrl);
 
   return (
     <div
@@ -720,9 +787,15 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
       <div className="card-artwork channel-artwork">
         {snapshot?.dataUrl ? (
           <img src={snapshot.dataUrl} alt="" />
-        ) : channel.logoUrl ? (
+        ) : safeLogoUrl ? (
           <div className="channel-logo-backdrop">
-            <img src={channel.logoUrl} alt="" className="channel-logo-big" loading="lazy" />
+            <img
+              src={safeLogoUrl}
+              alt=""
+              className="channel-logo-big"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
           </div>
         ) : (
           <div className="cover-fallback channel-fallback">
@@ -749,8 +822,14 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
         {snapshotTimeLabel && !previewing && (
           <span className="channel-snapshot-label">{snapshotTimeLabel}</span>
         )}
-        {snapshot?.dataUrl && channel.logoUrl && (
-          <img src={channel.logoUrl} alt="" className="channel-logo-chip" loading="lazy" />
+        {snapshot?.dataUrl && safeLogoUrl && (
+          <img
+            src={safeLogoUrl}
+            alt=""
+            className="channel-logo-chip"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
         )}
         {unavailable && (
           <span className="channel-unavailable-badge">{t('iptv.unavailableBadge')}</span>
