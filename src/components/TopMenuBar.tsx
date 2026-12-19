@@ -23,7 +23,7 @@ interface TopMenuBarProps {
   onChangeSortMode: (mode: SortMode) => void;
   onChangeCardSize: (size: CardSize) => void;
   onToggleBadges: () => void;
-  onOpenSettings: (tab: 'display' | 'trim' | 'audio' | 'about') => void;
+  onOpenSettings: (tab: 'display' | 'audio' | 'about') => void;
   onAddItem: () => void;
   onAddSubsection: () => void;
   onAddTab: () => void;
