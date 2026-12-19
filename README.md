@@ -1,7 +1,5 @@
 # Nassau
 
-Nassau was previously released as Foldex (up to v0.3.3). Upgrading from Foldex carries your library, settings, and favorites over automatically on first launch.
-
 A customizable, folder-driven library and game/media hub for Ubuntu Linux — organize your games, movies, shows, and music into folders that look as good as they feel.
 
 ![Nassau games library with automatically fetched cover art](docs/screenshots/games-library.png)
