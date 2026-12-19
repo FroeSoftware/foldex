@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Antenna, ListVideo, X } from 'lucide-react';
-import { LibraryEntry } from '../types';
 import { useT } from '../i18n';
 import { isSafeLogoUrl } from '../utils/urlSafety';
 
@@ -13,12 +12,11 @@ export interface ChannelFormData {
 
 interface ChannelModalProps {
   open: boolean;
-  editing: LibraryEntry | null;
   onClose: () => void;
   onSave: (data: ChannelFormData) => void;
 }
 
-export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClose, onSave }) => {
+export const ChannelModal: React.FC<ChannelModalProps> = ({ open, onClose, onSave }) => {
   const t = useT();
   const [name, setName] = useState('');
   const [streamUrl, setStreamUrl] = useState('');
@@ -27,12 +25,12 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
 
   useEffect(() => {
     if (open) {
-      setName(editing?.title ?? '');
-      setStreamUrl(editing?.streamUrl ?? '');
-      setLogoUrl(editing?.logoUrl ?? '');
-      setCountryCode(editing?.countryCode ?? '');
+      setName('');
+      setStreamUrl('');
+      setLogoUrl('');
+      setCountryCode('');
     }
-  }, [open, editing]);
+  }, [open]);
 
   if (!open) return null;
   const urlValid = /^https?:\/\/\S+$/i.test(streamUrl.trim());
@@ -44,7 +42,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
         <div className="dialog-header">
           <div className="dialog-title-row">
             <Antenna size={18} />
-            <h3>{editing ? t('iptv.channelModalEditTitle') : t('iptv.channelModalAddTitle')}</h3>
+            <h3>{t('iptv.channelModalAddTitle')}</h3>
           </div>
           <button type="button" className="close-x-btn" onClick={onClose} aria-label={t('common.close')}>
             <X size={16} />
@@ -109,7 +107,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
               {t('common.cancel')}
             </button>
             <button type="submit" className="ubuntu-btn primary" disabled={!urlValid || !logoValid}>
-              {editing ? t('iptv.saveChannelButton') : t('iptv.addChannelButton')}
+              {t('iptv.addChannelButton')}
             </button>
           </div>
         </form>

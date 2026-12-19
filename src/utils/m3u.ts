@@ -114,7 +114,7 @@ interface CountryGroup<T> {
  * then EU countries (alphabetical), then the rest (alphabetical), with
  * unknown-country channels last. Channels within a country are alphabetical.
  */
-export function groupChannelsByCountry<T extends { title: string; countryCode?: string; countryName?: string }>(
+export function groupChannelsByCountry<T extends { title: string; countryCode?: string; countryName?: string; favorite?: boolean }>(
   channels: T[]
 ): CountryGroup<T>[] {
   const byCode = new Map<string, T[]>();
@@ -133,7 +133,11 @@ export function groupChannelsByCountry<T extends { title: string; countryCode?: 
     groups.push({
       code,
       name,
-      channels: [...list].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })),
+      channels: [...list].sort(
+        (a, b) =>
+          Number(b.favorite === true) - Number(a.favorite === true) ||
+          a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
+      ),
     });
   }
   groups.sort((a, b) => {

@@ -152,7 +152,6 @@ export const App: React.FC = () => {
   const [scanEntries, setScanEntries] = useState<ScanPreviewEntry[]>([]);
   const [scanOpen, setScanOpen] = useState(false);
   const [channelModalOpen, setChannelModalOpen] = useState(false);
-  const [editingChannel, setEditingChannel] = useState<LibraryEntry | null>(null);
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const [recheckProposals, setRecheckProposals] = useState<RecheckProposalInfo[]>([]);
   const [recheckOpen, setRecheckOpen] = useState(false);
@@ -1088,6 +1087,73 @@ export const App: React.FC = () => {
   };
 
 
+  const handlePickPlaylistFolder = async () => {
+    const res = await window.foldex?.pickAudioFolder();
+    if (!res) return;
+    const tracks = res.tracks.map((track, idx) => ({
+      id: `pl-${Date.now()}-${idx}`,
+      name: track.name,
+      path: track.path,
+    }));
+    setState((prev) => ({
+      ...prev,
+      audio: {
+        ...prev.audio,
+        playlistFolder: res.folder,
+        tracks,
+        currentTrackId:
+          tracks.find((track) => track.id === prev.audio.currentTrackId)?.id ??
+          tracks[0]?.id ??
+          null,
+      },
+    }));
+  };
+
+  // Refresh the playlist pool from its folder once per app start, so
+  // songs added to (or removed from) the folder since last run show up
+  // without re-picking it. Track ids are kept stable by path and the
+  // current track survives if its file is still there. A folder that
+  // was moved or deleted scans to an empty pool (menu music just goes
+  // quiet); the folder stays recorded so Settings still shows it.
+  const playlistRescanDoneRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || playlistRescanDoneRef.current) return;
+    const folder = state.audio.playlistFolder;
+    if (!folder) return;
+    playlistRescanDoneRef.current = true;
+    let active = true;
+    (async () => {
+      const res = await window.foldex?.scanAudioFolder(folder);
+      if (!active || !res) return;
+      setState((prev) => {
+        if (prev.audio.playlistFolder !== folder) return prev;
+        const byPath = new Map(prev.audio.tracks.map((tr) => [tr.path, tr]));
+        const tracks = res.tracks.map((track, idx) => ({
+          id: byPath.get(track.path)?.id ?? `pl-${Date.now()}-${idx}`,
+          name: track.name,
+          path: track.path,
+        }));
+        const currentPath = prev.audio.tracks.find(
+          (tr) => tr.id === prev.audio.currentTrackId
+        )?.path;
+        return {
+          ...prev,
+          audio: {
+            ...prev.audio,
+            tracks,
+            currentTrackId:
+              tracks.find((track) => track.path === currentPath)?.id ??
+              tracks[0]?.id ??
+              null,
+          },
+        };
+      });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loaded, state.audio.playlistFolder]);
+
   /* --- IPTV --- */
   const isIptvTab = activeTab.kind === 'iptv';
   const [iptvHealth, setIptvHealth] = useState<IptvHealthMap>({});
@@ -1184,6 +1250,14 @@ export const App: React.FC = () => {
     const off = window.foldex?.onPlaybackResult((url, ok) => recordHealth(url, ok));
     return () => off?.();
   }, [recordHealth]);
+
+  /* Closing the IPTV player resumes menu music that pause-on-launch
+     paused for the stream. Only the launch-pause flag clears: if the
+     user paused the music by hand (audio disabled), it stays paused. */
+  useEffect(() => {
+    const off = window.foldex?.onPlayerClosed(() => setPausedByLaunch(false));
+    return () => off?.();
+  }, []);
 
   /* Keep the player window's UI language in sync with the main window. */
   useEffect(() => {
@@ -1392,33 +1466,6 @@ export const App: React.FC = () => {
   const handleSaveChannel = (data: ChannelFormData) => {
     const countryCode = /^[A-Z]{2}$/.test(data.countryCode) ? data.countryCode : undefined;
     const name = data.name || nameFromStreamUrl(data.streamUrl);
-    if (editingChannel) {
-      const oldUrl = editingChannel.streamUrl;
-      setState((prev) => ({
-        ...prev,
-        items: prev.items.map((i) =>
-          i.id === editingChannel.id
-            ? {
-                ...i,
-                title: name,
-                streamUrl: data.streamUrl,
-                logoUrl: sanitizeLogoUrl(data.logoUrl),
-                countryCode,
-                countryName: countryNameForCode(countryCode),
-                // A hand-edited stream URL is the user's own source.
-                channelOrigin: 'user' as const,
-              }
-            : i
-        ),
-      }));
-      if (oldUrl && oldUrl !== data.streamUrl) {
-        cascadeDeleteItems(
-          [{ ...editingChannel, streamUrl: oldUrl }],
-          state.items.filter((i) => i.id !== editingChannel.id)
-        );
-      }
-      return;
-    }
     const duplicate = state.items.some(
       (i) => i.tabId === activeTab.id && i.streamUrl && streamUrlKey(i.streamUrl) === streamUrlKey(data.streamUrl)
     );
@@ -1475,6 +1522,9 @@ export const App: React.FC = () => {
   };
 
   const handleChannelPlayed = (item: LibraryEntry) => {
+    if (state.audio.enabled && state.audio.pauseOnLaunch) {
+      setPausedByLaunch(true);
+    }
     setState((prev) => ({
       ...prev,
       items: prev.items.map((i) =>
@@ -1609,7 +1659,6 @@ export const App: React.FC = () => {
           }}
           onAddItem={() => {
             if (isIptvTab) {
-              setEditingChannel(null);
               setChannelModalOpen(true);
             } else {
               setEditingItem(null);
@@ -1672,14 +1721,17 @@ export const App: React.FC = () => {
               onAddDefaults={() => void handleAddDefaultChannels(false)}
               onRefreshCatalog={() => void handleAddDefaultChannels(true)}
               onAddChannelUrl={() => {
-                setEditingChannel(null);
                 setChannelModalOpen(true);
               }}
               onAddPlaylist={() => setPlaylistModalOpen(true)}
-              onEditChannel={(item) => {
-                setEditingChannel(item);
-                setChannelModalOpen(true);
-              }}
+              onToggleFavorite={(item) =>
+                setState((prev) => ({
+                  ...prev,
+                  items: prev.items.map((i) =>
+                    i.id === item.id ? { ...i, favorite: i.favorite !== true } : i
+                  ),
+                }))
+              }
               onDeleteChannel={handleDeleteChannel}
               onRecheckUnavailable={handleRecheckUnavailable}
               onStopHealthChecks={stopHealthChecks}
@@ -1811,6 +1863,7 @@ export const App: React.FC = () => {
           }));
         }}
         onAddAudioTracks={handleAddAudioTracks}
+        onPickPlaylistFolder={handlePickPlaylistFolder}
         onPickBackgroundFile={handlePickBackgroundFile}
         emulatorSystems={emulatorSystems}
         emulatorDefaults={state.emulatorDefaults ?? {}}
@@ -1830,7 +1883,6 @@ export const App: React.FC = () => {
 
       <ChannelModal
         open={channelModalOpen}
-        editing={editingChannel}
         onClose={() => setChannelModalOpen(false)}
         onSave={handleSaveChannel}
       />

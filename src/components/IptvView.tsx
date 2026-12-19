@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Antenna,
   ChevronDown,
-  Edit3,
+  Star,
   Globe,
   ListVideo,
   Play,
@@ -38,7 +38,7 @@ interface IptvViewProps {
   onRefreshCatalog: () => void;
   onAddChannelUrl: () => void;
   onAddPlaylist: () => void;
-  onEditChannel: (item: LibraryEntry) => void;
+  onToggleFavorite: (item: LibraryEntry) => void;
   onDeleteChannel: (item: LibraryEntry) => void;
   onRecheckUnavailable: () => void;
   onStopHealthChecks: () => void;
@@ -77,7 +77,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
   onRefreshCatalog,
   onAddChannelUrl,
   onAddPlaylist,
-  onEditChannel,
+  onToggleFavorite,
   onDeleteChannel,
   onRecheckUnavailable,
   onStopHealthChecks,
@@ -688,7 +688,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
                       onHoverStart={() => startPreview(ch.id)}
                       onHoverEnd={stopPreview}
                       onOpen={() => openPlayer(ch)}
-                      onEdit={() => onEditChannel(ch)}
+                      onToggleFavorite={() => onToggleFavorite(ch)}
                       onDelete={() => onDeleteChannel(ch)}
                       onPlaybackResult={onPlaybackResult}
                     />
@@ -731,7 +731,7 @@ interface ChannelCardProps {
   onHoverStart: () => void;
   onHoverEnd: () => void;
   onOpen: () => void;
-  onEdit: () => void;
+  onToggleFavorite: () => void;
   onDelete: () => void;
   onPlaybackResult: (streamUrl: string, ok: boolean) => void;
 }
@@ -745,7 +745,7 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
   onHoverStart,
   onHoverEnd,
   onOpen,
-  onEdit,
+  onToggleFavorite,
   onDelete,
   onPlaybackResult,
 }) => {
@@ -841,6 +841,11 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
         )}
 
         <span className="channel-live-badge">{t('iptv.live')}</span>
+        {channel.favorite && (
+          <span className="channel-favorite-badge" aria-hidden="true">
+            <Star size={13} fill="#facc15" />
+          </span>
+        )}
         {previewing && (
           <span className="channel-preview-pill">
             {previewLive ? `▶ ${t('iptv.livePreview')}` : t('iptv.playerConnecting')}
@@ -876,14 +881,15 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
           </button>
           <button
             type="button"
-            className="card-mini-btn"
-            title={t('iptv.editChannel')}
+            className={`card-mini-btn favorite-btn ${channel.favorite ? 'is-favorite' : ''}`}
+            title={channel.favorite ? t('iptv.unfavorite') : t('iptv.favorite')}
+            aria-pressed={channel.favorite === true}
             onClick={(e) => {
               e.stopPropagation();
-              onEdit();
+              onToggleFavorite();
             }}
           >
-            <Edit3 size={14} />
+            <Star size={14} fill={channel.favorite ? '#facc15' : 'none'} />
           </button>
           <button
             type="button"

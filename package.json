@@ -1,6 +1,6 @@
 {
   "name": "foldex",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -10,7 +10,7 @@
     "build": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json && vite build",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --linux deb AppImage",
-    "test": "esbuild tests/security.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-security-test.mjs && node node_modules/.cache/foldex-security-test.mjs && esbuild tests/m3u.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-m3u-test.mjs && node node_modules/.cache/foldex-m3u-test.mjs"
+    "test": "esbuild tests/security.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-security-test.mjs && node node_modules/.cache/foldex-security-test.mjs && esbuild tests/m3u.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-m3u-test.mjs && node node_modules/.cache/foldex-m3u-test.mjs && esbuild tests/playlist.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-playlist-test.mjs && node node_modules/.cache/foldex-playlist-test.mjs"
   },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",

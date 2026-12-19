@@ -20,6 +20,10 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
   const t = useT();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  // Consecutive load/play failures (missing or unreadable files). A bad
+  // track is skipped; if every track fails in a row, playback stops
+  // instead of looping through the pool forever.
+  const failuresRef = useRef(0);
 
   const currentTrack =
     audio.tracks.find((t) => t.id === audio.currentTrackId) ?? audio.tracks[0] ?? null;
@@ -52,14 +56,35 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
   const handleStep = (dir: 1 | -1) => {
     if (audio.tracks.length === 0) return;
     const idx = audio.tracks.findIndex((t) => t.id === currentTrack?.id);
+    if (dir === 1 && audio.shuffle && audio.tracks.length > 1) {
+      let nextIdx = idx;
+      while (nextIdx === idx) {
+        nextIdx = Math.floor(Math.random() * audio.tracks.length);
+      }
+      onSelectTrack(audio.tracks[nextIdx].id);
+      return;
+    }
     const nextIdx = (idx + dir + audio.tracks.length) % audio.tracks.length;
     onSelectTrack(audio.tracks[nextIdx].id);
+  };
+
+  const handleTrackError = () => {
+    setIsPlaying(false);
+    failuresRef.current += 1;
+    if (audio.tracks.length > 1 && failuresRef.current < audio.tracks.length) {
+      handleStep(1);
+    }
   };
 
   return (
     <div className="mini-audio-bar">
       <audio
         ref={audioRef}
+        onPlaying={() => {
+          failuresRef.current = 0;
+          setIsPlaying(true);
+        }}
+        onError={handleTrackError}
         onEnded={() => {
           if (audio.tracks.length > 1) {
             handleStep(1);

@@ -250,6 +250,8 @@ export function createInitialState(): FoldexState {
       volume: 0.45,
       loop: true,
       pauseOnLaunch: true,
+      // Shuffle is opt-in: fresh profiles play the playlist in order.
+      shuffle: false,
       tracks: [],
       currentTrackId: null,
     },

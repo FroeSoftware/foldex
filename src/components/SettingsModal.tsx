@@ -37,6 +37,7 @@ interface SettingsModalProps {
   onUpdateTrim: (patch: Partial<TrimSettings>) => void;
   onUpdateAudio: (patch: Partial<AudioSettings>) => void;
   onAddAudioTracks: () => void;
+  onPickPlaylistFolder: () => void;
   onPickBackgroundFile: (kind: 'image' | 'live') => void;
   emulatorSystems: SystemEmulatorOptionsInfo[];
   emulatorDefaults: Record<string, string>;
@@ -79,6 +80,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateTrim,
   onUpdateAudio,
   onAddAudioTracks,
+  onPickPlaylistFolder,
   onPickBackgroundFile,
   emulatorSystems,
   emulatorDefaults,
@@ -667,6 +669,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="checkbox"
                         checked={audio.pauseOnLaunch}
                         onChange={(e) => onUpdateAudio({ pauseOnLaunch: e.target.checked })}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="pref-group-label">{t('settings.playlistGroup')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.playlistFolder')}</div>
+                      <div className="pref-desc path-preview">
+                        {audio.playlistFolder
+                          ? t('settings.playlistCount', {
+                              folder: fileBaseName(audio.playlistFolder),
+                              count: audio.tracks.length,
+                            })
+                          : t('settings.playlistFolderDesc')}
+                      </div>
+                    </div>
+                    <div className="btn-pair">
+                      <button
+                        type="button"
+                        className="ubuntu-btn primary"
+                        onClick={onPickPlaylistFolder}
+                      >
+                        <Upload size={14} />
+                        <span>{t('common.browse')}</span>
+                      </button>
+                      {audio.playlistFolder && (
+                        <button
+                          type="button"
+                          className="ubuntu-btn"
+                          onClick={() =>
+                            onUpdateAudio({ playlistFolder: undefined, tracks: [], currentTrackId: null })
+                          }
+                        >
+                          {t('common.clear')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.shuffle')}</div>
+                      <div className="pref-desc">{t('settings.shuffleDesc')}</div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={audio.shuffle === true}
+                        onChange={(e) => onUpdateAudio({ shuffle: e.target.checked })}
                       />
                       <span className="switch-track" />
                     </label>
