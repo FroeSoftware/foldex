@@ -68,6 +68,40 @@ function httpUrl(value: unknown): string | undefined {
   return parseHttpUrl(s) ? s : undefined;
 }
 
+/**
+ * A launch target: an absolute filesystem path, a Steam run URL
+ * (steam://rungameid/<appid>, the form Scan Steam stores), or an
+ * http(s) URL (the launch path opens those externally). Anything else
+ * — relative paths, javascript:/file: schemes, other steam:// forms —
+ * is dropped.
+ */
+function targetRef(value: unknown): string | undefined {
+  const s = str(value, 8192)?.trim();
+  if (!s) return undefined;
+  if (path.isAbsolute(s)) return s;
+  const steam = /^steam:\/\/rungameid\/(\d{1,12})$/.exec(s);
+  if (steam) return `steam://rungameid/${steam[1]}`;
+  if (parseHttpUrl(s)) return s;
+  return undefined;
+}
+
+/**
+ * Recover a Steam target dropped by the pre-fix validator (which only
+ * accepted absolute paths): a steam item with no target gets its
+ * steam:// URL back from the two shapes Scan Steam itself writes —
+ * the item id `item-steam-<appid>-<timestamp>` or the subtitle
+ * `Steam • AppID <appid>`. App ids are digit-validated.
+ */
+function recoverSteamTarget(id: string, subtitle: string | undefined): string | undefined {
+  const fromId = /^item-steam-(\d{1,12})-\d+$/.exec(id);
+  if (fromId) return `steam://rungameid/${fromId[1]}`;
+  if (subtitle) {
+    const fromSubtitle = /Steam\s*•\s*AppID\s*(\d{1,12})\b/.exec(subtitle);
+    if (fromSubtitle) return `steam://rungameid/${fromSubtitle[1]}`;
+  }
+  return undefined;
+}
+
 function mediaRef(value: unknown): string | undefined {
   const s = str(value, 8192);
   if (!s) return undefined;
@@ -134,7 +168,10 @@ function validateItem(raw: unknown): Json | null {
   if (subtitle) item.subtitle = subtitle;
   const cover = mediaRef(raw.coverImage);
   if (cover) item.coverImage = cover;
-  const targetPath = absPath(raw.targetPath);
+  let targetPath = targetRef(raw.targetPath);
+  if (!targetPath && raw.sourceType === 'steam') {
+    targetPath = recoverSteamTarget(id, subtitle);
+  }
   if (targetPath) item.targetPath = targetPath;
   const launchArgs = str(raw.launchArgs, 4096);
   if (launchArgs) item.launchArgs = launchArgs;

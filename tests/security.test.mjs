@@ -19,7 +19,7 @@ import {
   urlHostIsPrivateOrLocal,
   writePrivateFileSync,
 } from '../electron/security.ts';
-import { parseDesktopExec } from '../electron/resolvers.ts';
+import { parseDesktopExec, steamAppIdForTarget } from '../electron/resolvers.ts';
 import { validateHealthMap, validateState } from '../electron/stateValidation.ts';
 import {
   gunzipBounded,
@@ -376,6 +376,125 @@ await check('health map validation drops junk', () => {
     'https://c.example/z': 'nope',
   });
   assert.deepEqual(Object.keys(map), ['https://a.example/x.m3u8']);
+});
+
+await check('state validation keeps steam:// and https launch targets', () => {
+  const base = {
+    tabs: [{ id: 'games', name: 'Games', icon: 'gamepad' }],
+    subsections: [],
+    recent: [],
+    activeTabId: 'games',
+    activeSubsectionId: null,
+    sortMode: 'custom',
+    display: {},
+    trim: {},
+    audio: {},
+  };
+  const item = (over) => ({
+    id: 'x', tabId: 'games', subsectionId: null, title: 'T',
+    sourceType: 'custom', order: 0, createdAt: 1, ...over,
+  });
+  const validated = validateState({
+    ...base,
+    items: [
+      item({ id: 's1', sourceType: 'steam', targetPath: 'steam://rungameid/489830' }),
+      item({ id: 's2', sourceType: 'steam', targetPath: 'steam://rungameid/abc' }),
+      item({ id: 's3', sourceType: 'steam', targetPath: 'steam://open/games' }),
+      item({ id: 'h1', targetPath: 'https://example.com/game' }),
+      item({ id: 'h2', targetPath: 'http://example.com/game' }),
+      item({ id: 'j1', targetPath: 'javascript:alert(1)' }),
+      item({ id: 'f1', targetPath: 'file:///etc/passwd' }),
+      item({ id: 'r1', targetPath: 'relative/game.iso' }),
+      item({ id: 'p1', sourceType: 'emulator', targetPath: '/roms/game.iso' }),
+    ],
+  });
+  assert.ok(validated);
+  const byId = Object.fromEntries(validated.items.map((i) => [i.id, i]));
+  assert.equal(byId.s1.targetPath, 'steam://rungameid/489830');
+  assert.equal(byId.s2.targetPath, undefined);
+  assert.equal(byId.s3.targetPath, undefined);
+  assert.equal(byId.h1.targetPath, 'https://example.com/game');
+  assert.equal(byId.h2.targetPath, 'http://example.com/game');
+  assert.equal(byId.j1.targetPath, undefined);
+  assert.equal(byId.f1.targetPath, undefined);
+  assert.equal(byId.r1.targetPath, undefined);
+  assert.equal(byId.p1.targetPath, '/roms/game.iso');
+});
+
+await check('steam target recovery for items broken by the old validator', () => {
+  const base = {
+    tabs: [{ id: 'games', name: 'Games', icon: 'gamepad' }],
+    subsections: [],
+    recent: [],
+    activeTabId: 'games',
+    activeSubsectionId: null,
+    sortMode: 'custom',
+    display: {},
+    trim: {},
+    audio: {},
+  };
+  const validated = validateState({
+    ...base,
+    items: [
+      // Pre-broken Skyrim: target dropped on save, id carries the appid.
+      {
+        id: 'item-steam-489830-1766000000000', tabId: 'games', subsectionId: null,
+        title: 'The Elder Scrolls V: Skyrim Special Edition',
+        subtitle: 'Steam • AppID 489830', sourceType: 'steam', order: 0, createdAt: 1,
+      },
+      // Recovery from subtitle alone (id does not carry the appid).
+      {
+        id: 'item-custom-1', tabId: 'games', subsectionId: null,
+        title: 'Portal 2', subtitle: 'Steam • AppID 620', sourceType: 'steam',
+        order: 1, createdAt: 2,
+      },
+      // Non-steam items never get a recovered target.
+      {
+        id: 'item-steam-620-1766000000000', tabId: 'games', subsectionId: null,
+        title: 'Not steam', sourceType: 'custom', order: 2, createdAt: 3,
+      },
+      // Steam item with an existing valid target keeps it untouched.
+      {
+        id: 'item-steam-620-1766000000001', tabId: 'games', subsectionId: null,
+        title: 'Portal 2', sourceType: 'steam', targetPath: '/games/portal2',
+        order: 3, createdAt: 4,
+      },
+    ],
+  });
+  assert.ok(validated);
+  const byId = Object.fromEntries(validated.items.map((i) => [i.id, i]));
+  assert.equal(byId['item-steam-489830-1766000000000'].targetPath, 'steam://rungameid/489830');
+  assert.equal(byId['item-custom-1'].targetPath, 'steam://rungameid/620');
+  assert.equal(byId['item-steam-620-1766000000000'].targetPath, undefined);
+  assert.equal(byId['item-steam-620-1766000000001'].targetPath, '/games/portal2');
+});
+
+await check('steam scan roundtrip: save/load keeps the launch target', () => {
+  // Exactly what handleScanSteam writes for Skyrim.
+  const scanned = {
+    tabs: [{ id: 'games', name: 'Games', icon: 'gamepad' }],
+    subsections: [],
+    recent: [],
+    activeTabId: 'games',
+    activeSubsectionId: null,
+    sortMode: 'custom',
+    display: {},
+    trim: {},
+    audio: {},
+    items: [{
+      id: 'item-steam-489830-1766000000000', tabId: 'games', subsectionId: null,
+      title: 'The Elder Scrolls V: Skyrim Special Edition',
+      subtitle: 'Steam • AppID 489830', sourceType: 'steam',
+      targetPath: 'steam://rungameid/489830', order: 0, createdAt: 1,
+    }],
+  };
+  // Save validates, load validates again — target must survive both.
+  const afterSave = validateState(scanned);
+  const afterLoad = validateState(afterSave);
+  const item = afterLoad.items[0];
+  assert.equal(item.targetPath, 'steam://rungameid/489830');
+  // The launch resolver's steam branch keys off this.
+  assert.equal(steamAppIdForTarget(item.targetPath), '489830');
 });
 
 await check('zip ratio and companion caps', () => {
