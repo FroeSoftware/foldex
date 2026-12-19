@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld('foldex', {
   ) => ipcRenderer.invoke('foldex:extract-zip-rom', zipPath, entryName, defaults, launchFullscreen),
   scanFolder: (defaults?: Record<string, string>, launchFullscreen?: boolean) =>
     ipcRenderer.invoke('foldex:scan-folder', defaults, launchFullscreen),
+  pickAudioFolder: () => ipcRenderer.invoke('foldex:pick-audio-folder'),
+  scanAudioFolder: (folder: string) =>
+    ipcRenderer.invoke('foldex:scan-audio-folder', folder),
   listEmulatorSystems: (launchFullscreen?: boolean) =>
     ipcRenderer.invoke('foldex:list-emulator-systems', launchFullscreen),
   recheckEmulators: (
@@ -50,6 +53,11 @@ contextBridge.exposeInMainWorld('foldex', {
       cb(streamUrl, ok);
     ipcRenderer.on('foldex:playback-result', listener);
     return () => ipcRenderer.removeListener('foldex:playback-result', listener);
+  },
+  onPlayerClosed: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('foldex:player-closed', listener);
+    return () => ipcRenderer.removeListener('foldex:player-closed', listener);
   },
   updatePlayerLanguage: (language: string) =>
     ipcRenderer.send('foldex:update-player-language', language),

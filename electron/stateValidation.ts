@@ -194,6 +194,8 @@ function validateItem(raw: unknown): Json | null {
   if (countryCode) item.countryCode = countryCode.toUpperCase();
   const countryName = str(raw.countryName, 120);
   if (countryName) item.countryName = countryName;
+  const favorite = boolOrUndefined(raw.favorite);
+  if (favorite !== undefined) item.favorite = favorite;
   const category = str(raw.category, 200);
   if (category) item.category = category;
   if (raw.channelOrigin === 'catalog' || raw.channelOrigin === 'user') {
@@ -263,7 +265,7 @@ function validateAudio(raw: unknown): Json {
       tracks.push({ id, name: displayStr(t.name, 300) || 'Track', path: trackPath });
     }
   }
-  return {
+  const audio: Json = {
     enabled: a.enabled !== false,
     volume: finiteNumber(a.volume, 0.5, 0, 1),
     loop: a.loop === true,
@@ -271,6 +273,11 @@ function validateAudio(raw: unknown): Json {
     tracks,
     currentTrackId: idStr(a.currentTrackId),
   };
+  const playlistFolder = absPath(a.playlistFolder);
+  if (playlistFolder) audio.playlistFolder = playlistFolder;
+  const shuffle = boolOrUndefined(a.shuffle);
+  if (shuffle !== undefined) audio.shuffle = shuffle;
+  return audio;
 }
 
 /**

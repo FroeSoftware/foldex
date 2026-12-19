@@ -132,4 +132,31 @@ check('defaultCountryForLanguage falls back to All countries', () => {
   assert.equal(defaultCountryForLanguage('xx', ['US']), 'US');
 });
 
+check('favorites sort first within their country group, then by title', () => {
+  const list = [
+    { title: 'Alpha', countryCode: 'US', countryName: 'United States' },
+    { title: 'Zulu Fav', countryCode: 'US', countryName: 'United States', favorite: true },
+    { title: 'Beta', countryCode: 'US', countryName: 'United States' },
+    { title: 'Mid Fav', countryCode: 'US', countryName: 'United States', favorite: true },
+    { title: 'Gamma', countryCode: 'DE', countryName: 'Germany' },
+    { title: 'Yankee Fav', countryCode: 'DE', countryName: 'Germany', favorite: true },
+  ];
+  const groups = groupChannelsByCountry(list);
+  const us = groups.find((g) => g.code === 'US');
+  assert.deepEqual(us.channels.map((c) => c.title), ['Mid Fav', 'Zulu Fav', 'Alpha', 'Beta']);
+  const de = groups.find((g) => g.code === 'DE');
+  assert.deepEqual(de.channels.map((c) => c.title), ['Yankee Fav', 'Gamma']);
+});
+
+check('favorites stay first after a search-style filter', () => {
+  const list = [
+    { title: 'News One', countryCode: 'US', countryName: 'United States' },
+    { title: 'News Fav', countryCode: 'US', countryName: 'United States', favorite: true },
+    { title: 'Sports', countryCode: 'US', countryName: 'United States' },
+  ];
+  const filtered = list.filter((c) => c.title.toLowerCase().includes('news'));
+  const groups = groupChannelsByCountry(filtered);
+  assert.deepEqual(groups[0].channels.map((c) => c.title), ['News Fav', 'News One']);
+});
+
 console.log(`\n${passed} checks passed`);

@@ -72,6 +72,8 @@ export interface LibraryEntry {
    * (pre-0.3.1 state) is treated as 'catalog'.
    */
   channelOrigin?: 'catalog' | 'user';
+  /** Favorited IPTV channel: pinned to the front of the stream list. */
+  favorite?: boolean;
 }
 
 export interface RecentEntry {
@@ -167,6 +169,13 @@ export interface AudioSettings {
   pauseOnLaunch: boolean;
   tracks: AudioTrack[];
   currentTrackId: string | null;
+  /** Folder whose audio files form the menu-music playlist pool. */
+  playlistFolder?: string;
+  /**
+   * Pick the next menu-music track at random instead of in order.
+   * Opt-in: fresh profiles seed false; undefined means off.
+   */
+  shuffle?: boolean;
 }
 
 export interface FoldexState {
@@ -355,6 +364,14 @@ declare global {
         defaults?: Record<string, string>,
         launchFullscreen?: boolean
       ) => Promise<ScanFolderResultInfo | null>;
+      pickAudioFolder: () => Promise<{
+        folder: string;
+        tracks: { name: string; path: string }[];
+      } | null>;
+      scanAudioFolder: (folder: string) => Promise<{
+        folder: string;
+        tracks: { name: string; path: string }[];
+      } | null>;
       listEmulatorSystems: (
         launchFullscreen?: boolean
       ) => Promise<SystemEmulatorOptionsInfo[]>;
@@ -397,6 +414,8 @@ declare global {
       openPlayer: (payload: PlayerPayload) => Promise<{ ok: boolean }>;
       /** Main window: subscribe to playback outcomes from the player window. */
       onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
+      /** Main window: fires when the IPTV player window closes. */
+      onPlayerClosed: (cb: () => void) => () => void;
       /** Main window: keep the player window's UI language in sync. */
       updatePlayerLanguage: (language: LanguageCode) => void;
       /** Prune orphaned snapshots/covers and enforce the extracted-ROM cap. */

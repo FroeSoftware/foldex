@@ -45,6 +45,7 @@ import {
   type HostResolver,
 } from './security';
 import { validateHealthMap, validateState } from './stateValidation';
+import { scanPlaylistFolder } from './playlistScan';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
@@ -490,6 +491,13 @@ function openPlayerWindow(payload: PlayerPayload): void {
   });
   playerWindow.on('closed', () => {
     playerWindow = null;
+    // Menu music paused for this stream resumes when the player goes
+    // away (the renderer only clears its launch-pause flag, so a
+    // manual pause still wins). No-op while quitting: the main
+    // window is already gone by then.
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('foldex:player-closed');
+    }
   });
   loadRendererPage(playerWindow, 'player.html');
 }
@@ -1505,6 +1513,51 @@ function registerIpcHandlers(): void {
       );
       registerMediaPathsFromValue(result);
       return result;
+    }
+  );
+
+  handleMain(
+    'foldex:pick-audio-folder',
+    null,
+    async (_event) => {
+      const folderOptions: Electron.OpenDialogOptions = {
+        title: 'Select Music Folder',
+        properties: ['openDirectory'],
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, folderOptions)
+          : await dialog.showOpenDialog(folderOptions);
+      if (res.canceled || res.filePaths.length === 0) return null;
+      const folder = res.filePaths[0];
+      const tracks = scanPlaylistFolder(folder);
+      registerMediaPathsFromValue(tracks);
+      return { folder, tracks };
+    }
+  );
+
+  // Startup rescan of the saved playlist folder. The folder path comes
+  // from the renderer's validated state; it is re-checked here (must be
+  // an absolute path to an existing directory). A folder that was moved
+  // or deleted since it was picked scans to an empty pool instead of
+  // failing, so menu music degrades to silence, never a crash.
+  handleMain(
+    'foldex:scan-audio-folder',
+    null,
+    async (_event, rawFolder: unknown) => {
+      if (typeof rawFolder !== 'string' || !path.isAbsolute(rawFolder)) {
+        return null;
+      }
+      let isDir = false;
+      try {
+        isDir = fs.statSync(rawFolder).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) return { folder: rawFolder, tracks: [] };
+      const tracks = scanPlaylistFolder(rawFolder);
+      registerMediaPathsFromValue(tracks);
+      return { folder: rawFolder, tracks };
     }
   );
 
