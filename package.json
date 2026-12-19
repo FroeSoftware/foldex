@@ -1,6 +1,6 @@
 {
   "name": "foldex",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -12,6 +12,7 @@
     "dist": "npm run build && electron-builder --linux deb AppImage"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "lucide-react": "^0.511.0"
   },
   "devDependencies": {
@@ -58,7 +59,7 @@
       "category": "Game",
       "maintainer": "FroeSoftware",
       "synopsis": "Folder-driven library and game/media hub for Ubuntu Linux",
-      "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux. Organize games, movies, shows, and music into nested subsections with automatic cover art, Steam scanning, Proton/Wine launching, and an emulator catalog.",
+      "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux. Organize games, movies, shows, and music into nested subsections with automatic cover art, Steam scanning, Proton/Wine launching, an emulator catalog, live IPTV channels, and 12 interface languages.",
       "syncDesktopName": true
     },
     "deb": {

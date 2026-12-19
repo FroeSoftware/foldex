@@ -5,6 +5,7 @@ import {
   ScanEntryInfo,
   ScanFolderResultInfo,
 } from '../types';
+import { TranslateFn, useT } from '../i18n';
 
 export interface ScanPreviewEntry extends ScanEntryInfo {
   tabId: string;
@@ -36,7 +37,7 @@ interface ScanGroup {
   entries: ScanPreviewEntry[];
 }
 
-function groupEntries(entries: ScanPreviewEntry[]): ScanGroup[] {
+function groupEntries(entries: ScanPreviewEntry[], t: TranslateFn): ScanGroup[] {
   const groups = new Map<string, ScanGroup>();
   for (const entry of entries) {
     const systemKey = entry.kind === 'emulator' ? entry.systemId ?? 'unknown' : entry.kind;
@@ -47,14 +48,14 @@ function groupEntries(entries: ScanPreviewEntry[]): ScanGroup[] {
     } else {
       const label =
         entry.kind === 'emulator'
-          ? entry.systemName ?? 'Unknown system'
+          ? entry.systemName ?? t('scan.unknownSystem')
           : entry.kind === 'exe'
-            ? 'Windows .EXE'
+            ? t('scan.groupExe')
             : entry.kind === 'movie'
-              ? 'Movies'
+              ? t('scan.groupMovies')
               : entry.kind === 'music'
-                ? 'Music'
-                : 'Steam games';
+                ? t('scan.groupMusic')
+                : t('scan.groupSteam');
       groups.set(key, {
         key,
         label,
@@ -65,19 +66,19 @@ function groupEntries(entries: ScanPreviewEntry[]): ScanGroup[] {
     }
   }
   return Array.from(groups.values()).sort((a, b) =>
-    a.systemId === null && a.label === 'Unknown system'
+    a.systemId === null && a.label === t('scan.unknownSystem')
       ? 1
-      : b.systemId === null && b.label === 'Unknown system'
+      : b.systemId === null && b.label === t('scan.unknownSystem')
         ? -1
         : a.label.localeCompare(b.label)
   );
 }
 
-const VIA_LABEL: Record<ScanEntryInfo['identifiedVia'], string> = {
-  extension: 'file type',
-  header: 'disc header',
-  folder: 'folder name',
-  unknown: 'not identified',
+const VIA_LABEL_KEYS: Record<ScanEntryInfo['identifiedVia'], string> = {
+  extension: 'via.extension',
+  header: 'via.header',
+  folder: 'via.folder',
+  unknown: 'via.unknown',
 };
 
 export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
@@ -88,12 +89,13 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
   onDefaultsChange,
   onImport,
 }) => {
+  const t = useT();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [groupEmulator, setGroupEmulator] = useState<Record<string, string>>({});
   const [unknownSystem, setUnknownSystem] = useState<Record<string, string>>({});
   const [mirrorFolders, setMirrorFolders] = useState(true);
 
-  const groups = useMemo(() => groupEntries(entries), [entries]);
+  const groups = useMemo(() => groupEntries(entries, t), [entries, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -101,7 +103,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
     for (const entry of entries) {
       if (entry.duplicate) continue;
       if (entry.kind === 'emulator' && !entry.systemId) continue;
-      initial.add(entry.path);
+      initial.add(entry.id);
     }
     setSelected(initial);
     const initialEmulators: Record<string, string> = {};
@@ -119,8 +121,8 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
   const toggleEntry = (entry: ScanPreviewEntry, checked: boolean) => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(entry.path);
-      else next.delete(entry.path);
+      if (checked) next.add(entry.id);
+      else next.delete(entry.id);
       return next;
     });
   };
@@ -130,11 +132,11 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
       const next = new Set(prev);
       for (const entry of group.entries) {
         if (entry.duplicate) continue;
-        if (entry.kind === 'emulator' && !entry.systemId && !unknownSystem[entry.path]) {
+        if (entry.kind === 'emulator' && !entry.systemId && !unknownSystem[entry.id]) {
           continue;
         }
-        if (checked) next.add(entry.path);
-        else next.delete(entry.path);
+        if (checked) next.add(entry.id);
+        else next.delete(entry.id);
       }
       return next;
     });
@@ -144,12 +146,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
     const choices: ScanImportChoice[] = [];
     for (const group of groups) {
       for (const entry of group.entries) {
-        if (!selected.has(entry.path) || entry.duplicate) continue;
+        if (!selected.has(entry.id) || entry.duplicate) continue;
         if (entry.kind !== 'emulator') {
           choices.push({ entry, systemId: null, emulatorId: null, emulatorCommand: '' });
           continue;
         }
-        const systemId = entry.systemId ?? unknownSystem[entry.path] ?? null;
+        const systemId = entry.systemId ?? unknownSystem[entry.id] ?? null;
         if (!systemId) continue;
         const systemOptions =
           result.systems.find((s) => s.systemId === systemId)?.options ??
@@ -186,28 +188,36 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Scan Folder results"
+        aria-label={t('scan.resultsLabel')}
       >
         <div className="dialog-header">
           <div className="dialog-title-row">
             <FolderSearch size={18} />
-            <h3>Scan Folder — Preview</h3>
+            <h3>{t('scan.title')}</h3>
           </div>
-          <button type="button" className="close-x-btn" onClick={onClose} aria-label="Close">
+          <button type="button" className="close-x-btn" onClick={onClose} aria-label={t('common.close')}>
             <X size={16} />
           </button>
         </div>
 
         <p className="dialog-body-text scan-root-path">
-          {result.rootPath} — {entries.length} recognized file(s)
-          {result.skippedCount > 0 ? `, ${result.skippedCount} unrecognized skipped` : ''}.
-          Nothing is imported until you confirm.
+          {t('scan.summary', {
+            path: result.rootPath,
+            count: entries.length,
+            skipped:
+              result.skippedCount > 0
+                ? t('scan.summarySkipped', { count: result.skippedCount })
+                : '',
+          })}
         </p>
         {result.pkgSkippedCount > 0 && (
           <p className="dialog-body-text scan-pkg-note">
-            {result.pkgSkippedCount} .pkg file(s) skipped — PS3 packages install games in
-            RPCS3; they don't boot directly. Install in RPCS3, then scan the installed games
-            folder.
+            {t('scan.pkgNote', { count: result.pkgSkippedCount })}
+          </p>
+        )}
+        {result.zipSkippedCount > 0 && (
+          <p className="dialog-body-text scan-pkg-note">
+            {t('scan.zipNote', { count: result.zipSkippedCount })}
           </p>
         )}
 
@@ -218,7 +228,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 ? result.systems.find((s) => s.systemId === group.systemId)?.options ?? []
                 : [];
             const allChecked = group.entries.every(
-              (e) => e.duplicate || selected.has(e.path)
+              (e) => e.duplicate || selected.has(e.id)
             );
             return (
               <div key={group.key} className="scan-group">
@@ -241,7 +251,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                         setGroupEmulator((prev) => ({ ...prev, [group.key]: e.target.value }));
                         if (group.systemId) onDefaultsChange(group.systemId, e.target.value);
                       }}
-                      aria-label={`Emulator for ${group.label}`}
+                      aria-label={t('scan.emulatorFor', { label: group.label })}
                     >
                       {groupOptions.map((option) => (
                         <option key={option.id} value={option.id}>
@@ -251,47 +261,50 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                     </select>
                   )}
                   {group.systemId !== null && groupOptions.length === 0 && (
-                    <span className="scan-no-emu">No emulator installed</span>
+                    <span className="scan-no-emu">{t('scan.noEmulatorInstalled')}</span>
                   )}
                 </div>
 
                 {group.entries.map((entry) => {
                   const needsSystem =
-                    entry.kind === 'emulator' && !entry.systemId && !unknownSystem[entry.path];
+                    entry.kind === 'emulator' && !entry.systemId && !unknownSystem[entry.id];
+                  const displayName = entry.zipEntryName
+                    ? entry.zipEntryName.split('/').pop()
+                    : entry.path.split('/').pop();
                   return (
                     <div
-                      key={entry.path}
+                      key={entry.id}
                       className={`scan-entry-row ${entry.duplicate ? 'is-duplicate' : ''}`}
                     >
                       <input
                         type="checkbox"
-                        checked={selected.has(entry.path)}
+                        checked={selected.has(entry.id)}
                         disabled={entry.duplicate || needsSystem}
                         onChange={(e) => toggleEntry(entry, e.target.checked)}
-                        aria-label={`Import ${entry.title}`}
+                        aria-label={t('scan.importLabel', { title: entry.title })}
                       />
                       <div className="scan-entry-text">
                         <span className="scan-entry-title">{entry.title}</span>
                         <span className="scan-entry-meta">
                           {entry.relativeDir ? `${entry.relativeDir}/` : ''}
-                          {entry.path.split('/').pop()} • {VIA_LABEL[entry.identifiedVia]}
-                          {entry.duplicate ? ' • already in library' : ''}
+                          {displayName} • {t(VIA_LABEL_KEYS[entry.identifiedVia])}
+                          {entry.duplicate ? ` • ${t('scan.alreadyInLibrary')}` : ''}
                         </span>
                       </div>
                       {entry.kind === 'emulator' && !entry.systemId && (
                         <select
                           className="ubuntu-select scan-emu-select"
-                          value={unknownSystem[entry.path] ?? ''}
+                          value={unknownSystem[entry.id] ?? ''}
                           onChange={(e) => {
                             const systemId = e.target.value;
-                            setUnknownSystem((prev) => ({ ...prev, [entry.path]: systemId }));
+                            setUnknownSystem((prev) => ({ ...prev, [entry.id]: systemId }));
                             if (systemId && !entry.duplicate) {
-                              setSelected((prev) => new Set(prev).add(entry.path));
+                              setSelected((prev) => new Set(prev).add(entry.id));
                             }
                           }}
-                          aria-label={`System for ${entry.title}`}
+                          aria-label={t('scan.systemFor', { title: entry.title })}
                         >
-                          <option value="">Choose system…</option>
+                          <option value="">{t('scan.chooseSystem')}</option>
                           {result.systems.map((system) => (
                             <option key={system.systemId} value={system.systemId}>
                               {system.systemName}
@@ -306,7 +319,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             );
           })}
           {groups.length === 0 && (
-            <p className="dialog-body-text">No recognized games or media found in this folder.</p>
+            <p className="dialog-body-text">{t('scan.noneFound')}</p>
           )}
         </div>
 
@@ -316,12 +329,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             checked={mirrorFolders}
             onChange={(e) => setMirrorFolders(e.target.checked)}
           />
-          <span>Mirror folder structure into subsections (ROMs/N64 → ROMs › N64)</span>
+          <span>{t('scan.mirrorFolders')}</span>
         </label>
 
         <div className="dialog-footer">
           <button type="button" className="ubuntu-btn" onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -329,7 +342,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             disabled={selectedCount === 0}
             onClick={() => onImport(buildChoices(), mirrorFolders)}
           >
-            Import {selectedCount} item(s)
+            {t('scan.importButton', { count: selectedCount })}
           </button>
         </div>
       </div>
@@ -354,6 +367,7 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
   onClose,
   onApply,
 }) => {
+  const t = useT();
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -369,30 +383,23 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Re-check emulator connections"
+        aria-label={t('recheck.title')}
       >
         <div className="dialog-header">
           <div className="dialog-title-row">
             <AlertTriangle size={18} className="warn-icon" />
-            <h3>Re-check Emulator Connections</h3>
+            <h3>{t('recheck.title')}</h3>
           </div>
-          <button type="button" className="close-x-btn" onClick={onClose} aria-label="Close">
+          <button type="button" className="close-x-btn" onClick={onClose} aria-label={t('common.close')}>
             <X size={16} />
           </button>
         </div>
 
         {proposals.length === 0 ? (
-          <p className="dialog-body-text">
-            Every emulator connection already matches the identified system and your defaults.
-            Nothing to change.
-          </p>
+          <p className="dialog-body-text">{t('recheck.none')}</p>
         ) : (
           <>
-            <p className="dialog-body-text">
-              These items would get updated emulator launch commands — a different emulator, or
-              updated launch flags (batch mode, fullscreen, system hints) for the same one.
-              Items with a hand-typed custom command are never touched.
-            </p>
+            <p className="dialog-body-text">{t('recheck.intro')}</p>
             <div className="scan-groups">
               {proposals.map((proposal) => (
                 <div key={proposal.itemId} className="scan-entry-row">
@@ -407,16 +414,16 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
                         return next;
                       })
                     }
-                    aria-label={`Update ${itemTitles[proposal.itemId] ?? proposal.itemId}`}
+                    aria-label={t('recheck.updateLabel', { title: itemTitles[proposal.itemId] ?? proposal.itemId })}
                   />
                   <div className="scan-entry-text">
                     <span className="scan-entry-title">
                       {itemTitles[proposal.itemId] ?? proposal.itemId}
                     </span>
                     <span className="scan-entry-meta">
-                      {proposal.systemName} ({VIA_LABEL[proposal.identifiedVia]}):{' '}
-                      {proposal.currentCommand || 'no emulator'} → {proposal.proposedCommand}
-                      {proposal.templateOnly ? ' (launch flags updated)' : ''}
+                      {proposal.systemName} ({t(VIA_LABEL_KEYS[proposal.identifiedVia])}):{' '}
+                      {proposal.currentCommand || t('recheck.noEmulator')} → {proposal.proposedCommand}
+                      {proposal.templateOnly ? t('recheck.flagsUpdated') : ''}
                     </span>
                   </div>
                 </div>
@@ -427,7 +434,7 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
 
         <div className="dialog-footer">
           <button type="button" className="ubuntu-btn" onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -435,7 +442,7 @@ export const RecheckModal: React.FC<RecheckModalProps> = ({
             disabled={selected.size === 0}
             onClick={() => onApply(proposals.filter((p) => selected.has(p.itemId)))}
           >
-            Apply {selected.size} change(s)
+            {t('recheck.applyButton', { count: selected.size })}
           </button>
         </div>
       </div>

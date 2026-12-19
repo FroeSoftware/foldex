@@ -8,11 +8,11 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
 import { CardSize, SortMode } from '../types';
+import { useT } from '../i18n';
 
 interface TopMenuBarProps {
   searchQuery: string;
@@ -29,6 +29,8 @@ interface TopMenuBarProps {
   onAddTab: () => void;
   onScanSteam: () => void;
   onScanFolder: () => void;
+  /** True when the active tab is an IPTV section (Library menu adapts). */
+  isIptvTab?: boolean;
 }
 
 type OpenMenu = 'library' | 'settings' | 'view' | null;
@@ -48,7 +50,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onAddTab,
   onScanSteam,
   onScanFolder,
+  isIptvTab = false,
 }) => {
+  const t = useT();
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -74,7 +78,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           <span className="brand-name">Foldex</span>
         </div>
 
-        <nav className="menu-items" aria-label="Main Menu">
+        <nav className="menu-items" aria-label={t('menu.mainMenu')}>
           {/* Library Menu */}
           <div className="menu-wrapper">
             <button
@@ -82,7 +86,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               className={`menu-trigger ${openMenu === 'library' ? 'active' : ''}`}
               onClick={() => toggleMenu('library')}
             >
-              <span>Library</span>
+              <span>{t('menu.library')}</span>
               <ChevronDown size={14} />
             </button>
             {openMenu === 'library' && (
@@ -96,8 +100,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Plus size={15} />
-                  <span>Add Game / Media / .exe…</span>
+                  <span>{isIptvTab ? t('menu.addChannelUrl') : t('menu.addItem')}</span>
                 </button>
+                {!isIptvTab && (
                 <button
                   type="button"
                   className="dropdown-item"
@@ -107,8 +112,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <FolderPlus size={15} />
-                  <span>New Subsection…</span>
+                  <span>{t('menu.newSubsection')}</span>
                 </button>
+                )}
                 <button
                   type="button"
                   className="dropdown-item"
@@ -118,8 +124,10 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Plus size={15} />
-                  <span>New Sidebar Tab…</span>
+                  <span>{t('menu.newTab')}</span>
                 </button>
+                {!isIptvTab && (
+                  <>
                 <div className="dropdown-sep" />
                 <button
                   type="button"
@@ -130,7 +138,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Plus size={15} />
-                  <span>Scan Installed Steam Games</span>
+                  <span>{t('menu.scanSteam')}</span>
                 </button>
                 <button
                   type="button"
@@ -141,8 +149,10 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <FolderPlus size={15} />
-                  <span>Scan Folder…</span>
+                  <span>{t('menu.scanFolder')}</span>
                 </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -154,7 +164,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               className={`menu-trigger ${openMenu === 'settings' ? 'active' : ''}`}
               onClick={() => toggleMenu('settings')}
             >
-              <span>Settings</span>
+              <span>{t('menu.settings')}</span>
               <ChevronDown size={14} />
             </button>
             {openMenu === 'settings' && (
@@ -168,18 +178,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Palette size={15} />
-                  <span>Display &amp; Appearance…</span>
-                </button>
-                <button
-                  type="button"
-                  className="dropdown-item"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenSettings('trim');
-                  }}
-                >
-                  <Sparkles size={15} />
-                  <span>Trim…</span>
+                  <span>{t('menu.display')}</span>
                 </button>
                 <button
                   type="button"
@@ -190,7 +189,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Volume2 size={15} />
-                  <span>Audio &amp; Menu Music…</span>
+                  <span>{t('menu.audio')}</span>
                 </button>
                 <div className="dropdown-sep" />
                 <button
@@ -202,7 +201,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Info size={15} />
-                  <span>About Foldex</span>
+                  <span>{t('menu.about')}</span>
                 </button>
               </div>
             )}
@@ -215,19 +214,19 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
               className={`menu-trigger ${openMenu === 'view' ? 'active' : ''}`}
               onClick={() => toggleMenu('view')}
             >
-              <span>View</span>
+              <span>{t('menu.view')}</span>
               <ChevronDown size={14} />
             </button>
             {openMenu === 'view' && (
               <div className="menu-dropdown">
-                <div className="dropdown-label">Sort Items &amp; Folders</div>
+                <div className="dropdown-label">{t('menu.sortLabel')}</div>
                 {(
                   [
-                    ['custom', 'Custom Folder Order'],
-                    ['name-asc', 'Name (A → Z)'],
-                    ['name-desc', 'Name (Z → A)'],
-                    ['recent', 'Recently Added / Opened'],
-                    ['source', 'Source / Type'],
+                    ['custom', t('menu.sortCustom')],
+                    ['name-asc', t('menu.sortNameAsc')],
+                    ['name-desc', t('menu.sortNameDesc')],
+                    ['recent', t('menu.sortRecent')],
+                    ['source', t('menu.sortSource')],
                   ] as [SortMode, string][]
                 ).map(([mode, label]) => (
                   <button
@@ -244,7 +243,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   </button>
                 ))}
                 <div className="dropdown-sep" />
-                <div className="dropdown-label">Cover Size</div>
+                <div className="dropdown-label">{t('menu.coverSize')}</div>
                 <div className="dropdown-segmented">
                   {(['compact', 'standard', 'large'] as CardSize[]).map((sz) => (
                     <button
@@ -253,7 +252,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                       className={`seg-btn ${cardSize === sz ? 'active' : ''}`}
                       onClick={() => onChangeCardSize(sz)}
                     >
-                      {sz[0].toUpperCase() + sz.slice(1)}
+                      {t(sz === 'compact' ? 'menu.sizeCompact' : sz === 'large' ? 'menu.sizeLarge' : 'menu.sizeStandard')}
                     </button>
                   ))}
                 </div>
@@ -267,7 +266,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <ImagePlus size={15} />
-                  <span>{showBadges ? 'Hide' : 'Show'} Source Badges</span>
+                  <span>{showBadges ? t('menu.hideBadges') : t('menu.showBadges')}</span>
                 </button>
               </div>
             )}
@@ -282,15 +281,15 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search library, subsections, covers…"
-            aria-label="Search library"
+            placeholder={t('menu.searchPlaceholder')}
+            aria-label={t('menu.searchLabel')}
           />
           {searchQuery && (
             <button
               type="button"
               className="search-clear"
               onClick={() => onSearchChange('')}
-              aria-label="Clear search"
+              aria-label={t('menu.clearSearch')}
             >
               <X size={14} />
             </button>
@@ -301,7 +300,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           type="button"
           className="icon-pill-btn"
           onClick={() => onOpenSettings('display')}
-          title="Open Settings"
+          title={t('menu.openSettings')}
         >
           <SlidersHorizontal size={16} />
         </button>

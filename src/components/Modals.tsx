@@ -17,8 +17,10 @@ import {
   SourceType,
   SubsectionItem,
   TabItem,
+  TabKind,
 } from '../types';
 import { toMediaUrl } from '../utils/mediaUrl';
+import { useT } from '../i18n';
 
 /* --- Confirmation Dialog --- */
 interface ConfirmDialogProps {
@@ -34,10 +36,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   title,
   message,
-  confirmLabel = 'Remove',
+  confirmLabel,
   onConfirm,
   onCancel,
 }) => {
+  const t = useT();
   if (!open) return null;
   return (
     <div className="modal-backdrop" onMouseDown={onCancel}>
@@ -54,10 +57,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         <p className="dialog-body-text">{message}</p>
         <div className="dialog-footer">
           <button type="button" className="ubuntu-btn" onClick={onCancel}>
-            Cancel
+            {t('common.cancel')}
           </button>
           <button type="button" className="ubuntu-btn danger" onClick={onConfirm}>
-            {confirmLabel}
+            {confirmLabel ?? t('common.remove')}
           </button>
         </div>
       </div>
@@ -69,17 +72,20 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 interface TabModalProps {
   open: boolean;
   onClose: () => void;
-  onSave: (name: string, icon: TabItem['icon']) => void;
+  onSave: (name: string, icon: TabItem['icon'], kind: TabKind) => void;
 }
 
 export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => {
+  const t = useT();
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<TabItem['icon']>('folder');
+  const [kind, setKind] = useState<TabKind>('library');
 
   useEffect(() => {
     if (open) {
       setName('');
       setIcon('folder');
+      setKind('library');
     }
   }, [open]);
 
@@ -89,7 +95,7 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="dialog-card small" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-header">
-          <h3>New Sidebar Tab</h3>
+          <h3>{t('tabModal.title')}</h3>
           <button type="button" className="close-x-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -98,41 +104,54 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
           onSubmit={(e) => {
             e.preventDefault();
             if (!name.trim()) return;
-            onSave(name.trim(), icon);
+            onSave(name.trim(), kind === 'iptv' && icon === 'folder' ? 'antenna' : icon, kind);
             onClose();
           }}
         >
           <div className="form-field">
-            <label>Tab Name</label>
+            <label>{t('tabModal.name')}</label>
             <input
               type="text"
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Emulators, Comics, Favorites"
+              placeholder={t('tabModal.namePlaceholder')}
             />
           </div>
           <div className="form-field">
-            <label>Icon</label>
+            <label>{t('tabModal.type')}</label>
+            <select
+              className="ubuntu-select full"
+              value={kind}
+              onChange={(e) => setKind(e.target.value as TabKind)}
+            >
+              <option value="library">{t('tabModal.typeLibrary')}</option>
+              <option value="iptv">{t('tabModal.typeIptv')}</option>
+            </select>
+            {kind === 'iptv' && <p className="form-hint">{t('tabModal.typeIptvHint')}</p>}
+          </div>
+          <div className="form-field">
+            <label>{t('tabModal.icon')}</label>
             <select
               className="ubuntu-select full"
               value={icon}
               onChange={(e) => setIcon(e.target.value as TabItem['icon'])}
             >
-              <option value="folder">Folder</option>
-              <option value="gamepad">Games / Controller</option>
-              <option value="film">Movies / Film</option>
-              <option value="tv">Shows / TV</option>
-              <option value="music">Music</option>
-              <option value="sparkles">Special / Collection</option>
+              <option value="folder">{t('tabModal.iconFolder')}</option>
+              <option value="gamepad">{t('tabModal.iconGames')}</option>
+              <option value="film">{t('tabModal.iconMovies')}</option>
+              <option value="tv">{t('tabModal.iconShows')}</option>
+              <option value="music">{t('tabModal.iconMusic')}</option>
+              <option value="antenna">{t('tabModal.iconIptv')}</option>
+              <option value="sparkles">{t('tabModal.iconSpecial')}</option>
             </select>
           </div>
           <div className="dialog-footer">
             <button type="button" className="ubuntu-btn" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="ubuntu-btn primary" disabled={!name.trim()}>
-              Create Tab
+              {t('tabModal.create')}
             </button>
           </div>
         </form>
@@ -157,6 +176,7 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
   onPickCover,
   onSave,
 }) => {
+  const t = useT();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [coverImage, setCoverImage] = useState('');
@@ -175,7 +195,7 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="dialog-card" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-header">
-          <h3>{editing ? 'Edit Subsection' : 'New Subsection'}</h3>
+          <h3>{editing ? t('subModal.editTitle') : t('subModal.newTitle')}</h3>
           <button type="button" className="close-x-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -189,26 +209,26 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
           }}
         >
           <div className="form-field">
-            <label>Subsection Name</label>
+            <label>{t('subModal.name')}</label>
             <input
               type="text"
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Dark Souls Collection, Harry Potter Movies"
+              placeholder={t('subModal.namePlaceholder')}
             />
           </div>
           <div className="form-field">
-            <label>Description (optional)</label>
+            <label>{t('subModal.description')}</label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Short note shown under folder"
+              placeholder={t('subModal.descriptionPlaceholder')}
             />
           </div>
           <div className="form-field">
-            <label>Custom Folder Cover (optional)</label>
+            <label>{t('subModal.cover')}</label>
             <div className="cover-picker-row">
               <div className="cover-thumb-preview">
                 {coverImage ? (
@@ -227,11 +247,11 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
                   }}
                 >
                   <Upload size={14} />
-                  <span>Choose Cover…</span>
+                  <span>{t('subModal.chooseCover')}</span>
                 </button>
                 {coverImage && (
                   <button type="button" className="ubuntu-btn" onClick={() => setCoverImage('')}>
-                    Clear
+                    {t('common.clear')}
                   </button>
                 )}
               </div>
@@ -239,10 +259,10 @@ export const SubsectionModal: React.FC<SubsectionModalProps> = ({
           </div>
           <div className="dialog-footer">
             <button type="button" className="ubuntu-btn" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="ubuntu-btn primary" disabled={!name.trim()}>
-              {editing ? 'Save Changes' : 'Create Subsection'}
+              {editing ? t('common.saveChanges') : t('subModal.create')}
             </button>
           </div>
         </form>
@@ -313,6 +333,7 @@ interface ItemModalProps {
     exeRunner?: 'wine' | 'proton';
     protonDir?: string;
     steamRoot?: string;
+    zipEntryName?: string;
   }) => void;
 }
 
@@ -330,6 +351,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
   onFetchCover,
   onSave,
 }) => {
+  const t = useT();
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [sourceType, setSourceType] = useState<SourceType>('steam');
@@ -342,6 +364,8 @@ export const ItemModal: React.FC<ItemModalProps> = ({
   const [protons, setProtons] = useState<ProtonVersionInfo[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [installOnly, setInstallOnly] = useState(false);
+  const [resolutionWarning, setResolutionWarning] = useState(false);
+  const [zipEntryName, setZipEntryName] = useState<string | undefined>(undefined);
   const [detectedEmulators, setDetectedEmulators] = useState<DetectedEmulatorInfo[]>([]);
   const [missingEmulators, setMissingEmulators] = useState<MissingEmulatorInfo[]>([]);
   const [fetchingCover, setFetchingCover] = useState(false);
@@ -359,6 +383,8 @@ export const ItemModal: React.FC<ItemModalProps> = ({
       setProtonDir(editing?.protonDir ?? '');
       setStatusMessage(null);
       setInstallOnly(false);
+      setResolutionWarning(false);
+      setZipEntryName(undefined);
       setDetectedEmulators([]);
       setMissingEmulators([]);
       setFetchingCover(false);
@@ -379,6 +405,8 @@ export const ItemModal: React.FC<ItemModalProps> = ({
     setMissingEmulators(res.missingEmulators);
     setStatusMessage(res.statusMessage ?? null);
     setInstallOnly(res.installOnly === true);
+    setResolutionWarning(res.warning === true);
+    setZipEntryName(res.zipRom?.entryName);
     if (!title.trim()) {
       setTitle(res.suggestedTitle);
     }
@@ -396,7 +424,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="dialog-card" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-header">
-          <h3>{editing ? 'Edit Item & Cover' : 'Add Item to Library'}</h3>
+          <h3>{editing ? t('itemModal.editTitle') : t('itemModal.addTitle')}</h3>
           <button type="button" className="close-x-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -423,58 +451,59 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                 sourceType === 'exe' && exeRunner === 'proton'
                   ? selectedProton?.steamRoot
                   : undefined,
+              zipEntryName,
             });
             onClose();
           }}
         >
           <div className="form-grid-2">
             <div className="form-field">
-              <label>Title</label>
+              <label>{t('itemModal.title')}</label>
               <input
                 type="text"
                 autoFocus
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Dark Souls III"
+                placeholder={t('itemModal.titlePlaceholder')}
               />
             </div>
             <div className="form-field">
-              <label>Source / Type</label>
+              <label>{t('itemModal.sourceType')}</label>
               <select
                 className="ubuntu-select full"
                 value={sourceType}
                 onChange={(e) => setSourceType(e.target.value as SourceType)}
               >
-                <option value="steam">Steam Game</option>
-                <option value="emulator">Emulator ROM</option>
-                <option value="exe">Windows .EXE (Wine)</option>
-                <option value="native">Linux Native / AppImage</option>
-                <option value="movie">Movie</option>
-                <option value="show">Show</option>
-                <option value="music">Music</option>
-                <option value="custom">Custom</option>
+                <option value="steam">{t('itemModal.typeSteam')}</option>
+                <option value="emulator">{t('itemModal.typeEmulator')}</option>
+                <option value="exe">{t('itemModal.typeExe')}</option>
+                <option value="native">{t('itemModal.typeNative')}</option>
+                <option value="movie">{t('itemModal.typeMovie')}</option>
+                <option value="show">{t('itemModal.typeShow')}</option>
+                <option value="music">{t('itemModal.typeMusic')}</option>
+                <option value="custom">{t('itemModal.typeCustom')}</option>
               </select>
             </div>
           </div>
 
           <div className="form-grid-2">
             <div className="form-field">
-              <label>Subtitle (optional)</label>
+              <label>{t('itemModal.subtitle')}</label>
               <input
                 type="text"
                 value={subtitle}
                 onChange={(e) => setSubtitle(e.target.value)}
-                placeholder="e.g. PCSX2 • 2005"
+                placeholder={t('itemModal.subtitlePlaceholder')}
               />
             </div>
             <div className="form-field">
-              <label>Subsection Folder</label>
+              <label>{t('itemModal.subsectionFolder')}</label>
               <select
                 className="ubuntu-select full"
                 value={subsectionId}
                 onChange={(e) => setSubsectionId(e.target.value)}
               >
-                <option value="">None (Tab Root)</option>
+                <option value="">{t('itemModal.noneTabRoot')}</option>
                 {orderedSubsectionOptions(subsections).map(({ sub, label }) => (
                   <option key={sub.id} value={sub.id}>
                     {label}
@@ -485,7 +514,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
           </div>
 
           <div className="form-field">
-            <label>Cover Image (PNG, JPG, WebP, GIF)</label>
+            <label>{t('itemModal.coverImage')}</label>
             <div className="cover-picker-row">
               <div className="cover-thumb-preview">
                 {coverImage ? (
@@ -504,31 +533,31 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                   }}
                 >
                   <Upload size={14} />
-                  <span>Choose Cover Image…</span>
+                  <span>{t('itemModal.chooseCoverImage')}</span>
                 </button>
                 <button
                   type="button"
                   className="ubuntu-btn"
                   disabled={fetchingCover || !title.trim()}
-                  title="Find cover art online for this title"
+                  title={t('itemModal.fetchCoverTitle')}
                   onClick={async () => {
                     setFetchingCover(true);
                     const fetched = await onFetchCover(title.trim(), sourceType);
                     setFetchingCover(false);
                     if (fetched) {
                       setCoverImage(fetched);
-                      setStatusMessage('Cover fetched automatically.');
+                      setStatusMessage(t('itemModal.coverFetched'));
                     } else {
-                      setStatusMessage('No cover found online for this title.');
+                      setStatusMessage(t('itemModal.coverNotFound'));
                     }
                   }}
                 >
                   <Sparkles size={14} />
-                  <span>{fetchingCover ? 'Fetching…' : 'Fetch Cover'}</span>
+                  <span>{fetchingCover ? t('itemModal.fetching') : t('itemModal.fetchCover')}</span>
                 </button>
                 {coverImage && (
                   <button type="button" className="ubuntu-btn" onClick={() => setCoverImage('')}>
-                    Clear
+                    {t('common.clear')}
                   </button>
                 )}
               </div>
@@ -536,19 +565,22 @@ export const ItemModal: React.FC<ItemModalProps> = ({
           </div>
 
           <div className="form-field">
-            <label>File Path, .EXE, ROM, or Steam URI (optional)</label>
+            <label>{t('itemModal.filePath')}</label>
             <div className="input-with-btn">
               <input
                 type="text"
                 value={targetPath}
-                onChange={(e) => setTargetPath(e.target.value)}
-                placeholder="Click Select… to pick a ROM, .EXE, or Steam game file"
+                onChange={(e) => {
+                  setTargetPath(e.target.value);
+                  setZipEntryName(undefined);
+                }}
+                placeholder={t('itemModal.filePathPlaceholder')}
               />
               {targetPath.trim() && !targetPath.startsWith('steam://') && (
                 <button
                   type="button"
                   className="ubuntu-btn"
-                  title="Auto-detect Steam game or emulator for this path"
+                  title={t('itemModal.detectTitle')}
                   onClick={async () => {
                     const res = await onResolvePath(targetPath.trim());
                     if (res) applyResolution(res);
@@ -565,13 +597,13 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                   if (res) applyResolution(res);
                 }}
               >
-                Select…
+                {t('common.select')}
               </button>
               {sourceType === 'exe' && (
                 <button
                   type="button"
                   className={`ubuntu-btn ${exeRunner === 'proton' ? 'proton-active' : ''}`}
-                  title="Run this .EXE directly with Steam's Proton (without opening Steam)"
+                  title={t('itemModal.protonTitle')}
                   onClick={() => {
                     const nextOn = exeRunner !== 'proton';
                     if (nextOn) {
@@ -581,25 +613,25 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                       }
                       setStatusMessage(
                         protons.length > 0
-                          ? `Configured to run with ${
-                              (protons.find((p) => p.protonDir === protonDir) ?? protons[0]).name
-                            } (Steam stays closed).`
-                          : 'No Steam Proton builds found on this machine.'
+                          ? t('itemModal.protonConfigured', {
+                              name: (protons.find((p) => p.protonDir === protonDir) ?? protons[0]).name,
+                            })
+                          : t('itemModal.noProtonBuilds')
                       );
                     } else {
                       setExeRunner('wine');
-                      setStatusMessage('Switched back to Wine for .EXE launch.');
+                      setStatusMessage(t('itemModal.switchedWine'));
                     }
                   }}
                 >
-                  {exeRunner === 'proton' ? '✓ Use Proton' : 'Use Proton'}
+                  {exeRunner === 'proton' ? t('itemModal.useProtonChecked') : t('itemModal.useProton')}
                 </button>
               )}
             </div>
 
             {sourceType === 'exe' && exeRunner === 'proton' && (
               <div className="proton-picker-row">
-                <label>Proton Version:</label>
+                <label>{t('itemModal.protonVersion')}</label>
                 {protons.length > 0 ? (
                   <select
                     className="ubuntu-select"
@@ -613,21 +645,25 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                     ))}
                   </select>
                 ) : (
-                  <span className="proton-none-hint">No Proton installation found in Steam</span>
+                  <span className="proton-none-hint">{t('itemModal.noProtonFound')}</span>
                 )}
               </div>
             )}
 
             {statusMessage && missingEmulators.length === 0 && (
-              <div className={`resolve-banner ${installOnly ? 'warn' : 'ok'}`}>
-                {installOnly ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}
+              <div className={`resolve-banner ${installOnly || resolutionWarning ? 'warn' : 'ok'}`}>
+                {installOnly || resolutionWarning ? (
+                  <AlertTriangle size={15} />
+                ) : (
+                  <CheckCircle2 size={15} />
+                )}
                 <span>{statusMessage}</span>
               </div>
             )}
 
             {detectedEmulators.length > 1 && (
               <div className="emulator-chip-row">
-                <span className="chip-label">Detected emulators:</span>
+                <span className="chip-label">{t('itemModal.detectedEmulators')}</span>
                 {detectedEmulators.map((em) => (
                   <button
                     key={`${em.id}-${em.source}`}
@@ -659,7 +695,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                         className="ubuntu-btn small-link-btn"
                         onClick={() => onOpenExternal(em.website)}
                       >
-                        <span>Website</span>
+                        <span>{t('common.website')}</span>
                         <ExternalLink size={12} />
                       </button>
                     </div>
@@ -672,25 +708,23 @@ export const ItemModal: React.FC<ItemModalProps> = ({
           {(sourceType === 'emulator' || sourceType === 'exe' || sourceType === 'native') && (
             <div className="form-field">
               <label>
-                {sourceType === 'emulator'
-                  ? 'Emulator Command (e.g. flatpak run net.pcsx2.PCSX2 or retroarch -L core.so)'
-                  : 'Launch Arguments (optional)'}
+                {sourceType === 'emulator' ? t('itemModal.emulatorCommand') : t('itemModal.launchArgs')}
               </label>
               <input
                 type="text"
                 value={launchArgs}
                 onChange={(e) => setLaunchArgs(e.target.value)}
-                placeholder={sourceType === 'emulator' ? 'emulator command before ROM path' : '-windowed'}
+                placeholder={sourceType === 'emulator' ? t('itemModal.emulatorCommandPlaceholder') : '-windowed'}
               />
             </div>
           )}
 
           <div className="dialog-footer">
             <button type="button" className="ubuntu-btn" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="ubuntu-btn primary" disabled={!title.trim()}>
-              {editing ? 'Save Item' : 'Add to Library'}
+              {editing ? t('itemModal.saveItem') : t('itemModal.addToLibrary')}
             </button>
           </div>
         </form>

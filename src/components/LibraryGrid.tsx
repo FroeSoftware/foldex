@@ -19,6 +19,7 @@ import {
   TabItem,
 } from '../types';
 import { toMediaUrl } from '../utils/mediaUrl';
+import { useT } from '../i18n';
 
 interface LibraryGridProps {
   activeTab: TabItem;
@@ -46,15 +47,16 @@ interface LibraryGridProps {
   onMoveItemToSubsection: (itemId: string, subsectionId: string | null) => void;
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  steam: 'Steam',
-  emulator: 'Emulator',
-  exe: '.EXE',
-  native: 'Native',
-  movie: 'Movie',
-  show: 'Show',
-  music: 'Audio',
-  custom: 'Custom',
+const SOURCE_LABEL_KEYS: Record<string, string> = {
+  steam: 'source.steam',
+  emulator: 'source.emulator',
+  exe: 'source.exe',
+  native: 'source.native',
+  movie: 'source.movie',
+  show: 'source.show',
+  music: 'source.music',
+  channel: 'source.channel',
+  custom: 'source.custom',
 };
 
 export const LibraryGrid: React.FC<LibraryGridProps> = ({
@@ -82,6 +84,9 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
   onReorderItems,
   onMoveItemToSubsection,
 }) => {
+  const t = useT();
+  const sourceLabel = (sourceType: string) =>
+    SOURCE_LABEL_KEYS[sourceType] ? t(SOURCE_LABEL_KEYS[sourceType]) : sourceType;
   const [removeSubMode, setRemoveSubMode] = useState(false);
   const [draggedSubId, setDraggedSubId] = useState<string | null>(null);
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
@@ -140,7 +145,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
               type="button"
               className="back-btn"
               onClick={() => onNavigateSubsection(parentSubsection)}
-              title={`Back to ${parentSubsection?.name ?? activeTab.name}`}
+              title={t('grid.backTo', { name: parentSubsection?.name ?? activeTab.name })}
             >
               <ArrowLeft size={16} />
             </button>
@@ -172,7 +177,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
             );
           })}
           {searchQuery.trim() && (
-            <span className="search-chip">Filtered: &ldquo;{searchQuery.trim()}&rdquo;</span>
+            <span className="search-chip">{t('grid.filtered', { query: searchQuery.trim() })}</span>
           )}
         </div>
 
@@ -183,39 +188,39 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
             onClick={onAddSubsection}
             title={
               activeSubsection
-                ? `Add a subsection inside ${activeSubsection.name}`
-                : 'Add subsection folder'
+                ? t('grid.addSubInside', { name: activeSubsection.name })
+                : t('grid.addSubFolder')
             }
           >
             <FolderPlus size={15} />
-            <span>+ New Subsection</span>
+            <span>{t('grid.newSubsection')}</span>
           </button>
           <button
             type="button"
             className={`toolbar-btn ${removeSubMode ? 'danger-active' : ''}`}
             onClick={() => setRemoveSubMode((v) => !v)}
             disabled={subsections.length === 0}
-            title="Remove a subsection folder"
+            title={t('grid.removeSubsectionTitle')}
           >
             <FolderMinus size={15} />
-            <span>{removeSubMode ? 'Cancel' : 'Remove…'}</span>
+            <span>{removeSubMode ? t('common.cancel') : t('grid.removeEllipsis')}</span>
           </button>
           <button type="button" className="toolbar-btn primary" onClick={onAddItem}>
             <Plus size={15} />
-            <span>Add Item</span>
+            <span>{t('grid.addItem')}</span>
           </button>
         </div>
       </div>
 
       {removeSubMode && (
         <div className="remove-banner viewer-banner">
-          Select any subsection folder below to remove it. Its items and subfolders move up one level — nothing is deleted.
+{t('grid.removeBanner')}
         </div>
       )}
 
       {sortMode === 'custom' && !searchQuery.trim() && (
         <div className="sort-hint">
-          Drag cards to reorder • Drag any item onto a subsection folder to file it inside
+{t('grid.sortHint')}
         </div>
       )}
 
@@ -224,25 +229,23 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
           <Folder size={44} className="empty-icon" />
           <h3>
             {searchQuery.trim()
-              ? 'No matching covers or subsections'
+              ? t('grid.noMatches')
               : activeSubsection
-                ? `${activeSubsection.name} is empty`
-                : `No items in ${activeTab.name} yet`}
+                ? t('grid.subEmpty', { name: activeSubsection.name })
+                : t('grid.tabEmpty', { name: activeTab.name })}
           </h3>
           <p>
-            {searchQuery.trim()
-              ? 'Try clearing the search bar or switching tabs.'
-              : 'Use "New Subsection" to create collection folders or "Add Item" to add covers and executables.'}
+            {searchQuery.trim() ? t('grid.tryClearingSearch') : t('grid.emptyHelp')}
           </p>
           {!searchQuery.trim() && (
             <div className="empty-cta-row">
               <button type="button" className="toolbar-btn" onClick={onAddSubsection}>
                 <FolderPlus size={15} />
-                <span>New Subsection</span>
+                <span>{t('grid.newSubsectionPlain')}</span>
               </button>
               <button type="button" className="toolbar-btn primary" onClick={onAddItem}>
                 <Plus size={15} />
-                <span>Add Item</span>
+                <span>{t('grid.addItem')}</span>
               </button>
             </div>
           )}
@@ -252,7 +255,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
           {/* Subsections Section */}
           {subsections.length > 0 && (
             <section className="grid-section">
-              <div className="section-heading">Subsections</div>
+              <div className="section-heading">{t('grid.subsections')}</div>
               <div className={`cover-grid size-${cardSize}`}>
                 {subsections.map((sub) => {
                   const inside = descendantItems(sub.id);
@@ -265,7 +268,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                   return (
                     <div
                       key={sub.id}
-                      className={`media-card folder-card ${removeSubMode ? 'removable' : ''} ${
+                      className={`media-card ${removeSubMode ? 'removable' : ''} ${
                         dropTargetSubId === sub.id ? 'drop-highlight' : ''
                       }`}
                       draggable={!removeSubMode && sortMode === 'custom'}
@@ -330,14 +333,14 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         {removeSubMode ? (
                           <div className="card-overlay always-show danger">
                             <Trash2 size={22} />
-                            <span>Remove</span>
+                            <span>{t('common.remove')}</span>
                           </div>
                         ) : (
                           <div className="card-hover-tools">
                             <button
                               type="button"
                               className="card-mini-btn"
-                              title="Edit subsection cover & name"
+                              title={t('grid.editSubsection')}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onEditSubsection(sub);
@@ -348,7 +351,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                             <button
                               type="button"
                               className="card-mini-btn danger"
-                              title="Delete subsection"
+                              title={t('grid.deleteSubsection')}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onRequestDeleteSubsection(sub);
@@ -364,11 +367,17 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         <div className="card-title">{sub.name}</div>
                         <div className="card-sub">
                           {sub.description ||
-                            `${inside.length} ${inside.length === 1 ? 'item' : 'items'}${
-                              childFolderCount > 0
-                                ? ` • ${childFolderCount} ${childFolderCount === 1 ? 'folder' : 'folders'}`
-                                : ''
-                            }`}
+                            (childFolderCount > 0
+                              ? t('grid.itemFolderCount', {
+                                  count: inside.length,
+                                  items: t(inside.length === 1 ? 'common.item' : 'common.items'),
+                                  folders: childFolderCount,
+                                  folderWord: t(childFolderCount === 1 ? 'common.folder' : 'common.folders'),
+                                })
+                              : t('grid.itemCount', {
+                                  count: inside.length,
+                                  items: t(inside.length === 1 ? 'common.item' : 'common.items'),
+                                }))}
                         </div>
                       </div>
                     </div>
@@ -382,13 +391,13 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
           {visibleItems.length > 0 && (
             <section className="grid-section">
               {subsections.length > 0 && (
-                <div className="section-heading">Library Covers</div>
+                <div className="section-heading">{t('grid.libraryCovers')}</div>
               )}
               <div className={`cover-grid size-${cardSize}`}>
                 {visibleItems.map((item) => (
                   <div
                     key={item.id}
-                    className="media-card item-card"
+                    className="media-card"
                     draggable={sortMode === 'custom'}
                     onDragStart={() => {
                       setDraggedItemId(item.id);
@@ -423,12 +432,12 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
 
                       {showBadges && (
                         <span className={`source-badge src-${item.sourceType}`}>
-                          {SOURCE_LABELS[item.sourceType] ?? item.sourceType}
+                          {sourceLabel(item.sourceType)}
                         </span>
                       )}
 
                       {sortMode === 'custom' && (
-                        <span className="drag-handle" title="Drag to reorder">
+                        <span className="drag-handle" title={t('grid.dragReorder')}>
                           <GripVertical size={14} />
                         </span>
                       )}
@@ -437,7 +446,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         <button
                           type="button"
                           className="card-mini-btn play"
-                          title="Launch / Play"
+                          title={t('grid.launchPlay')}
                           onClick={(e) => {
                             e.stopPropagation();
                             onLaunchItem(item);
@@ -448,7 +457,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         <button
                           type="button"
                           className="card-mini-btn"
-                          title="Edit cover & details"
+                          title={t('grid.editItem')}
                           onClick={(e) => {
                             e.stopPropagation();
                             onEditItem(item);
@@ -459,7 +468,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         <button
                           type="button"
                           className="card-mini-btn danger"
-                          title="Delete item"
+                          title={t('grid.deleteItem')}
                           onClick={(e) => {
                             e.stopPropagation();
                             onDeleteItem(item);
@@ -473,7 +482,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                     <div className="card-meta">
                       <div className="card-title">{item.title}</div>
                       <div className="card-sub">
-                        {item.subtitle || SOURCE_LABELS[item.sourceType] || 'Library Item'}
+                        {item.subtitle || sourceLabel(item.sourceType) || t('grid.libraryItem')}
                       </div>
                     </div>
                   </div>

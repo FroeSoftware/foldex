@@ -3,24 +3,33 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import {
+  extractZipRomToCache,
+  isSafeZipEntryName,
+  listZipEntries,
+  predictedExtractedPath,
+  readZipEntryData,
+  readZipEntryPrefix,
+  ZipError,
+  type ZipCompanion,
+  type ZipEntryInfo,
+} from './zipRom';
 
-export interface SteamGameInfo {
+interface SteamGameInfo {
   appId: string;
   name: string;
-  installDir: string;
   installFullPath: string;
-  libraryPath: string;
   coverImage?: string;
 }
 
-export interface ProtonVersionInfo {
+interface ProtonVersionInfo {
   id: string;
   name: string;
   protonDir: string;
   steamRoot: string;
 }
 
-export interface EmulatorCatalogEntry {
+interface EmulatorCatalogEntry {
   id: string;
   name: string;
   extensions: string[];
@@ -30,7 +39,7 @@ export interface EmulatorCatalogEntry {
   flatpakIds: string[];
 }
 
-export interface DetectedEmulator {
+interface DetectedEmulator {
   id: string;
   name: string;
   command: string;
@@ -40,20 +49,20 @@ export interface DetectedEmulator {
   website: string;
 }
 
-export interface LaunchOptions {
+interface LaunchOptions {
   fullscreen?: boolean;
 }
 
-export interface MissingEmulatorPrompt {
+interface MissingEmulatorPrompt {
   id: string;
   name: string;
   website: string;
   description: string;
 }
 
-export type IdentifiedVia = 'extension' | 'header' | 'folder' | 'unknown';
+type IdentifiedVia = 'extension' | 'header' | 'folder' | 'unknown';
 
-export interface FileResolutionResult {
+interface FileResolutionResult {
   kind: 'steam' | 'emulator' | 'exe' | 'movie' | 'music' | 'native' | 'unknown';
   sourceType: 'steam' | 'emulator' | 'exe' | 'movie' | 'music' | 'native' | 'custom';
   suggestedTitle: string;
@@ -69,9 +78,15 @@ export interface FileResolutionResult {
   identifiedVia?: IdentifiedVia;
   /** True for PS3 .pkg install packages: not directly bootable. */
   installOnly?: boolean;
+  /** Show the status banner as a warning instead of a confirmation. */
+  warning?: boolean;
+  /** Set when the picked file is a zip containing a ROM (unzipped silently on save). */
+  zipRom?: {
+    entryName: string;
+  };
 }
 
-export interface SystemDef {
+interface SystemDef {
   id: string;
   name: string;
   /** Extensions only this system uses — identification is certain. */
@@ -84,12 +99,12 @@ export interface SystemDef {
   folderKeywords: string[];
 }
 
-export interface SystemIdentification {
+interface SystemIdentification {
   systemId: string | null;
   via: IdentifiedVia;
 }
 
-export interface EmulatorOption {
+interface EmulatorOption {
   id: string;
   name: string;
   command: string;
@@ -97,15 +112,19 @@ export interface EmulatorOption {
   launchCommand: string;
 }
 
-export interface SystemEmulatorOptions {
+interface SystemEmulatorOptions {
   systemId: string;
   systemName: string;
   options: EmulatorOption[];
 }
 
-export interface ScanEntry {
+interface ScanEntry {
+  /** Unique per entry (a multi-ROM zip yields several entries sharing one path). */
+  id: string;
   path: string;
   targetPath: string;
+  /** Set for ROMs found inside a .zip: the entry name within the archive. */
+  zipEntryName?: string;
   relativeDir: string;
   title: string;
   subtitle?: string;
@@ -119,28 +138,29 @@ export interface ScanEntry {
   coverImage?: string;
 }
 
-export interface ScanFolderResult {
+interface ScanFolderResult {
   rootPath: string;
   entries: ScanEntry[];
   skippedCount: number;
   /** PS3 .pkg install packages found and deliberately not imported. */
   pkgSkippedCount: number;
+  /** Zip files that contained no playable ROM. */
+  zipSkippedCount: number;
   systems: SystemEmulatorOptions[];
 }
 
-export interface RecheckProposal {
+interface RecheckProposal {
   itemId: string;
   systemId: string;
   systemName: string;
   identifiedVia: IdentifiedVia;
   currentCommand: string;
   proposedCommand: string;
-  proposedEmulatorName: string;
   /** Same emulator as today — only the launch-template flags change. */
   templateOnly: boolean;
 }
 
-export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
+const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
   {
     id: 'eden',
     name: 'Eden',
@@ -321,7 +341,7 @@ export const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
 
 const DISC_EXTENSIONS = ['.iso', '.bin', '.cue', '.chd', '.cso', '.gz'];
 
-export const SYSTEM_DEFS: SystemDef[] = [
+const SYSTEM_DEFS: SystemDef[] = [
   {
     id: 'switch',
     name: 'Nintendo Switch',
@@ -533,7 +553,7 @@ function commandBaseName(command: string): string {
  * path last, so templates are flags only. Fullscreen flags are included only
  * where the emulator's documented CLI supports one.
  */
-export function launchTemplateFlags(
+function launchTemplateFlags(
   emulatorId: string,
   baseCommand: string,
   systemId: string | null,
@@ -574,7 +594,7 @@ export function launchTemplateFlags(
   }
 }
 
-export function buildLaunchCommand(
+function buildLaunchCommand(
   emulatorId: string,
   baseCommand: string,
   systemId: string | null,
@@ -696,9 +716,7 @@ export function scanSteamGames(): SteamGameInfo[] {
           gamesById.set(appId, {
             appId,
             name,
-            installDir,
             installFullPath: path.join(steamappsDir, 'common', installDir),
-            libraryPath: libPath,
             coverImage: findSteamLibraryCover(steamRoots, appId),
           });
         }
@@ -1330,14 +1348,14 @@ function isFile(p: string | null): p is string {
   }
 }
 
-export interface Ps3GameFolder {
+interface Ps3GameFolder {
   gameDir: string;
   ebootPath: string;
   sfoPath: string | null;
 }
 
 /** Detect an extracted PS3 game rooted at `dir` (disc layout or installed layout). */
-export function findPs3GameFolder(dir: string): Ps3GameFolder | null {
+function findPs3GameFolder(dir: string): Ps3GameFolder | null {
   const ps3Game = findChildPath(dir, 'PS3_GAME');
   if (isDirectory(ps3Game)) {
     const usrdir = findChildPath(ps3Game, 'USRDIR');
@@ -1358,11 +1376,18 @@ export function findPs3GameFolder(dir: string): Ps3GameFolder | null {
 }
 
 /** Minimal PARAM.SFO parse: returns the TITLE string, or null. */
-export function parseSfoTitle(sfoPath: string): string | null {
+function parseSfoTitle(sfoPath: string): string | null {
   try {
     const stat = fs.statSync(sfoPath);
     if (!stat.isFile() || stat.size > 1024 * 1024) return null;
-    const data = fs.readFileSync(sfoPath);
+    return parseSfoTitleBuffer(fs.readFileSync(sfoPath));
+  } catch {
+    return null;
+  }
+}
+
+function parseSfoTitleBuffer(data: Buffer): string | null {
+  try {
     if (data.length < 20 || data.readUInt32LE(0) !== 0x46535000) return null;
     const keyTableStart = data.readUInt32LE(8);
     const dataTableStart = data.readUInt32LE(12);
@@ -1442,7 +1467,7 @@ function folderHintSystem(filePath: string): string | null {
   return null;
 }
 
-export function identifySystem(filePath: string, depth = 0): SystemIdentification {
+function identifySystem(filePath: string, depth = 0): SystemIdentification {
   const ext = path.extname(filePath).toLowerCase();
 
   if (ext === '.m3u' && depth < 2) {
@@ -1477,6 +1502,317 @@ export function identifySystem(filePath: string, depth = 0): SystemIdentificatio
   if (hinted) return { systemId: hinted, via: 'folder' };
 
   return { systemId: null, via: 'unknown' };
+}
+
+/* --- Zipped ROMs: peek inside .zip files, extract silently to the cache --- */
+
+/** Extensions Foldex treats as playable ROMs inside a zip (never .pkg/.exe). */
+const ZIP_ROM_EXTENSIONS = new Set<string>(
+  SYSTEM_DEFS.flatMap((s) => [...s.uniqueExtensions, ...s.sharedExtensions]).filter(
+    (ext) => ext !== '.pkg'
+  )
+);
+
+interface ZipRomCandidate {
+  entry: ZipEntryInfo;
+  entryName: string;
+  ext: string;
+  title: string;
+  systemId: string | null;
+  identifiedVia: IdentifiedVia;
+  companions: ZipCompanion[];
+}
+
+interface ZipPeekResult {
+  candidates: ZipRomCandidate[];
+  /** Set when the zip could not be read at all. */
+  error?: string;
+}
+
+function sectorReaderForBuffer(
+  data: Buffer,
+  sectorSize: number,
+  dataOffset: number
+): SectorReader {
+  return (sector) => {
+    const start = sector * sectorSize + dataOffset;
+    if (start + 2048 > data.length) return null;
+    return data.subarray(start, start + 2048);
+  };
+}
+
+function sniffBufferDisc(data: Buffer, preferRaw: boolean): string | null {
+  const modes: [number, number][] = preferRaw
+    ? [
+        [2352, 24],
+        [2352, 16],
+        [2048, 0],
+      ]
+    : [
+        [2048, 0],
+        [2352, 24],
+        [2352, 16],
+      ];
+  for (const [sectorSize, dataOffset] of modes) {
+    const found = sniffWithSectorReader(sectorReaderForBuffer(data, sectorSize, dataOffset));
+    if (found) return found;
+  }
+  return null;
+}
+
+function zipEntryBaseName(entryName: string): string {
+  return entryName.split('/').pop() ?? entryName;
+}
+
+function findZipEntryByReference(
+  entries: ZipEntryInfo[],
+  fromEntryName: string,
+  reference: string
+): ZipEntryInfo | null {
+  const refNormalized = reference.replace(/\\/g, '/');
+  const fromDir = fromEntryName.split('/').slice(0, -1).join('/');
+  const joined = fromDir ? `${fromDir}/${refNormalized}` : refNormalized;
+  const byPath = entries.find((e) => e.name.toLowerCase() === joined.toLowerCase());
+  if (byPath) return byPath;
+  const refBase = zipEntryBaseName(refNormalized).toLowerCase();
+  return (
+    entries.find((e) => zipEntryBaseName(e.name).toLowerCase() === refBase) ?? null
+  );
+}
+
+async function identifyZipCandidate(
+  zipPath: string,
+  entry: ZipEntryInfo,
+  ext: string,
+  companions: ZipCompanion[]
+): Promise<SystemIdentification> {
+  const lowerName = entry.name.toLowerCase();
+  if (ext === '.bin' && zipEntryBaseName(lowerName) === 'eboot.bin') {
+    const segments = lowerName.split('/');
+    if (segments.includes('ps3_game') || segments.includes('usrdir')) {
+      return { systemId: 'ps3', via: 'header' };
+    }
+  }
+
+  for (const system of SYSTEM_DEFS) {
+    if (system.uniqueExtensions.includes(ext)) {
+      return { systemId: system.id, via: 'extension' };
+    }
+  }
+
+  // Shared disc formats: sniff the header from a decompressed prefix.
+  try {
+    if (ext === '.iso' || ext === '.bin') {
+      const prefix = await readZipEntryPrefix(zipPath, entry, 8 * 1024 * 1024);
+      const sniffed = sniffBufferDisc(prefix, ext === '.bin');
+      if (sniffed) return { systemId: sniffed, via: 'header' };
+    } else if (ext === '.cue') {
+      const bin = companions[0]?.entry;
+      if (bin) {
+        const prefix = await readZipEntryPrefix(zipPath, bin, 8 * 1024 * 1024);
+        const sniffed = sniffBufferDisc(prefix, true);
+        if (sniffed) return { systemId: sniffed, via: 'header' };
+      }
+    }
+  } catch {
+    // fall through to the folder hint
+  }
+
+  const pseudoPath = path.join(path.dirname(zipPath), ...entry.name.split('/'));
+  const hinted = folderHintSystem(pseudoPath);
+  if (hinted) return { systemId: hinted, via: 'folder' };
+
+  return { systemId: null, via: 'unknown' };
+}
+
+async function zipCandidateTitle(
+  zipPath: string,
+  entries: ZipEntryInfo[],
+  entry: ZipEntryInfo
+): Promise<string> {
+  const fileName = zipEntryBaseName(entry.name);
+  if (fileName.toLowerCase() === 'eboot.bin') {
+    const sfo = entries.find(
+      (e) => zipEntryBaseName(e.name).toLowerCase() === 'param.sfo'
+    );
+    if (sfo) {
+      try {
+        const title = parseSfoTitleBuffer(
+          await readZipEntryData(zipPath, sfo, 1024 * 1024)
+        );
+        if (title) return title;
+      } catch {
+        // fall back to the folder name below
+      }
+    }
+    const segments = entry.name.split('/');
+    const gameSegment =
+      segments.length >= 3 ? segments[segments.length - 3] : path.basename(zipPath);
+    return cleanGameTitle(gameSegment) || fileName;
+  }
+  return cleanGameTitle(fileName) || fileName;
+}
+
+/**
+ * Find playable ROMs inside a zip without extracting anything. Unsafe
+ * (zip-slip), encrypted, unsupported-compression, and oversized entries
+ * are never candidates. .cue/.m3u companions are attached to their game
+ * instead of becoming entries of their own.
+ */
+async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
+  let entries: ZipEntryInfo[];
+  try {
+    entries = listZipEntries(zipPath);
+  } catch (error) {
+    return {
+      candidates: [],
+      error: error instanceof ZipError ? error.message : 'Could not read this zip file.',
+    };
+  }
+
+  const usable = entries.filter(
+    (entry) =>
+      !entry.isDirectory &&
+      !entry.encrypted &&
+      (entry.method === 0 || entry.method === 8) &&
+      entry.uncompressedSize <= 2 * 1024 * 1024 * 1024 &&
+      isSafeZipEntryName(entry.name) &&
+      !entry.name.startsWith('__MACOSX/') &&
+      !zipEntryBaseName(entry.name).startsWith('.')
+  );
+  const romEntries = usable.filter((entry) =>
+    ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
+  );
+
+  const consumed = new Set<string>();
+  const companionsByEntry = new Map<string, ZipCompanion[]>();
+
+  const cueCompanions = async (cue: ZipEntryInfo): Promise<ZipCompanion[]> => {
+    const companions: ZipCompanion[] = [];
+    try {
+      const text = (await readZipEntryData(zipPath, cue, 256 * 1024)).toString('utf-8');
+      for (const match of text.matchAll(/FILE\s+"([^"]+)"|FILE\s+(\S+)/gi)) {
+        const reference = match[1] ?? match[2];
+        const found = findZipEntryByReference(usable, cue.name, reference);
+        if (found && found.name !== cue.name) {
+          companions.push({ entry: found, relativePath: reference });
+          consumed.add(found.name);
+        }
+      }
+    } catch {
+      // unreadable cue: it stays a candidate without companions
+    }
+    return companions;
+  };
+
+  for (const entry of romEntries) {
+    if (path.extname(entry.name).toLowerCase() === '.cue') {
+      companionsByEntry.set(entry.name, await cueCompanions(entry));
+    }
+  }
+  for (const entry of romEntries) {
+    if (path.extname(entry.name).toLowerCase() !== '.m3u') continue;
+    const companions: ZipCompanion[] = [];
+    try {
+      const text = (await readZipEntryData(zipPath, entry, 256 * 1024)).toString('utf-8');
+      for (const line of text.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const found = findZipEntryByReference(usable, entry.name, trimmed);
+        if (!found || found.name === entry.name) continue;
+        companions.push({ entry: found, relativePath: trimmed });
+        consumed.add(found.name);
+        for (const nested of companionsByEntry.get(found.name) ?? []) {
+          companions.push(nested);
+        }
+      }
+    } catch {
+      // unreadable playlist: it stays a candidate without companions
+    }
+    companionsByEntry.set(entry.name, companions);
+  }
+
+  const candidates: ZipRomCandidate[] = [];
+  for (const entry of romEntries) {
+    if (consumed.has(entry.name)) continue;
+    const ext = path.extname(entry.name).toLowerCase();
+    const companions = companionsByEntry.get(entry.name) ?? [];
+    const identification = await identifyZipCandidate(zipPath, entry, ext, companions);
+    candidates.push({
+      entry,
+      entryName: entry.name,
+      ext,
+      title: await zipCandidateTitle(zipPath, usable, entry),
+      systemId: identification.systemId,
+      identifiedVia: identification.via,
+      companions,
+    });
+  }
+  candidates.sort((a, b) => a.entryName.localeCompare(b.entryName));
+  return { candidates };
+}
+
+function defaultExtractedRomsDir(): string {
+  return path.join(os.homedir(), '.cache', 'foldex', 'extracted-roms');
+}
+
+interface ZipExtractOutcome {
+  ok: boolean;
+  extractedPath?: string;
+  entryName?: string;
+  systemId?: string | null;
+  systemName?: string;
+  launchArgs?: string;
+  message?: string;
+}
+
+/**
+ * Unzip one ROM from a zip into the Foldex cache (silently) and report
+ * where it landed plus the launch command for it.
+ */
+export async function extractZipRomByName(
+  cacheRoot: string,
+  zipPath: string,
+  entryName: string | undefined,
+  defaults: Record<string, string> = {},
+  launchOptions: LaunchOptions = {}
+): Promise<ZipExtractOutcome> {
+  const peek = await peekZipRomCandidates(zipPath);
+  if (peek.error) return { ok: false, message: peek.error };
+  const candidate =
+    (entryName
+      ? peek.candidates.find((c) => c.entryName === entryName)
+      : undefined) ?? peek.candidates[0];
+  if (!candidate) {
+    return {
+      ok: false,
+      message: `No playable ROM found inside "${path.basename(zipPath)}".`,
+    };
+  }
+  const extracted = await extractZipRomToCache(
+    cacheRoot,
+    zipPath,
+    candidate.entry,
+    candidate.companions
+  );
+  if (!extracted.ok || !extracted.extractedPath) {
+    return { ok: false, message: extracted.message ?? 'Could not unzip this file.' };
+  }
+  const resolution = resolveWithContext(extracted.extractedPath, {
+    env: collectExecutableCandidates(),
+    steamGames: scanSteamGames(),
+    defaults,
+    launchOptions,
+    cacheRoot,
+  });
+  return {
+    ok: true,
+    extractedPath: extracted.extractedPath,
+    entryName: candidate.entryName,
+    systemId: resolution.systemId ?? candidate.systemId,
+    systemName: resolution.systemName,
+    launchArgs: resolution.launchArgs,
+  };
 }
 
 /* --- Emulator selection for an identified system --- */
@@ -1568,6 +1904,149 @@ interface ResolveContext {
   steamGames: SteamGameInfo[];
   defaults: Record<string, string>;
   launchOptions: LaunchOptions;
+  cacheRoot: string;
+}
+
+/** Installed emulators claiming a shared disc extension, best guesses first. */
+function discFallbackDetected(ext: string, ctx: ResolveContext): DetectedEmulator[] {
+  const claiming = EMULATOR_CATALOG.filter((em) => em.extensions.includes(ext));
+  const detected: DetectedEmulator[] = [];
+  const withTemplate = (found: DetectedEmulator): DetectedEmulator => ({
+    ...found,
+    launchCommand: buildLaunchCommand(found.id, found.command, null, ext, ctx.launchOptions),
+  });
+  for (const emulatorId of DISC_FALLBACK_PRIORITY) {
+    const entry = claiming.find((em) => em.id === emulatorId);
+    if (!entry) continue;
+    const found = detectEmulatorInstall(entry, ctx.env);
+    if (found) detected.push(withTemplate(found));
+  }
+  for (const entry of claiming) {
+    if (DISC_FALLBACK_PRIORITY.includes(entry.id)) continue;
+    const found = detectEmulatorInstall(entry, ctx.env);
+    if (found) detected.push(withTemplate(found));
+  }
+  return detected;
+}
+
+function viaLabelFor(via: IdentifiedVia): string {
+  return via === 'header'
+    ? 'identified from disc header'
+    : via === 'folder'
+      ? 'identified from folder name'
+      : 'identified by file type';
+}
+
+/** Resolve a picked .zip by the ROM inside it (unzipped silently on save). */
+async function resolveZipFile(
+  zipPath: string,
+  ctx: ResolveContext
+): Promise<FileResolutionResult> {
+  const baseTitle = cleanGameTitle(zipPath) || path.basename(zipPath);
+  const peek = await peekZipRomCandidates(zipPath);
+  if (peek.error) {
+    return {
+      kind: 'unknown',
+      sourceType: 'custom',
+      suggestedTitle: baseTitle,
+      targetPath: zipPath,
+      detectedEmulators: [],
+      missingEmulators: [],
+      statusMessage: peek.error,
+      warning: true,
+    };
+  }
+  const candidate = peek.candidates[0];
+  if (!candidate) {
+    return {
+      kind: 'unknown',
+      sourceType: 'custom',
+      suggestedTitle: baseTitle,
+      targetPath: zipPath,
+      detectedEmulators: [],
+      missingEmulators: [],
+      statusMessage:
+        "No playable ROM found inside this zip. Foldex looks for game files (like .sfc, .gba, or .iso) inside zips — this one doesn't contain any it recognizes.",
+      warning: true,
+    };
+  }
+
+  const zipRom = {
+    entryName: candidate.entryName,
+  };
+
+  if (candidate.systemId) {
+    const system = SYSTEM_BY_ID.get(candidate.systemId);
+    const systemName = system?.name ?? candidate.systemId;
+    const { chosen, options } = chooseEmulatorForSystem(
+      candidate.systemId,
+      ctx.env,
+      ctx.defaults,
+      ctx.launchOptions,
+      candidate.ext
+    );
+    const viaLabel = viaLabelFor(candidate.identifiedVia);
+    if (chosen) {
+      return {
+        kind: 'emulator',
+        sourceType: 'emulator',
+        suggestedTitle: candidate.title,
+        suggestedSubtitle: `${systemName} • ${chosen.name}`,
+        targetPath: zipPath,
+        launchArgs: chosen.launchCommand ?? chosen.command,
+        detectedEmulators: options,
+        missingEmulators: [],
+        statusMessage: `${systemName} game ${viaLabel} — auto-configured to run with ${chosen.name}.`,
+        systemId: candidate.systemId,
+        systemName,
+        identifiedVia: candidate.identifiedVia,
+        zipRom,
+      };
+    }
+    return {
+      kind: 'emulator',
+      sourceType: 'emulator',
+      suggestedTitle: candidate.title,
+      suggestedSubtitle: `${systemName} • ${candidate.ext.slice(1).toUpperCase()}`,
+      targetPath: zipPath,
+      detectedEmulators: [],
+      missingEmulators: missingPromptsForSystem(candidate.systemId, options),
+      statusMessage: `${systemName} game ${viaLabel}, but no ${systemName} emulator is installed. You can download one below.`,
+      systemId: candidate.systemId,
+      systemName,
+      identifiedVia: candidate.identifiedVia,
+      zipRom,
+    };
+  }
+
+  const detected = discFallbackDetected(candidate.ext, ctx);
+  const onlyOption = detected.length === 1 ? detected[0] : null;
+  const claiming = EMULATOR_CATALOG.filter((em) => em.extensions.includes(candidate.ext));
+  return {
+    kind: 'emulator',
+    sourceType: 'emulator',
+    suggestedTitle: candidate.title,
+    suggestedSubtitle: `Disc image • ${candidate.ext.slice(1).toUpperCase()}`,
+    targetPath: zipPath,
+    launchArgs: onlyOption ? onlyOption.launchCommand ?? onlyOption.command : undefined,
+    detectedEmulators: detected,
+    missingEmulators:
+      detected.length === 0
+        ? claiming.map((em) => ({
+            id: em.id,
+            name: em.name,
+            website: em.website,
+            description: em.description,
+          }))
+        : [],
+    statusMessage: onlyOption
+      ? `Couldn't identify the system for this disc image — connected to ${onlyOption.name}, the only matching emulator installed.`
+      : detected.length > 1
+        ? "Couldn't identify the system for this disc image — pick an emulator below."
+        : `No installed emulator found for ${candidate.ext} files. You can download one below.`,
+    identifiedVia: 'unknown',
+    zipRom,
+  };
 }
 
 function resolveWithContext(filePath: string, ctx: ResolveContext): FileResolutionResult {
@@ -1674,22 +2153,7 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
 
   if (DISC_EXTENSIONS.includes(ext) || ext === '.m3u') {
     const claiming = EMULATOR_CATALOG.filter((em) => em.extensions.includes(ext));
-    const detected: DetectedEmulator[] = [];
-    const withTemplate = (found: DetectedEmulator): DetectedEmulator => ({
-      ...found,
-      launchCommand: buildLaunchCommand(found.id, found.command, null, ext, ctx.launchOptions),
-    });
-    for (const emulatorId of DISC_FALLBACK_PRIORITY) {
-      const entry = claiming.find((em) => em.id === emulatorId);
-      if (!entry) continue;
-      const found = detectEmulatorInstall(entry, ctx.env);
-      if (found) detected.push(withTemplate(found));
-    }
-    for (const entry of claiming) {
-      if (DISC_FALLBACK_PRIORITY.includes(entry.id)) continue;
-      const found = detectEmulatorInstall(entry, ctx.env);
-      if (found) detected.push(withTemplate(found));
-    }
+    const detected = discFallbackDetected(ext, ctx);
     const onlyOption = detected.length === 1 ? detected[0] : null;
     return {
       kind: 'emulator',
@@ -1752,17 +2216,23 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
   };
 }
 
-export function resolvePickedFile(
+export async function resolvePickedFile(
   filePath: string,
   defaults: Record<string, string> = {},
-  launchOptions: LaunchOptions = {}
-): FileResolutionResult {
-  return resolveWithContext(filePath, {
+  launchOptions: LaunchOptions = {},
+  cacheRoot: string = defaultExtractedRomsDir()
+): Promise<FileResolutionResult> {
+  const ctx: ResolveContext = {
     env: collectExecutableCandidates(),
     steamGames: scanSteamGames(),
     defaults,
     launchOptions,
-  });
+    cacheRoot,
+  };
+  if (path.extname(filePath).toLowerCase() === '.zip') {
+    return resolveZipFile(filePath, ctx);
+  }
+  return resolveWithContext(filePath, ctx);
 }
 
 /* --- Folder scan --- */
@@ -1826,16 +2296,18 @@ function collectScanCandidates(rootPath: string): {
   };
 }
 
-export function scanFolder(
+export async function scanFolder(
   rootPath: string,
   defaults: Record<string, string> = {},
-  launchOptions: LaunchOptions = {}
-): ScanFolderResult {
+  launchOptions: LaunchOptions = {},
+  cacheRoot: string = defaultExtractedRomsDir()
+): Promise<ScanFolderResult> {
   const ctx: ResolveContext = {
     env: collectExecutableCandidates(),
     steamGames: scanSteamGames(),
     defaults,
     launchOptions,
+    cacheRoot,
   };
   const { files: candidates, ps3Games } = collectScanCandidates(rootPath);
 
@@ -1859,6 +2331,7 @@ export function scanFolder(
   const entries: ScanEntry[] = [];
   let skippedCount = 0;
   let pkgSkippedCount = 0;
+  let zipSkippedCount = 0;
 
   for (const game of ps3Games) {
     const { chosen, options } = chooseEmulatorForSystem(
@@ -1873,6 +2346,7 @@ export function scanFolder(
       .split(path.sep)
       .join('/');
     entries.push({
+      id: game.gameDir,
       path: game.gameDir,
       targetPath: game.ebootPath,
       relativeDir: relativeDir === '.' ? '' : relativeDir,
@@ -1895,8 +2369,74 @@ export function scanFolder(
 
   for (const file of candidates) {
     if (consumed.has(path.resolve(file))) continue;
-    if (path.extname(file).toLowerCase() === '.pkg') {
+    const fileExt = path.extname(file).toLowerCase();
+    if (fileExt === '.pkg') {
       pkgSkippedCount++;
+      continue;
+    }
+    if (fileExt === '.zip') {
+      const peek = await peekZipRomCandidates(file);
+      if (peek.error) {
+        skippedCount++;
+        continue;
+      }
+      if (peek.candidates.length === 0) {
+        zipSkippedCount++;
+        continue;
+      }
+      const relativeDir = path.relative(rootPath, path.dirname(file)).split(path.sep).join('/');
+      for (const candidate of peek.candidates) {
+        let emulatorOptions: EmulatorOption[];
+        let suggestedEmulatorId: string | null;
+        let subtitle: string;
+        if (candidate.systemId) {
+          const { chosen, options } = chooseEmulatorForSystem(
+            candidate.systemId,
+            ctx.env,
+            ctx.defaults,
+            ctx.launchOptions,
+            candidate.ext
+          );
+          emulatorOptions = options.map((o) => ({
+            id: o.id,
+            name: o.name,
+            command: o.command,
+            launchCommand: o.launchCommand ?? o.command,
+          }));
+          suggestedEmulatorId = chosen?.id ?? null;
+          const systemName =
+            SYSTEM_BY_ID.get(candidate.systemId)?.name ?? candidate.systemId;
+          subtitle = `${systemName} • ${chosen?.name ?? candidate.ext.slice(1).toUpperCase()}`;
+        } else {
+          const detected = discFallbackDetected(candidate.ext, ctx);
+          emulatorOptions = detected.map((o) => ({
+            id: o.id,
+            name: o.name,
+            command: o.command,
+            launchCommand: o.launchCommand ?? o.command,
+          }));
+          suggestedEmulatorId = detected.length === 1 ? detected[0].id : null;
+          subtitle = `Disc image • ${candidate.ext.slice(1).toUpperCase()}`;
+        }
+        entries.push({
+          id: `${file}!${candidate.entryName}`,
+          path: file,
+          targetPath: predictedExtractedPath(cacheRoot, file, candidate.entry),
+          zipEntryName: candidate.entryName,
+          relativeDir,
+          title: candidate.title,
+          subtitle,
+          kind: 'emulator',
+          systemId: candidate.systemId,
+          systemName: candidate.systemId
+            ? SYSTEM_BY_ID.get(candidate.systemId)?.name
+            : undefined,
+          identifiedVia: candidate.identifiedVia,
+          emulatorOptions,
+          suggestedEmulatorId,
+          ext: candidate.ext,
+        });
+      }
       continue;
     }
     const resolution = resolveWithContext(file, ctx);
@@ -1919,6 +2459,7 @@ export function scanFolder(
     const suggested =
       emulatorOptions.find((o) => o.launchCommand === resolution.launchArgs) ?? null;
     entries.push({
+      id: file,
       path: file,
       targetPath: resolution.targetPath,
       relativeDir: path.relative(rootPath, path.dirname(file)).split(path.sep).join('/'),
@@ -1940,6 +2481,7 @@ export function scanFolder(
     entries,
     skippedCount,
     pkgSkippedCount,
+    zipSkippedCount,
     systems: SYSTEM_DEFS.map((system) => ({
       systemId: system.id,
       systemName: system.name,
@@ -1999,6 +2541,8 @@ export function recheckEmulatorItems(
     if (!target || target.startsWith('steam://') || !fs.existsSync(target)) continue;
     // PS3 .pkg entries are install-only; there is no boot command to propose.
     if (path.extname(target).toLowerCase() === '.pkg') continue;
+    // Zipped ROMs are unzipped and connected at launch time instead.
+    if (path.extname(target).toLowerCase() === '.zip') continue;
     const identification = identifySystem(target);
     if (!identification.systemId) continue;
     const { chosen } = chooseEmulatorForSystem(
@@ -2021,7 +2565,6 @@ export function recheckEmulatorItems(
       identifiedVia: identification.via,
       currentCommand: current,
       proposedCommand: proposed,
-      proposedEmulatorName: chosen.name,
       templateOnly: current.length > 0 && (knownByEmulator.get(chosen.id)?.has(current) ?? false),
     });
   }

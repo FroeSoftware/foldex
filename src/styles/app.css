@@ -101,7 +101,7 @@ select {
   padding: 5px 10px;
   border-radius: 999px;
   background: var(--bg-input);
-  margin-right: 6px;
+  margin-inline-end: 6px;
 }
 
 .brand-dot {
@@ -152,7 +152,7 @@ select {
 .menu-dropdown {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  inset-inline-start: 0;
   min-width: 245px;
   padding: 6px;
   border-radius: var(--radius-md);
@@ -173,7 +173,7 @@ select {
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -187,7 +187,7 @@ select {
 }
 
 .check-dot {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 10px;
   color: var(--accent);
 }
@@ -205,12 +205,6 @@ select {
   height: 1px;
   margin: 5px 6px;
   background: var(--border-subtle);
-}
-
-.dropdown-hint {
-  padding: 6px 10px;
-  font-size: 11px;
-  color: var(--text-muted);
 }
 
 .dropdown-segmented {
@@ -247,7 +241,7 @@ select {
 
 .search-icon {
   position: absolute;
-  left: 10px;
+  inset-inline-start: 10px;
   color: var(--text-muted);
   pointer-events: none;
 }
@@ -255,7 +249,8 @@ select {
 .search-box input {
   width: 100%;
   height: 32px;
-  padding: 0 28px 0 32px;
+  padding-block: 0;
+  padding-inline: 32px 28px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
@@ -271,7 +266,7 @@ select {
 
 .search-clear {
   position: absolute;
-  right: 6px;
+  inset-inline-end: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -315,7 +310,7 @@ select {
   display: flex;
   flex-direction: column;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border-subtle);
+  border-inline-end: 1px solid var(--border-subtle);
   padding: 12px 10px 10px;
 }
 
@@ -395,7 +390,7 @@ select {
   flex-direction: column;
   gap: 3px;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-inline-end: 2px;
 }
 
 .sidebar-row {
@@ -411,7 +406,7 @@ select {
   color: var(--text-primary);
   font-size: 13.5px;
   font-weight: 500;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
@@ -578,7 +573,7 @@ select {
 
 .audio-vol-hint {
   color: var(--text-muted);
-  margin-left: 2px;
+  margin-inline-start: 2px;
 }
 
 /* Main Viewer Area */
@@ -638,7 +633,7 @@ select {
 }
 
 .search-chip {
-  margin-left: 8px;
+  margin-inline-start: 8px;
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -761,7 +756,8 @@ select {
 .folder-tab-lip {
   height: 7px;
   width: 44%;
-  margin: 7px 0 -2px 10px;
+  margin: 7px 0 -2px;
+  margin-inline-start: 10px;
   border-radius: 6px 6px 0 0;
   background: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
 }
@@ -818,7 +814,7 @@ select {
 .folder-pill {
   position: absolute;
   bottom: 8px;
-  left: 8px;
+  inset-inline-start: 8px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -833,7 +829,7 @@ select {
 .source-badge {
   position: absolute;
   top: 8px;
-  left: 8px;
+  inset-inline-start: 8px;
   padding: 3px 7px;
   border-radius: 6px;
   font-size: 10px;
@@ -848,7 +844,7 @@ select {
 .drag-handle {
   position: absolute;
   top: 8px;
-  right: 8px;
+  inset-inline-end: 8px;
   width: 24px;
   height: 24px;
   border-radius: 6px;
@@ -868,7 +864,7 @@ select {
 .card-hover-tools {
   position: absolute;
   bottom: 8px;
-  right: 8px;
+  inset-inline-end: 8px;
   display: flex;
   gap: 5px;
   opacity: 0;
@@ -1003,7 +999,7 @@ select {
   width: 215px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border-subtle);
+  border-inline-end: 1px solid var(--border-subtle);
   padding: 16px 10px;
   display: flex;
   flex-direction: column;
@@ -1032,7 +1028,7 @@ select {
   color: var(--text-primary);
   font-size: 13.5px;
   font-weight: 500;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -1185,7 +1181,7 @@ select {
   border: none;
   background: transparent;
   color: var(--text-primary);
-  text-align: left;
+  text-align: start;
   justify-content: flex-start;
   cursor: pointer;
   transition: background 0.14s ease;
@@ -1282,7 +1278,7 @@ select {
   position: absolute;
   width: 18px;
   height: 18px;
-  left: 2px;
+  inset-inline-start: 2px;
   top: 2px;
   border-radius: 50%;
   background: #ffffff;
@@ -1322,7 +1318,7 @@ select {
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 
@@ -1332,7 +1328,7 @@ select {
 }
 
 .active-tag {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
@@ -1549,7 +1545,7 @@ select {
 .toast-banner {
   position: fixed;
   bottom: 18px;
-  right: 20px;
+  inset-inline-end: 20px;
   z-index: 160;
   max-width: 420px;
   padding: 10px 14px;
@@ -1708,7 +1704,7 @@ select {
   max-height: 46vh;
   overflow-y: auto;
   margin-bottom: 14px;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .scan-group {
@@ -1786,4 +1782,379 @@ select {
   font-size: 13px;
   margin-bottom: 6px;
   cursor: pointer;
+}
+
+/* RTL: switch knob travels toward the inline end */
+[dir='rtl'] .ubuntu-switch input:checked + .switch-track::after {
+  transform: translateX(-20px);
+}
+
+/* --- IPTV --- */
+
+.spin-icon {
+  animation: foldex-spin 1s linear infinite;
+}
+
+@keyframes foldex-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.iptv-count-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-inline-start: 4px;
+}
+
+.add-item-menu-wrap {
+  position: relative;
+}
+
+.add-item-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  inset-inline-start: auto;
+  min-width: 230px;
+  z-index: 80;
+}
+
+.iptv-toolbar-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.iptv-search-box {
+  width: 210px;
+}
+
+.iptv-search-box input {
+  height: 34px;
+}
+
+.iptv-country-btn {
+  max-width: 220px;
+}
+
+.iptv-country-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iptv-country-dropdown {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  min-width: 240px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.iptv-country-count {
+  margin-inline-start: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.iptv-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  font-size: 12.5px;
+  color: var(--text-secondary, var(--text-muted));
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.iptv-status-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.iptv-country-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.iptv-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.channel-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+}
+
+.channel-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.channel-card.is-unavailable {
+  opacity: 0.55;
+}
+
+.channel-artwork {
+  aspect-ratio: 16 / 9;
+}
+
+.channel-logo-backdrop {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 16%, transparent),
+    rgba(0, 0, 0, 0.22)
+  );
+  padding: 18px;
+  box-sizing: border-box;
+}
+
+.channel-logo-big {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.channel-fallback {
+  color: var(--text-muted);
+}
+
+.channel-preview-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.channel-preview-video.is-live {
+  opacity: 1;
+}
+
+.channel-live-badge {
+  position: absolute;
+  top: 8px;
+  inset-inline-start: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  z-index: 3;
+}
+
+.channel-preview-pill {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  z-index: 3;
+}
+
+.channel-snapshot-label {
+  position: absolute;
+  bottom: 8px;
+  inset-inline-start: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(10, 10, 14, 0.72);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  z-index: 3;
+}
+
+.channel-logo-chip {
+  position: absolute;
+  bottom: 8px;
+  inset-inline-end: 8px;
+  max-width: 56px;
+  max-height: 26px;
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 5px;
+  padding: 2px 4px;
+  z-index: 3;
+}
+
+.channel-card:hover .channel-logo-chip {
+  opacity: 0;
+}
+
+.channel-unavailable-badge {
+  position: absolute;
+  top: 8px;
+  inset-inline-end: 8px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(10, 10, 14, 0.8);
+  color: #fca5a5;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  z-index: 3;
+}
+
+.iptv-sentinel {
+  height: 1px;
+}
+
+.iptv-show-more {
+  margin-top: 14px;
+}
+
+/* IPTV player */
+
+.iptv-player-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 0 16px 16px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Standalone player window */
+.player-window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg-app, #1e1e1e);
+}
+
+.player-window-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px 6px;
+}
+
+.player-window-titles {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.player-window-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-window-subtitle {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.player-close-btn {
+  flex-shrink: 0;
+}
+
+.player-window-stage {
+  margin: 6px 12px 12px;
+}
+
+.iptv-player-video {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  object-fit: contain;
+  background: #000;
+}
+
+.iptv-player-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #ffffff;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 14px;
+  text-align: center;
+  padding: 24px;
+  z-index: 4;
+}
+
+.iptv-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: rgba(12, 12, 16, 0.92);
+}
+
+.player-ctrl-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.player-ctrl-btn:hover {
+  background: var(--accent);
+}
+
+.player-volume {
+  width: 120px;
+}
+
+.channel-live-badge.player-live {
+  position: static;
+  margin-inline-start: auto;
+}
+
+.form-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 4px 0 0;
+  line-height: 1.45;
+}
+
+.form-error {
+  font-size: 12.5px;
+  color: #f87171;
+  margin: 6px 0 0;
 }

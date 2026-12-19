@@ -17,11 +17,13 @@ import {
   BaseMode,
   CardSize,
   DisplaySettings,
+  LanguageCode,
   SystemEmulatorOptionsInfo,
   TrimColorOption,
   TrimSettings,
   VisualStyle,
 } from '../types';
+import { LANGUAGES, useT } from '../i18n';
 import { fileBaseName } from '../utils/mediaUrl';
 
 interface SettingsModalProps {
@@ -53,15 +55,15 @@ const ACCENT_SWATCHES = [
   { name: 'Amber Gold', value: '#f59e0b' },
 ];
 
-const TRIM_COLOR_OPTIONS: { id: TrimColorOption; label: string; color?: string }[] = [
-  { id: 'chroma', label: 'Chroma (Animated RGB)' },
+const TRIM_COLOR_OPTIONS: { id: TrimColorOption; labelKey?: string; label?: string; color?: string }[] = [
+  { id: 'chroma', labelKey: 'settings.chromaAnimated' },
   { id: 'ubuntu-orange', label: 'Ubuntu Orange', color: '#e95420' },
   { id: 'chroma-violet', label: 'Chroma Violet', color: '#8b5cf6' },
   { id: 'electric-cyan', label: 'Electric Cyan', color: '#06b6d4' },
   { id: 'emerald', label: 'Emerald', color: '#10b981' },
   { id: 'rose', label: 'Rose', color: '#f43f5e' },
   { id: 'amber-gold', label: 'Amber Gold', color: '#f59e0b' },
-  { id: 'custom', label: 'Custom Color…' },
+  { id: 'custom', labelKey: 'settings.customColor' },
 ];
 
 const SOLID_SWATCHES = ['#18181c', '#1e293b', '#2b1b2e', '#102420', '#f3f4f6', '#e7e5e4'];
@@ -85,6 +87,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateLaunchFullscreen,
   onRecheckEmulators,
 }) => {
+  const t = useT();
   const [section, setSection] = React.useState<
     'display' | 'trim' | 'audio' | 'emulators' | 'about'
   >(initialSection);
@@ -102,11 +105,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Foldex Settings"
+        aria-label={t('settings.ariaLabel')}
       >
         {/* Ubuntu Settings Left Category Sidebar */}
         <aside className="settings-sidebar">
-          <div className="settings-sidebar-header">Settings</div>
+          <div className="settings-sidebar-header">{t('settings.title')}</div>
           <nav className="settings-nav">
             <button
               type="button"
@@ -114,7 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setSection('display')}
             >
               <Monitor size={17} />
-              <span>Display</span>
+              <span>{t('settings.display')}</span>
             </button>
             <button
               type="button"
@@ -122,7 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setSection('trim')}
             >
               <Sparkles size={17} />
-              <span>Trim</span>
+              <span>{t('settings.trim')}</span>
             </button>
             <button
               type="button"
@@ -130,7 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setSection('audio')}
             >
               <Volume2 size={17} />
-              <span>Audio</span>
+              <span>{t('settings.audio')}</span>
             </button>
             <button
               type="button"
@@ -138,7 +141,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setSection('emulators')}
             >
               <Sparkles size={17} />
-              <span>Emulators</span>
+              <span>{t('settings.emulators')}</span>
             </button>
             <button
               type="button"
@@ -146,7 +149,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={() => setSection('about')}
             >
               <Info size={17} />
-              <span>About Foldex</span>
+              <span>{t('settings.about')}</span>
             </button>
           </nav>
         </aside>
@@ -156,16 +159,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="settings-topbar">
             <h2>
               {section === 'display'
-                ? 'Display & Appearance'
+                ? t('settings.displayTitle')
                 : section === 'trim'
-                  ? 'Window & UI Trim'
+                  ? t('settings.trimTitle')
                   : section === 'audio'
-                    ? 'Audio & Menu Music'
+                    ? t('settings.audioTitle')
                     : section === 'emulators'
-                      ? 'Emulator Defaults'
-                      : 'About Foldex'}
+                      ? t('settings.emulatorsTitle')
+                      : t('settings.about')}
             </h2>
-            <button type="button" className="close-x-btn" onClick={onClose} aria-label="Close Settings">
+            <button type="button" className="close-x-btn" onClick={onClose} aria-label={t('settings.close')}>
               <X size={18} />
             </button>
           </div>
@@ -173,12 +176,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="settings-scroll">
             {section === 'display' && (
               <>
-                <div className="pref-group-label">Style &amp; Theme</div>
+                <div className="pref-group-label">{t('settings.languageGroup')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Appearance Mode</div>
-                      <div className="pref-desc">Default out-of-the-box Ubuntu Light or Dark base</div>
+                      <div className="pref-title">{t('settings.language')}</div>
+                      <div className="pref-desc">{t('settings.languageDesc')}</div>
+                    </div>
+                    <select
+                      className="ubuntu-select"
+                      value={display.language ?? 'en'}
+                      onChange={(e) =>
+                        onUpdateDisplay({ language: e.target.value as LanguageCode })
+                      }
+                      aria-label={t('settings.language')}
+                    >
+                      {LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.nativeName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pref-group-label">{t('settings.styleGroup')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.appearanceMode')}</div>
+                      <div className="pref-desc">{t('settings.appearanceModeDesc')}</div>
                     </div>
                     <div className="segmented-control">
                       {(['light', 'dark'] as BaseMode[]).map((mode) => (
@@ -188,7 +215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className={`seg-option ${display.baseMode === mode ? 'active' : ''}`}
                           onClick={() => onUpdateDisplay({ baseMode: mode })}
                         >
-                          {mode === 'light' ? 'Light' : 'Dark'}
+                          {mode === 'light' ? t('settings.light') : t('settings.dark')}
                         </button>
                       ))}
                     </div>
@@ -196,10 +223,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Display Preset</div>
-                      <div className="pref-desc">
-                        Switch between Ubuntu Default and Chroma
-                      </div>
+                      <div className="pref-title">{t('settings.displayPreset')}</div>
+                      <div className="pref-desc">{t('settings.displayPresetDesc')}</div>
                     </div>
                     <select
                       className="ubuntu-select"
@@ -208,21 +233,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onUpdateDisplay({ visualStyle: e.target.value as VisualStyle })
                       }
                     >
-                      <option value="ubuntu-default">Ubuntu Default</option>
-                      <option value="chroma">Chroma</option>
+                      <option value="ubuntu-default">{t('settings.ubuntuDefault')}</option>
+                      <option value="chroma">{t('settings.chroma')}</option>
                     </select>
                   </div>
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Accent Color</div>
-                      <div className="pref-desc">Highlights active tabs, buttons, and focus rings</div>
+                      <div className="pref-title">{t('settings.accentColor')}</div>
+                      <div className="pref-desc">{t('settings.accentColorDesc')}</div>
                     </div>
                     <div className="swatch-row">
                       <button
                         type="button"
                         className={`color-dot chroma-dot ${display.accentColor === 'chroma' ? 'active' : ''}`}
-                        title="Chroma (Animated RGB)"
+                        title={t('settings.chromaAnimated')}
                         onClick={() => onUpdateDisplay({ accentColor: 'chroma' })}
                       />
                       {ACCENT_SWATCHES.map((sw) => (
@@ -240,20 +265,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="color-picker-input"
                         value={display.accentColor === 'chroma' ? '#8b5cf6' : display.accentColor}
                         onChange={(e) => onUpdateDisplay({ accentColor: e.target.value })}
-                        title="Custom accent color"
+                        title={t('settings.customAccent')}
                       />
                     </div>
                   </div>
                 </div>
 
-                <div className="pref-group-label">Wallpaper &amp; Live Background</div>
+                <div className="pref-group-label">{t('settings.wallpaperGroup')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Background Source</div>
-                      <div className="pref-desc">
-                        Choose a solid color, static image, or live GIF / MP4 video
-                      </div>
+                      <div className="pref-title">{t('settings.backgroundSource')}</div>
+                      <div className="pref-desc">{t('settings.backgroundSourceDesc')}</div>
                     </div>
                     <select
                       className="ubuntu-select"
@@ -262,18 +285,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onUpdateDisplay({ backgroundType: e.target.value as BackgroundType })
                       }
                     >
-                      <option value="none">Default Theme Surface</option>
-                      <option value="solid">Solid Color</option>
-                      <option value="image">Image Wallpaper (PNG / JPG / WebP)</option>
-                      <option value="live">Live Background (GIF / MP4 / WebM)</option>
+                      <option value="none">{t('settings.bgNone')}</option>
+                      <option value="solid">{t('settings.bgSolid')}</option>
+                      <option value="image">{t('settings.bgImage')}</option>
+                      <option value="live">{t('settings.bgLive')}</option>
                     </select>
                   </div>
 
                   {display.backgroundType === 'solid' && (
                     <div className="pref-row">
                       <div>
-                        <div className="pref-title">Solid Color</div>
-                        <div className="pref-desc">Pick a preset or any custom color</div>
+                        <div className="pref-title">{t('settings.bgSolid')}</div>
+                        <div className="pref-desc">{t('settings.solidColorDesc')}</div>
                       </div>
                       <div className="swatch-row">
                         {SOLID_SWATCHES.map((c) => (
@@ -299,12 +322,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="pref-row">
                       <div>
                         <div className="pref-title">
-                          {display.backgroundType === 'image' ? 'Image File' : 'GIF / Video File'}
+                          {display.backgroundType === 'image' ? t('settings.imageFile') : t('settings.gifVideoFile')}
                         </div>
                         <div className="pref-desc path-preview">
                           {display.backgroundPath
                             ? fileBaseName(display.backgroundPath)
-                            : 'No file selected yet'}
+                            : t('settings.noFileSelected')}
                         </div>
                       </div>
                       <div className="btn-pair">
@@ -318,7 +341,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         >
                           <Upload size={14} />
-                          <span>Browse…</span>
+                          <span>{t('common.browse')}</span>
                         </button>
                         {display.backgroundPath && (
                           <button
@@ -326,7 +349,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className="ubuntu-btn"
                             onClick={() => onUpdateDisplay({ backgroundPath: '' })}
                           >
-                            Clear
+                            {t('common.clear')}
                           </button>
                         )}
                       </div>
@@ -335,8 +358,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Background Blur</div>
-                      <div className="pref-desc">{display.backgroundBlur}px frosted backdrop</div>
+                      <div className="pref-title">{t('settings.backgroundBlur')}</div>
+                      <div className="pref-desc">{t('settings.backgroundBlurDesc', { value: display.backgroundBlur })}</div>
                     </div>
                     <input
                       type="range"
@@ -352,8 +375,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Background Dimming</div>
-                      <div className="pref-desc">{display.backgroundDim}% overlay contrast</div>
+                      <div className="pref-title">{t('settings.backgroundDimming')}</div>
+                      <div className="pref-desc">{t('settings.backgroundDimmingDesc', { value: display.backgroundDim })}</div>
                     </div>
                     <input
                       type="range"
@@ -369,8 +392,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Panel / Glass Opacity</div>
-                      <div className="pref-desc">{display.cardOpacity}% surface density</div>
+                      <div className="pref-title">{t('settings.panelOpacity')}</div>
+                      <div className="pref-desc">{t('settings.panelOpacityDesc', { value: display.cardOpacity })}</div>
                     </div>
                     <input
                       type="range"
@@ -385,28 +408,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="pref-group-label">Library Layout</div>
+                <div className="pref-group-label">{t('settings.libraryLayout')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Cover Card Size</div>
-                      <div className="pref-desc">Adjust grid density in the viewer area</div>
+                      <div className="pref-title">{t('settings.coverCardSize')}</div>
+                      <div className="pref-desc">{t('settings.coverCardSizeDesc')}</div>
                     </div>
                     <select
                       className="ubuntu-select"
                       value={display.cardSize}
                       onChange={(e) => onUpdateDisplay({ cardSize: e.target.value as CardSize })}
                     >
-                      <option value="compact">Compact</option>
-                      <option value="standard">Standard</option>
-                      <option value="large">Large</option>
+                      <option value="compact">{t('menu.sizeCompact')}</option>
+                      <option value="standard">{t('menu.sizeStandard')}</option>
+                      <option value="large">{t('menu.sizeLarge')}</option>
                     </select>
                   </div>
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Show Source Badges</div>
-                      <div className="pref-desc">Display Steam, Emulator, .EXE, or Media tags on covers</div>
+                      <div className="pref-title">{t('settings.showBadges')}</div>
+                      <div className="pref-desc">{t('settings.showBadgesDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -420,8 +443,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Auto-Fetch Covers</div>
-                      <div className="pref-desc">Automatically find cover art online for games, movies, shows, and music without one</div>
+                      <div className="pref-title">{t('settings.autoFetchCovers')}</div>
+                      <div className="pref-desc">{t('settings.autoFetchCoversDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -433,19 +456,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                   </div>
                 </div>
+
+                <div className="pref-group-label">{t('settings.iptvGroup')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.snapshots')}</div>
+                      <div className="pref-desc">{t('settings.snapshotsDesc')}</div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={display.channelSnapshots !== false}
+                        onChange={(e) =>
+                          onUpdateDisplay({ channelSnapshots: e.target.checked })
+                        }
+                        aria-label={t('settings.snapshots')}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+                </div>
               </>
             )}
 
             {section === 'trim' && (
               <>
-                <div className="pref-group-label">Trim Style &amp; Elements</div>
+                <div className="pref-group-label">{t('settings.trimGroup')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Trim Color</div>
-                      <div className="pref-desc">
-                        Choose Chroma, an Ubuntu accent color, or your own custom color
-                      </div>
+                      <div className="pref-title">{t('settings.trimColor')}</div>
+                      <div className="pref-desc">{t('settings.trimColorDesc')}</div>
                     </div>
                     <div className="trim-select-wrap">
                       <select
@@ -457,7 +499,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         {TRIM_COLOR_OPTIONS.map((opt) => (
                           <option key={opt.id} value={opt.id}>
-                            {opt.label}
+                            {opt.labelKey ? t(opt.labelKey) : opt.label}
                           </option>
                         ))}
                       </select>
@@ -467,7 +509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="color-picker-input"
                           value={trim.customColor}
                           onChange={(e) => onUpdateTrim({ customColor: e.target.value })}
-                          title="Choose custom trim color"
+                          title={t('settings.customTrimColor')}
                         />
                       )}
                     </div>
@@ -477,18 +519,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     [
                       {
                         key: 'windowShadow',
-                        title: 'Window Shadow',
-                        desc: 'Add trim glow and shadow around the main window and cards',
+                        title: t('settings.windowShadow'),
+                        desc: t('settings.windowShadowDesc'),
                       },
                       {
                         key: 'sidebarSpacer',
-                        title: 'Sidebar Spacer',
-                        desc: 'Highlight the divider between Quick Menu and Recently Viewed',
+                        title: t('settings.sidebarSpacer'),
+                        desc: t('settings.sidebarSpacerDesc'),
                       },
                       {
                         key: 'buttonTrim',
-                        title: 'Button Trim',
-                        desc: 'Apply the trim border around buttons and active controls',
+                        title: t('settings.buttonTrim'),
+                        desc: t('settings.buttonTrimDesc'),
                       },
                     ] as const
                   ).map((item) => {
@@ -518,12 +560,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'audio' && (
               <>
-                <div className="pref-group-label">Menu Music Playback</div>
+                <div className="pref-group-label">{t('settings.menuMusicGroup')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Enable Menu Soundtrack</div>
-                      <div className="pref-desc">Play ambient music while browsing Foldex</div>
+                      <div className="pref-title">{t('settings.enableSoundtrack')}</div>
+                      <div className="pref-desc">{t('settings.enableSoundtrackDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -537,7 +579,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Music Volume</div>
+                      <div className="pref-title">{t('settings.musicVolume')}</div>
                       <div className="pref-desc">{Math.round(audio.volume * 100)}%</div>
                     </div>
                     <input
@@ -554,8 +596,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Loop Soundtrack</div>
-                      <div className="pref-desc">Repeat track or cycle through playlist</div>
+                      <div className="pref-title">{t('settings.loopSoundtrack')}</div>
+                      <div className="pref-desc">{t('settings.loopSoundtrackDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -569,10 +611,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Pause When Launching an Item</div>
-                      <div className="pref-desc">
-                        Automatically pause menu music when you open a game, movie, or song
-                      </div>
+                      <div className="pref-title">{t('settings.pauseOnLaunch')}</div>
+                      <div className="pref-desc">{t('settings.pauseOnLaunchDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -586,10 +626,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="pref-group-label-row">
-                  <span className="pref-group-label">Tracks (MP3, WAV, OGG, FLAC)</span>
+                  <span className="pref-group-label">{t('settings.tracks')}</span>
                   <button type="button" className="ubuntu-btn primary" onClick={onAddAudioTracks}>
                     <Plus size={14} />
-                    <span>Add Audio Files…</span>
+                    <span>{t('settings.addAudioFiles')}</span>
                   </button>
                 </div>
 
@@ -597,7 +637,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {audio.tracks.length === 0 ? (
                     <div className="empty-tracks">
                       <Music size={22} />
-                      <span>No audio files added yet. Add .mp3 or .wav files to build your soundtrack.</span>
+                      <span>{t('settings.noTracks')}</span>
                     </div>
                   ) : (
                     audio.tracks.map((track) => {
@@ -613,12 +653,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           >
                             <Music size={15} />
                             <span>{track.name}</span>
-                            {active && <span className="active-tag">Active</span>}
+                            {active && <span className="active-tag">{t('common.active')}</span>}
                           </button>
                           <button
                             type="button"
                             className="card-mini-btn danger"
-                            title="Remove track"
+                            title={t('settings.removeTrack')}
                             onClick={() => {
                               const nextTracks = audio.tracks.filter((t) => t.id !== track.id);
                               onUpdateAudio({
@@ -642,16 +682,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'emulators' && (
               <>
-                <div className="pref-group-label">Launching</div>
+                <div className="pref-group-label">{t('settings.launching')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Launch Emulators Fullscreen</div>
-                      <div className="pref-desc">
-                        Adds each emulator's fullscreen flag to launch commands for new imports
-                        and re-checked items. Existing items update when you run Re-check below —
-                        flipping this switch doesn't rewrite them on its own.
-                      </div>
+                      <div className="pref-title">{t('settings.launchFullscreen')}</div>
+                      <div className="pref-desc">{t('settings.launchFullscreenDesc')}</div>
                     </div>
                     <label className="ubuntu-switch">
                       <input
@@ -664,15 +700,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="pref-group-label">Default Emulator per System</div>
+                <div className="pref-group-label">{t('settings.defaultEmulatorGroup')}</div>
                 <div className="pref-card">
                   {emulatorSystems.length === 0 && (
                     <div className="pref-row">
                       <div>
-                        <div className="pref-title">Scanning for installed emulators…</div>
-                        <div className="pref-desc">
-                          Foldex checks Snap, Flatpak, AppImage, and system installs.
-                        </div>
+                        <div className="pref-title">{t('settings.scanningEmulators')}</div>
+                        <div className="pref-desc">{t('settings.scanningEmulatorsDesc')}</div>
                       </div>
                     </div>
                   )}
@@ -682,8 +716,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="pref-title">{system.systemName}</div>
                         <div className="pref-desc">
                           {system.options.length > 0
-                            ? `${system.options.length} installed`
-                            : 'No emulator installed'}
+                            ? t('settings.installedCount', { count: system.options.length })
+                            : t('settings.noEmulatorInstalled')}
                         </div>
                       </div>
                       <select
@@ -693,9 +727,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(e) =>
                           onUpdateEmulatorDefault(system.systemId, e.target.value)
                         }
-                        aria-label={`Default emulator for ${system.systemName}`}
+                        aria-label={t('settings.defaultEmulatorFor', { name: system.systemName })}
                       >
-                        <option value="">Automatic (recommended)</option>
+                        <option value="">{t('settings.automaticRecommended')}</option>
                         {system.options.map((option) => (
                           <option key={option.id} value={option.id}>
                             {option.name}
@@ -706,22 +740,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </div>
 
-                <div className="pref-group-label">Existing Library</div>
+                <div className="pref-group-label">{t('settings.existingLibrary')}</div>
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
-                      <div className="pref-title">Re-check Emulator Connections</div>
-                      <div className="pref-desc">
-                        Re-identify every emulator item's system and preview any connection
-                        changes before applying. Hand-typed custom commands are never changed.
-                      </div>
+                      <div className="pref-title">{t('settings.recheckTitle')}</div>
+                      <div className="pref-desc">{t('settings.recheckDesc')}</div>
                     </div>
                     <button
                       type="button"
                       className="ubuntu-btn primary"
                       onClick={onRecheckEmulators}
                     >
-                      Re-check…
+                      {t('settings.recheckButton')}
                     </button>
                   </div>
                 </div>
@@ -732,11 +763,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pref-card about-card">
                 <div className="about-logo">F</div>
                 <h3>Foldex</h3>
-                <p className="about-sub">Version 0.1.0 • Built for Ubuntu Linux</p>
-                <p className="about-desc">
-                  Folder-first personal launcher and media hub with Ubuntu Light/Dark and Chroma
-                  themes, live GIF/MP4 backgrounds, and custom MP3/WAV menu soundtracks.
-                </p>
+                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.0' })}</p>
+                <p className="about-desc">{t('settings.aboutDesc')}</p>
               </div>
             )}
           </div>

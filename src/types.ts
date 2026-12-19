@@ -16,12 +16,19 @@ export type SourceType =
   | 'movie'
   | 'show'
   | 'music'
+  | 'channel'
   | 'custom';
+
+export type TabKind = 'library' | 'iptv';
 
 export interface TabItem {
   id: string;
   name: string;
-  icon: 'gamepad' | 'film' | 'tv' | 'music' | 'folder' | 'sparkles';
+  icon: 'gamepad' | 'film' | 'tv' | 'music' | 'folder' | 'sparkles' | 'antenna';
+  /** 'library' (default) or 'iptv' — IPTV tabs hold live channels. */
+  kind?: TabKind;
+  /** IPTV tabs: true once default channels were auto-loaded for this tab. */
+  defaultsLoaded?: boolean;
 }
 
 export interface SubsectionItem {
@@ -51,6 +58,13 @@ export interface LibraryEntry {
   order: number;
   createdAt: number;
   lastOpenedAt?: number;
+  /* --- IPTV channel fields (sourceType 'channel') --- */
+  streamUrl?: string;
+  logoUrl?: string;
+  /** ISO 3166-1 alpha-2 country code, e.g. 'US'. */
+  countryCode?: string;
+  countryName?: string;
+  category?: string;
 }
 
 export interface RecentEntry {
@@ -60,14 +74,27 @@ export interface RecentEntry {
   subsectionId: string;
   label: string;
   contextLabel?: string;
-  viewedAt: number;
 }
 
-export interface AudioTrack {
+interface AudioTrack {
   id: string;
   name: string;
   path: string;
 }
+
+export type LanguageCode =
+  | 'en'
+  | 'es'
+  | 'fr'
+  | 'de'
+  | 'pt'
+  | 'it'
+  | 'nl'
+  | 'ru'
+  | 'ja'
+  | 'ko'
+  | 'zh'
+  | 'ar';
 
 export interface DisplaySettings {
   baseMode: BaseMode;
@@ -82,6 +109,13 @@ export interface DisplaySettings {
   cardSize: CardSize;
   showBadges: boolean;
   autoFetchCovers?: boolean;
+  /** UI language for the whole app. */
+  language?: LanguageCode;
+  /**
+   * Channel snapshot frames: captured once when the app opens (never on a
+   * timer). Undefined means enabled.
+   */
+  channelSnapshots?: boolean;
 }
 
 export type TrimColorOption =
@@ -126,7 +160,27 @@ export interface FoldexState {
   emulatorDefaults?: Record<string, string>;
   /** Add documented fullscreen flags to emulator launch commands. */
   launchFullscreen?: boolean;
+  /** True once the built-in IPTV tab has been seeded (so deleting it sticks). */
+  iptvSeeded?: boolean;
 }
+
+/** One parsed channel from an M3U playlist / the iptv-org catalog. */
+export interface IptvChannelInfo {
+  name: string;
+  streamUrl: string;
+  logoUrl?: string;
+  countryCode?: string;
+  countryName?: string;
+  category?: string;
+}
+
+/** Persisted stream-health record, keyed by stream URL. */
+interface IptvHealthRecord {
+  ok: boolean;
+  checkedAt: number;
+}
+
+export type IptvHealthMap = Record<string, IptvHealthRecord>;
 
 export interface DetectedEmulatorInfo {
   id: string;
@@ -159,9 +213,23 @@ export interface FileResolutionInfo {
   systemName?: string;
   identifiedVia?: 'extension' | 'header' | 'folder' | 'unknown';
   installOnly?: boolean;
+  warning?: boolean;
+  zipRom?: {
+    entryName: string;
+  };
 }
 
-export interface EmulatorOptionInfo {
+interface ZipExtractResultInfo {
+  ok: boolean;
+  extractedPath?: string;
+  entryName?: string;
+  systemId?: string | null;
+  systemName?: string;
+  launchArgs?: string;
+  message?: string;
+}
+
+interface EmulatorOptionInfo {
   id: string;
   name: string;
   command: string;
@@ -175,8 +243,10 @@ export interface SystemEmulatorOptionsInfo {
 }
 
 export interface ScanEntryInfo {
+  id: string;
   path: string;
   targetPath: string;
+  zipEntryName?: string;
   relativeDir: string;
   title: string;
   subtitle?: string;
@@ -195,6 +265,7 @@ export interface ScanFolderResultInfo {
   entries: ScanEntryInfo[];
   skippedCount: number;
   pkgSkippedCount: number;
+  zipSkippedCount: number;
   systems: SystemEmulatorOptionsInfo[];
 }
 
@@ -205,16 +276,13 @@ export interface RecheckProposalInfo {
   identifiedVia: 'extension' | 'header' | 'folder' | 'unknown';
   currentCommand: string;
   proposedCommand: string;
-  proposedEmulatorName: string;
   templateOnly?: boolean;
 }
 
-export interface SteamGameDetected {
+interface SteamGameDetected {
   appId: string;
   name: string;
-  installDir: string;
   installFullPath: string;
-  libraryPath: string;
   coverImage?: string;
 }
 
@@ -240,6 +308,12 @@ declare global {
         defaults?: Record<string, string>,
         launchFullscreen?: boolean
       ) => Promise<FileResolutionInfo>;
+      extractZipRom: (
+        zipPath: string,
+        entryName?: string,
+        defaults?: Record<string, string>,
+        launchFullscreen?: boolean
+      ) => Promise<ZipExtractResultInfo>;
       scanFolder: (
         defaults?: Record<string, string>,
         launchFullscreen?: boolean
@@ -264,11 +338,58 @@ declare global {
         exeRunner?: 'wine' | 'proton';
         protonDir?: string;
         steamRoot?: string;
-      }) => Promise<{ ok: boolean; simulated?: boolean; message: string }>;
+        defaults?: Record<string, string>;
+        launchFullscreen?: boolean;
+      }) => Promise<{
+        ok: boolean;
+        message: string;
+        updatedTargetPath?: string;
+        updatedLaunchArgs?: string;
+      }>;
       fetchCover: (
         title: string,
         sourceType: string
       ) => Promise<{ ok: boolean; coverPath?: string }>;
+      /** Fetch the iptv-org catalog M3U (cached on disk by the main process). */
+      fetchIptvCatalog: (force?: boolean) => Promise<{
+        ok: boolean;
+        text?: string;
+        error?: string;
+      }>;
+      /** Fetch any M3U playlist URL's text via the main process. */
+      fetchPlaylist: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>;
+      /** Persist a channel snapshot frame (JPEG data URL) under a stable key. */
+      saveSnapshot: (key: string, dataUrl: string) => Promise<{ ok: boolean; savedAt?: number }>;
+      /** Load a previously saved snapshot frame as a data URL. */
+      getSnapshot: (key: string) => Promise<{ ok: boolean; dataUrl?: string; savedAt?: number }>;
+      /** Load the persisted stream-health map. */
+      loadIptvHealth: () => Promise<IptvHealthMap>;
+      /** Persist the stream-health map. */
+      saveIptvHealth: (map: IptvHealthMap) => Promise<{ ok: boolean }>;
+      /** Open (or reuse + focus) the standalone IPTV player window. */
+      openPlayer: (payload: PlayerPayload) => Promise<{ ok: boolean }>;
+      /** Player window: fetch the payload it was opened with. */
+      getPlayerPayload: () => Promise<PlayerPayload | null>;
+      /** Player window: subscribe to channel-switch payloads. Returns unsubscribe. */
+      onPlayerLoad: (cb: (payload: PlayerPayload) => void) => () => void;
+      /** Player window: report a playback outcome back to the main window. */
+      reportPlayerResult: (streamUrl: string, ok: boolean) => void;
+      /** Main window: subscribe to playback outcomes from the player window. */
+      onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
+      /** Main window: keep the player window's UI language in sync. */
+      updatePlayerLanguage: (language: LanguageCode) => void;
+      /** Player window: subscribe to UI-language changes. */
+      onPlayerLanguage: (cb: (language: LanguageCode) => void) => () => void;
+      /** Player window: close itself (stops playback). */
+      closePlayer: () => void;
     };
   }
+}
+
+/** Payload handed to the standalone IPTV player window. */
+export interface PlayerPayload {
+  streamUrl: string;
+  title: string;
+  subtitle?: string;
+  language: LanguageCode;
 }

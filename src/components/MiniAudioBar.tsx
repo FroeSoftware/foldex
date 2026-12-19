@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Music, Pause, Play, SkipBack, SkipForward, Volume2 } from 'lucide-react';
 import { AudioSettings } from '../types';
 import { toMediaUrl } from '../utils/mediaUrl';
+import { useT } from '../i18n';
 
 interface MiniAudioBarProps {
   audio: AudioSettings;
@@ -16,6 +17,7 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
   onSelectTrack,
   onToggleEnabled,
 }) => {
+  const t = useT();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -76,16 +78,16 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
         </span>
         <div className="mini-audio-meta">
           <div className="mini-audio-title">
-            {currentTrack ? currentTrack.name : 'No menu music added'}
+            {currentTrack ? currentTrack.name : t('audio.noMusic')}
           </div>
           <div className="mini-audio-sub">
             {isPausedByLaunch
-              ? 'Paused while game is open'
+              ? t('audio.pausedLaunch')
               : audio.enabled
                 ? isPlaying
-                  ? 'Playing menu soundtrack'
-                  : 'Ready'
-                : 'Music muted / off'}
+                  ? t('audio.playing')
+                  : t('audio.ready')
+                : t('audio.muted')}
           </div>
         </div>
       </div>
@@ -93,7 +95,7 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
       {currentTrack && (
         <div className="mini-audio-controls">
           {audio.tracks.length > 1 && (
-            <button type="button" className="audio-ctrl-btn" onClick={() => handleStep(-1)} title="Previous">
+            <button type="button" className="audio-ctrl-btn" onClick={() => handleStep(-1)} title={t('audio.previous')}>
               <SkipBack size={13} />
             </button>
           )}
@@ -101,12 +103,12 @@ export const MiniAudioBar: React.FC<MiniAudioBarProps> = ({
             type="button"
             className="audio-ctrl-btn primary"
             onClick={onToggleEnabled}
-            title={audio.enabled ? 'Pause menu music' : 'Play menu music'}
+            title={audio.enabled ? t('audio.pauseMusic') : t('audio.playMusic')}
           >
             {audio.enabled && isPlaying ? <Pause size={13} /> : <Play size={13} />}
           </button>
           {audio.tracks.length > 1 && (
-            <button type="button" className="audio-ctrl-btn" onClick={() => handleStep(1)} title="Next">
+            <button type="button" className="audio-ctrl-btn" onClick={() => handleStep(1)} title={t('audio.next')}>
               <SkipForward size={13} />
             </button>
           )}

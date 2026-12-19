@@ -29,11 +29,13 @@ export function createInitialState(): FoldexState {
   const now = Date.now();
   return {
     tabs: [
-      { id: 'games', name: 'Games', icon: 'gamepad' },
-      { id: 'movies', name: 'Movies', icon: 'film' },
-      { id: 'shows', name: 'Shows', icon: 'tv' },
-      { id: 'music', name: 'Music', icon: 'music' },
+      { id: 'games', name: 'Games', icon: 'gamepad', kind: 'library' },
+      { id: 'movies', name: 'Movies', icon: 'film', kind: 'library' },
+      { id: 'shows', name: 'Shows', icon: 'tv', kind: 'library' },
+      { id: 'music', name: 'Music', icon: 'music', kind: 'library' },
+      { id: 'iptv', name: 'IPTV', icon: 'antenna', kind: 'iptv' },
     ],
+    iptvSeeded: true,
     subsections: [
       {
         id: 'sub-dark-souls',
@@ -207,7 +209,6 @@ export function createInitialState(): FoldexState {
         subsectionId: 'sub-dark-souls',
         label: 'Dark Souls Collection',
         contextLabel: 'Games',
-        viewedAt: now - 120000,
       },
       {
         id: 'sub:sub-harry-potter',
@@ -216,7 +217,6 @@ export function createInitialState(): FoldexState {
         subsectionId: 'sub-harry-potter',
         label: 'Harry Potter Movies',
         contextLabel: 'Movies',
-        viewedAt: now - 240000,
       },
     ],
     activeTabId: 'games',
@@ -235,6 +235,8 @@ export function createInitialState(): FoldexState {
       cardSize: 'standard',
       showBadges: true,
       autoFetchCovers: true,
+      language: 'en',
+      channelSnapshots: true,
     },
     trim: {
       colorOption: 'ubuntu-orange',

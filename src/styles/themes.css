@@ -67,19 +67,6 @@
 }
 
 /* Preset: Chroma */
-.foldex-root[data-style='chroma'] {
-  --chroma-gradient: conic-gradient(
-    from var(--chroma-angle),
-    #ff3b7f,
-    #ffb800,
-    #00e5a3,
-    #00b7ff,
-    #8b5cf6,
-    #ff3b7f
-  );
-  animation: chroma-spin 9s linear infinite;
-}
-
 .foldex-root[data-style='chroma'][data-mode='dark'] {
   --bg-app: #101018;
   --bg-header: rgba(20, 20, 30, var(--panel-opacity));
@@ -135,10 +122,6 @@
 }
 
 /* Trim Options: Window Shadow, Sidebar Spacer, Button Trim */
-.foldex-root[data-trim-mode='chroma'] {
-  animation: chroma-spin 9s linear infinite;
-}
-
 .foldex-root[data-trim-shadow='true'][data-trim-mode='solid'] .app-shell {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--trim-color) 55%, transparent),
     inset 0 0 28px color-mix(in srgb, var(--trim-color) 22%, transparent);

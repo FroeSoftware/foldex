@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import {
   detectProtonVersions,
+  extractZipRomByName,
   listEmulatorSystems,
   recheckEmulatorItems,
   resolvePickedFile,
@@ -58,6 +59,47 @@ function getMimeType(filePath: string): string {
 
 function getStateFilePath(): string {
   return path.join(app.getPath('userData'), 'foldex-state.json');
+}
+
+/** Foldex's own cache for ROMs unzipped from .zip files. */
+function getExtractedRomsDir(): string {
+  return path.join(app.getPath('userData'), 'extracted-roms');
+}
+
+/* --- IPTV storage --- */
+
+const IPTV_CATALOG_URL = 'https://iptv-org.github.io/iptv/index.m3u';
+const IPTV_CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function getIptvCatalogCachePath(): string {
+  return path.join(app.getPath('userData'), 'iptv-catalog.m3u');
+}
+
+function getIptvCatalogMetaPath(): string {
+  return path.join(app.getPath('userData'), 'iptv-catalog-meta.json');
+}
+
+function getIptvSnapshotsDir(): string {
+  return path.join(app.getPath('userData'), 'iptv-snapshots');
+}
+
+function getIptvHealthPath(): string {
+  return path.join(app.getPath('userData'), 'iptv-health.json');
+}
+
+/** Fetch a URL's text through the main process (not CORS-limited). */
+async function fetchTextViaMain(url: string, timeoutMs = 30000): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await net.fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function registerMediaProtocol(): void {
@@ -122,17 +164,79 @@ function registerMediaProtocol(): void {
   });
 }
 
-function createWindow(): BrowserWindow {
+let mainWindow: BrowserWindow | null = null;
+let playerWindow: BrowserWindow | null = null;
+
+interface PlayerPayload {
+  streamUrl: string;
+  title: string;
+  subtitle?: string;
+  language: string;
+}
+
+let pendingPlayerPayload: PlayerPayload | null = null;
+
+function getIconPath(): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, 'icon.png')
     : path.join(__dirname, '..', 'build', 'icon.png');
+  return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function loadRendererPage(win: BrowserWindow, page: 'index.html' | 'player.html'): void {
+  const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
+  const distHtml = path.join(__dirname, '..', 'dist', page);
+
+  if (!app.isPackaged && (!fs.existsSync(distHtml) || process.env.NODE_ENV === 'development')) {
+    win.loadURL(`${devUrl}/${page}`);
+  } else {
+    win.loadFile(distHtml);
+  }
+}
+
+/**
+ * The IPTV player lives in its own window so the main window stays browsable
+ * while a channel plays. One player window is reused: opening another
+ * channel switches its stream and brings it to front.
+ */
+function openPlayerWindow(payload: PlayerPayload): void {
+  pendingPlayerPayload = payload;
+  if (playerWindow && !playerWindow.isDestroyed()) {
+    playerWindow.setTitle(payload.title);
+    playerWindow.webContents.send('foldex:player-load', payload);
+    if (playerWindow.isMinimized()) playerWindow.restore();
+    playerWindow.show();
+    playerWindow.focus();
+    return;
+  }
+  playerWindow = new BrowserWindow({
+    width: 960,
+    height: 600,
+    minWidth: 480,
+    minHeight: 320,
+    title: payload.title,
+    icon: getIconPath(),
+    backgroundColor: '#111111',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  playerWindow.on('closed', () => {
+    playerWindow = null;
+  });
+  loadRendererPage(playerWindow, 'player.html');
+}
+
+function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1320,
     height: 840,
     minWidth: 960,
     minHeight: 620,
     title: 'Foldex',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: getIconPath(),
     backgroundColor: '#1e1e1e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -143,16 +247,13 @@ function createWindow(): BrowserWindow {
 
   Menu.setApplicationMenu(null);
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
-  const distHtml = path.join(__dirname, '..', 'dist', 'index.html');
+  mainWindow = win;
+  win.on('closed', () => {
+    mainWindow = null;
+    if (playerWindow && !playerWindow.isDestroyed()) playerWindow.close();
+  });
 
-  if (!app.isPackaged && !fs.existsSync(distHtml)) {
-    win.loadURL(devUrl);
-  } else if (!app.isPackaged && process.env.NODE_ENV === 'development') {
-    win.loadURL(devUrl);
-  } else {
-    win.loadFile(distHtml);
-  }
+  loadRendererPage(win, 'index.html');
 
   return win;
 }
@@ -295,9 +396,31 @@ function registerIpcHandlers(): void {
       defaults?: Record<string, string>,
       launchFullscreen?: boolean
     ) => {
-      return resolvePickedFile(filePath, defaults ?? {}, {
-        fullscreen: launchFullscreen === true,
-      });
+      return resolvePickedFile(
+        filePath,
+        defaults ?? {},
+        { fullscreen: launchFullscreen === true },
+        getExtractedRomsDir()
+      );
+    }
+  );
+
+  ipcMain.handle(
+    'foldex:extract-zip-rom',
+    async (
+      _event,
+      zipPath: string,
+      entryName?: string,
+      defaults?: Record<string, string>,
+      launchFullscreen?: boolean
+    ) => {
+      return extractZipRomByName(
+        getExtractedRomsDir(),
+        zipPath,
+        entryName,
+        defaults ?? {},
+        { fullscreen: launchFullscreen === true }
+      );
     }
   );
 
@@ -309,9 +432,12 @@ function registerIpcHandlers(): void {
         properties: ['openDirectory'],
       });
       if (res.canceled || res.filePaths.length === 0) return null;
-      return scanFolder(res.filePaths[0], defaults ?? {}, {
-        fullscreen: launchFullscreen === true,
-      });
+      return scanFolder(
+        res.filePaths[0],
+        defaults ?? {},
+        { fullscreen: launchFullscreen === true },
+        getExtractedRomsDir()
+      );
     }
   );
 
@@ -348,6 +474,160 @@ function registerIpcHandlers(): void {
     return fetchCoverArt(title, typeof sourceType === 'string' ? sourceType : 'game');
   });
 
+  ipcMain.handle('foldex:fetch-iptv-catalog', async (_event, force?: boolean) => {
+    const cachePath = getIptvCatalogCachePath();
+    const metaPath = getIptvCatalogMetaPath();
+    let fetchedAt = 0;
+    try {
+      if (fs.existsSync(metaPath)) {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { fetchedAt?: number };
+        fetchedAt = typeof meta.fetchedAt === 'number' ? meta.fetchedAt : 0;
+      }
+    } catch {
+      fetchedAt = 0;
+    }
+    const cacheFresh =
+      !force && fetchedAt > 0 && Date.now() - fetchedAt < IPTV_CATALOG_MAX_AGE_MS;
+    if (cacheFresh && fs.existsSync(cachePath)) {
+      try {
+        return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
+      } catch {
+        /* fall through to network */
+      }
+    }
+    try {
+      const text = await fetchTextViaMain(IPTV_CATALOG_URL, 60000);
+      if (!text.includes('#EXTM3U') && !text.includes('#EXTINF')) {
+        throw new Error('Catalog response was not a playlist');
+      }
+      const now = Date.now();
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      fs.writeFileSync(cachePath, text, 'utf-8');
+      fs.writeFileSync(metaPath, JSON.stringify({ fetchedAt: now }), 'utf-8');
+      return { ok: true, text };
+    } catch (error) {
+      // Offline or fetch failed — serve the stale cache if we have one.
+      if (fs.existsSync(cachePath)) {
+        try {
+          return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
+        } catch {
+          /* fall through */
+        }
+      }
+      return { ok: false, error: String(error) };
+    }
+  });
+
+  ipcMain.handle('foldex:fetch-playlist', async (_event, rawUrl: unknown) => {
+    if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl.trim())) {
+      return { ok: false, error: 'Enter a valid http(s) playlist URL.' };
+    }
+    try {
+      const text = await fetchTextViaMain(rawUrl.trim(), 60000);
+      if (!text.includes('#EXTINF')) {
+        return { ok: false, error: 'That URL did not return an M3U playlist.' };
+      }
+      return { ok: true, text };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  });
+
+  ipcMain.handle('foldex:save-snapshot', async (_event, key: unknown, dataUrl: unknown) => {
+    if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg;base64,')) {
+      return { ok: false };
+    }
+    try {
+      const dir = getIptvSnapshotsDir();
+      fs.mkdirSync(dir, { recursive: true });
+      const filePath = path.join(dir, `${key}.jpg`);
+      const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+      fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+      return { ok: true, savedAt: fs.statSync(filePath).mtimeMs };
+    } catch (error) {
+      console.error('Failed to save IPTV snapshot:', error);
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('foldex:get-snapshot', async (_event, key: unknown) => {
+    if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
+    try {
+      const filePath = path.join(getIptvSnapshotsDir(), `${key}.jpg`);
+      if (!fs.existsSync(filePath)) return { ok: false };
+      const buf = fs.readFileSync(filePath);
+      return {
+        ok: true,
+        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+        savedAt: fs.statSync(filePath).mtimeMs,
+      };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('foldex:load-iptv-health', async () => {
+    try {
+      const healthPath = getIptvHealthPath();
+      if (!fs.existsSync(healthPath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(healthPath, 'utf-8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  /* --- Standalone IPTV player window --- */
+  ipcMain.handle('foldex:open-player', async (_event, payload: PlayerPayload) => {
+    if (!payload || typeof payload.streamUrl !== 'string' || !payload.streamUrl) {
+      return { ok: false };
+    }
+    openPlayerWindow({
+      streamUrl: payload.streamUrl,
+      title: typeof payload.title === 'string' ? payload.title : 'Foldex Player',
+      subtitle: typeof payload.subtitle === 'string' ? payload.subtitle : undefined,
+      language: typeof payload.language === 'string' ? payload.language : 'en',
+    });
+    return { ok: true };
+  });
+
+  ipcMain.handle('foldex:get-player-payload', async () => pendingPlayerPayload);
+
+  ipcMain.on('foldex:player-result', (_event, streamUrl: unknown, ok: unknown) => {
+    if (typeof streamUrl !== 'string') return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('foldex:playback-result', streamUrl, ok === true);
+    }
+  });
+
+  ipcMain.on('foldex:update-player-language', (_event, language: unknown) => {
+    if (typeof language !== 'string') return;
+    if (pendingPlayerPayload) pendingPlayerPayload.language = language;
+    if (playerWindow && !playerWindow.isDestroyed()) {
+      playerWindow.webContents.send('foldex:player-language', language);
+    }
+  });
+
+  ipcMain.on('foldex:close-player', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close();
+  });
+
+  ipcMain.handle('foldex:save-iptv-health', async (_event, map: unknown) => {
+    try {
+      if (!map || typeof map !== 'object') return { ok: false };
+      const healthPath = getIptvHealthPath();
+      fs.mkdirSync(path.dirname(healthPath), { recursive: true });
+      const tmpPath = `${healthPath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(map), 'utf-8');
+      fs.renameSync(tmpPath, healthPath);
+      return { ok: true };
+    } catch (error) {
+      console.error('Failed to save IPTV health map:', error);
+      return { ok: false };
+    }
+  });
+
   ipcMain.handle('foldex:open-external', async (_event, rawUrl: string) => {
     if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
       await shell.openExternal(rawUrl);
@@ -369,13 +649,14 @@ function registerIpcHandlers(): void {
         exeRunner?: 'wine' | 'proton';
         protonDir?: string;
         steamRoot?: string;
+        defaults?: Record<string, string>;
+        launchFullscreen?: boolean;
       }
     ) => {
       const target = payload.targetPath?.trim();
       if (!target) {
         return {
           ok: false,
-          simulated: true,
           message: `"${payload.title}" has no file/command linked yet. Edit the item to attach a file, ROM, .exe, or Steam ID.`,
         };
       }
@@ -390,6 +671,50 @@ function registerIpcHandlers(): void {
           return {
             ok: false,
             message: `"${payload.title}" is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3, then scan the installed games folder to add the playable game.`,
+          };
+        }
+
+        if (target.toLowerCase().endsWith('.zip')) {
+          // Zipped ROM (e.g. imported before Foldex unzipped on import):
+          // unzip silently into the Foldex cache, point the item at the
+          // extracted ROM, and launch it.
+          const extracted = await extractZipRomByName(
+            getExtractedRomsDir(),
+            target,
+            undefined,
+            payload.defaults ?? {},
+            { fullscreen: payload.launchFullscreen === true }
+          );
+          if (!extracted.ok || !extracted.extractedPath) {
+            return {
+              ok: false,
+              message:
+                extracted.message ??
+                `Couldn't unzip "${payload.title}" — no playable ROM was found inside.`,
+            };
+          }
+          const storedArgs = payload.args?.trim();
+          const launchArgs = storedArgs || extracted.launchArgs;
+          if (!launchArgs) {
+            return {
+              ok: false,
+              message: `"${payload.title}" is unzipped and ready, but no emulator is connected to it yet. Edit the item to pick an emulator.`,
+              updatedTargetPath: extracted.extractedPath,
+            };
+          }
+          const parts = splitCommandArgs(launchArgs);
+          const displayName = friendlyCommandName(parts);
+          const result = await spawnWatched(
+            parts[0],
+            [...parts.slice(1), extracted.extractedPath],
+            {},
+            displayName,
+            `Launched ${payload.title} with ${displayName}`
+          );
+          return {
+            ...result,
+            updatedTargetPath: extracted.extractedPath,
+            updatedLaunchArgs: storedArgs ? undefined : launchArgs,
           };
         }
 

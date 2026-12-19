@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createInitialState } from './data/seedData';
 import {
   DisplaySettings,
   FileResolutionInfo,
   FoldexState,
+  IptvChannelInfo,
+  IptvHealthMap,
   LibraryEntry,
   RecheckProposalInfo,
   RecentEntry,
@@ -12,6 +14,7 @@ import {
   SubsectionItem,
   SystemEmulatorOptionsInfo,
   TabItem,
+  TabKind,
   TrimColorOption,
   TrimSettings,
 } from './types';
@@ -28,6 +31,17 @@ import {
   ScanPreviewEntry,
   ScanPreviewModal,
 } from './components/ScanPreviewModal';
+import { IptvView } from './components/IptvView';
+import { ChannelFormData, ChannelModal, PlaylistModal } from './components/IptvModals';
+import { LocaleProvider, languageDir, makeTranslate } from './i18n';
+import {
+  countryNameForCode,
+  filterNewChannels,
+  nameFromStreamUrl,
+  parseM3u,
+  streamUrlKey,
+} from './utils/m3u';
+import { runHealthChecks } from './utils/iptvEngine';
 
 function reorderByIds<T extends { id: string; order: number }>(
   list: T[],
@@ -56,6 +70,7 @@ function coverKindFor(tabId: string, tabName: string | undefined, sourceType: So
 }
 
 function needsAutoCover(item: LibraryEntry): boolean {
+  if (item.sourceType === 'channel') return false;
   return !item.coverImage || item.coverImage.startsWith('data:image/svg+xml');
 }
 
@@ -100,8 +115,24 @@ function subsectionTrail(
   return chain;
 }
 
+const TRIM_COLOR_MAP: Record<Exclude<TrimColorOption, 'chroma' | 'custom'>, string> = {
+  'ubuntu-orange': '#e95420',
+  'chroma-violet': '#8b5cf6',
+  'electric-cyan': '#06b6d4',
+  emerald: '#10b981',
+  rose: '#f43f5e',
+  'amber-gold': '#f59e0b',
+};
+
 export const App: React.FC = () => {
   const [state, setState] = useState<FoldexState>(() => createInitialState());
+  const language = state.display.language ?? 'en';
+  const t = useMemo(() => makeTranslate(language), [language]);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.documentElement.dir = languageDir(language);
+  }, [language]);
   const [loaded, setLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -118,6 +149,9 @@ export const App: React.FC = () => {
   const [scanResult, setScanResult] = useState<ScanFolderResultInfo | null>(null);
   const [scanEntries, setScanEntries] = useState<ScanPreviewEntry[]>([]);
   const [scanOpen, setScanOpen] = useState(false);
+  const [channelModalOpen, setChannelModalOpen] = useState(false);
+  const [editingChannel, setEditingChannel] = useState<LibraryEntry | null>(null);
+  const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const [recheckProposals, setRecheckProposals] = useState<RecheckProposalInfo[]>([]);
   const [recheckOpen, setRecheckOpen] = useState(false);
   const [emulatorSystems, setEmulatorSystems] = useState<SystemEmulatorOptionsInfo[]>([]);
@@ -146,16 +180,38 @@ export const App: React.FC = () => {
               )
             : [];
           const fallbackTrim = createInitialState().trim;
+          const migratedTabs: TabItem[] = saved.tabs.map((tab) => ({
+            ...tab,
+            kind: tab.kind ?? 'library',
+          }));
+          let iptvSeeded = saved.iptvSeeded === true;
+          if (!iptvSeeded) {
+            const musicIdx = migratedTabs.findIndex((tab) => tab.id === 'music');
+            const iptvTab: TabItem = { id: 'iptv', name: 'IPTV', icon: 'antenna', kind: 'iptv' };
+            if (musicIdx >= 0) migratedTabs.splice(musicIdx + 1, 0, iptvTab);
+            else migratedTabs.push(iptvTab);
+            iptvSeeded = true;
+          }
           setState({
             ...saved,
+            tabs: migratedTabs,
+            iptvSeeded,
             recent,
             subsections: sanitizeSubsectionParents(
               Array.isArray(saved.subsections) ? saved.subsections : []
             ),
-            display: {
-              ...saved.display,
-              visualStyle,
-            },
+            display: (() => {
+              // Strip the pre-release snapshotInterval field if an old
+              // state file still carries it; snapshots capture once per
+              // app open and are on unless explicitly disabled.
+              const { snapshotInterval: _legacyInterval, ...restDisplay } =
+                saved.display as typeof saved.display & { snapshotInterval?: string };
+              return {
+                ...restDisplay,
+                visualStyle,
+                channelSnapshots: restDisplay.channelSnapshots ?? true,
+              };
+            })(),
             trim: saved.trim ? { ...fallbackTrim, ...saved.trim } : fallbackTrim,
           });
         }
@@ -294,10 +350,10 @@ export const App: React.FC = () => {
 
   const recordRecent = (
     prevRecent: RecentEntry[],
-    entry: Omit<RecentEntry, 'viewedAt'>
+    entry: RecentEntry
   ): RecentEntry[] => {
     const filtered = prevRecent.filter((r) => r.id !== entry.id);
-    return [{ ...entry, viewedAt: Date.now() }, ...filtered].slice(0, 12);
+    return [entry, ...filtered].slice(0, 12);
   };
 
   const handleSelectTab = (tabId: string) => {
@@ -339,11 +395,12 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleAddTab = (name: string, icon: TabItem['icon']) => {
+  const handleAddTab = (name: string, icon: TabItem['icon'], kind: TabKind) => {
     const newTab: TabItem = {
       id: `tab-${Date.now()}`,
       name,
       icon,
+      kind,
     };
     setState((prev) => ({
       ...prev,
@@ -355,9 +412,9 @@ export const App: React.FC = () => {
 
   const handleRequestDeleteTab = (tab: TabItem) => {
     setConfirmState({
-      title: `Remove "${tab.name}" tab?`,
-      message: `This will remove the "${tab.name}" tab along with its subsections and items from Foldex.`,
-      confirmLabel: 'Remove Tab',
+      title: t('confirm.removeTabTitle', { name: tab.name }),
+      message: t('confirm.removeTabMessage', { name: tab.name }),
+      confirmLabel: t('confirm.removeTab'),
       onConfirm: () => {
         setState((prev) => {
           const remainingTabs = prev.tabs.filter((t) => t.id !== tab.id);
@@ -424,14 +481,20 @@ export const App: React.FC = () => {
       : null;
     const insideCount = state.items.filter((i) => i.subsectionId === sub.id).length;
     const childCount = state.subsections.filter((s) => (s.parentId ?? null) === sub.id).length;
-    const destination = parentSub ? `"${parentSub.name}"` : `the "${activeTab.name}" root folder`;
+    const destination = parentSub
+      ? `"${parentSub.name}"`
+      : t('confirm.rootFolder', { name: activeTab.name });
     setConfirmState({
-      title: `Remove "${sub.name}"?`,
+      title: t('confirm.removeSubTitle', { name: sub.name }),
       message:
         insideCount > 0 || childCount > 0
-          ? `Removing this subsection will move its ${insideCount} item(s) and ${childCount} subfolder(s) up to ${destination}. Nothing inside will be deleted.`
-          : `Are you sure you want to remove the "${sub.name}" subsection?`,
-      confirmLabel: 'Remove Subsection',
+          ? t('confirm.removeSubMove', {
+              items: insideCount,
+              children: childCount,
+              destination,
+            })
+          : t('confirm.removeSubPlain', { name: sub.name }),
+      confirmLabel: t('confirm.removeSubsection'),
       onConfirm: () => {
         setState((prev) => ({
           ...prev,
@@ -450,7 +513,7 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSaveItem = (data: {
+  const handleSaveItem = async (data: {
     title: string;
     subtitle: string;
     sourceType: SourceType;
@@ -461,7 +524,26 @@ export const App: React.FC = () => {
     exeRunner?: 'wine' | 'proton';
     protonDir?: string;
     steamRoot?: string;
+    zipEntryName?: string;
   }) => {
+    // Zipped ROMs are unzipped silently into the Foldex cache on save.
+    if (data.targetPath.toLowerCase().endsWith('.zip') && window.foldex?.extractZipRom) {
+      const extracted = await window.foldex.extractZipRom(
+        data.targetPath,
+        data.zipEntryName,
+        state.emulatorDefaults ?? {},
+        state.launchFullscreen === true
+      );
+      if (extracted.ok && extracted.extractedPath) {
+        data = {
+          ...data,
+          targetPath: extracted.extractedPath,
+          launchArgs: data.launchArgs || extracted.launchArgs || '',
+        };
+      } else {
+        showToast(extracted.message ?? t('toast.unzipFailed', { title: data.title }));
+      }
+    }
     let savedItemId = '';
     if (editingItem) {
       savedItemId = editingItem.id;
@@ -556,7 +638,27 @@ export const App: React.FC = () => {
       exeRunner: item.exeRunner,
       protonDir: item.protonDir,
       steamRoot: item.steamRoot,
+      defaults: state.emulatorDefaults ?? {},
+      launchFullscreen: state.launchFullscreen === true,
     });
+
+    // A zipped ROM was unzipped during launch — point the item at the ROM.
+    if (result?.updatedTargetPath) {
+      const updatedTargetPath = result.updatedTargetPath;
+      const updatedLaunchArgs = result.updatedLaunchArgs;
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === item.id
+            ? {
+                ...i,
+                targetPath: updatedTargetPath,
+                launchArgs: updatedLaunchArgs ?? i.launchArgs,
+              }
+            : i
+        ),
+      }));
+    }
 
     if (result?.ok && state.audio.pauseOnLaunch && state.audio.enabled) {
       setPausedByLaunch(true);
@@ -580,24 +682,20 @@ export const App: React.FC = () => {
 
   const pickCoverFile = async (): Promise<string | null> => {
     const files = await window.foldex?.pickFile({
-      title: 'Select Cover Image',
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      title: t('picker.coverImage'),
+      filters: [{ name: t('picker.images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
     return files?.[0] ?? null;
   };
 
   const pickAndResolveTargetFile = async (): Promise<FileResolutionInfo | null> => {
     const files = await window.foldex?.pickFile({
-      title: 'Select Game, .EXE, ROM, Video, or Audio File',
-      filters: [{ name: 'All Files', extensions: ['*'] }],
+      title: t('picker.targetFile'),
+      filters: [{ name: t('picker.allFiles'), extensions: ['*'] }],
     });
     const filePath = files?.[0];
-    if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(
-      filePath,
-      state.emulatorDefaults ?? {},
-      state.launchFullscreen === true
-    );
+    if (!filePath) return null;
+    return resolveExistingPath(filePath);
   };
 
   const resolveExistingPath = async (filePath: string): Promise<FileResolutionInfo | null> => {
@@ -645,8 +743,34 @@ export const App: React.FC = () => {
     setScanOpen(true);
   };
 
-  const handleImportScan = (choices: ScanImportChoice[], mirrorFolders: boolean) => {
+  const handleImportScan = async (choices: ScanImportChoice[], mirrorFolders: boolean) => {
     if (choices.length === 0) return;
+
+    // Zipped ROMs are unzipped silently into the Foldex cache during import.
+    const prepared: { choice: ScanImportChoice; targetPath: string }[] = [];
+    let unzipFailures = 0;
+    for (const choice of choices) {
+      if (choice.entry.zipEntryName && window.foldex?.extractZipRom) {
+        const extracted = await window.foldex.extractZipRom(
+          choice.entry.path,
+          choice.entry.zipEntryName,
+          state.emulatorDefaults ?? {},
+          state.launchFullscreen === true
+        );
+        if (extracted.ok && extracted.extractedPath) {
+          prepared.push({ choice, targetPath: extracted.extractedPath });
+        } else {
+          unzipFailures++;
+        }
+      } else {
+        prepared.push({ choice, targetPath: choice.entry.targetPath });
+      }
+    }
+    if (prepared.length === 0) {
+      showToast(t('toast.nothingImported'));
+      return;
+    }
+
     const now = Date.now();
     const newSubsections: SubsectionItem[] = [];
     const subsectionByKey = new Map<string, string>();
@@ -692,7 +816,7 @@ export const App: React.FC = () => {
       return current;
     };
 
-    const newItems: LibraryEntry[] = choices.map((choice, idx) => {
+    const newItems: LibraryEntry[] = prepared.map(({ choice, targetPath }, idx) => {
       const { entry } = choice;
       const subsectionId = ensureSubsectionPath(entry.tabId, entry.relativeDir);
       const sourceType: SourceType =
@@ -712,7 +836,7 @@ export const App: React.FC = () => {
       )?.name;
       const subtitle =
         entry.kind === 'emulator'
-          ? `${entry.systemName ?? 'Emulator'}${emulatorName ? ` • ${emulatorName}` : ''}`
+          ? `${entry.systemName ?? t('scan.subtitleEmulator')}${emulatorName ? ` • ${emulatorName}` : ''}`
           : entry.subtitle;
       return {
         id: `item-scan-${now}-${idx}`,
@@ -722,7 +846,7 @@ export const App: React.FC = () => {
         subtitle,
         sourceType,
         coverImage: entry.coverImage,
-        targetPath: entry.targetPath,
+        targetPath,
         launchArgs: entry.kind === 'emulator' ? choice.emulatorCommand || undefined : undefined,
         exeRunner: entry.kind === 'exe' ? 'wine' : undefined,
         order: nextOrder(entry.tabId, subsectionId),
@@ -739,7 +863,12 @@ export const App: React.FC = () => {
     const skipped = scanResult?.skippedCount ?? 0;
     const pkgSkipped = scanResult?.pkgSkippedCount ?? 0;
     showToast(
-      `Imported ${newItems.length} item(s) from folder scan${skipped > 0 ? ` • ${skipped} unrecognized file(s) skipped` : ''}${pkgSkipped > 0 ? ` • ${pkgSkipped} .pkg install package(s) skipped` : ''}.`
+      t('toast.importedScan', {
+        count: newItems.length,
+        skipped: skipped > 0 ? t('toast.scanSkipped', { count: skipped }) : '',
+        pkg: pkgSkipped > 0 ? t('toast.scanPkg', { count: pkgSkipped }) : '',
+        unzip: unzipFailures > 0 ? t('toast.scanUnzip', { count: unzipFailures }) : '',
+      })
     );
 
     if (state.display.autoFetchCovers !== false) {
@@ -782,7 +911,7 @@ export const App: React.FC = () => {
       }),
     }));
     setRecheckOpen(false);
-    showToast(`Updated ${proposals.length} emulator connection(s).`);
+    showToast(t('toast.updatedEmulators', { count: proposals.length }));
   };
 
   const handleEmulatorDefaultChange = (systemId: string, emulatorId: string) => {
@@ -807,7 +936,7 @@ export const App: React.FC = () => {
     if (!window.foldex) return;
     const found = await window.foldex.scanSteam();
     if (!found || found.length === 0) {
-      showToast('No installed Steam games found in local Steam libraries.');
+      showToast(t('toast.noSteamGames'));
       return;
     }
 
@@ -823,7 +952,7 @@ export const App: React.FC = () => {
     );
 
     if (toAdd.length === 0) {
-      showToast(`All ${found.length} installed Steam games are already in Foldex.`);
+      showToast(t('toast.allSteamPresent', { count: found.length }));
       return;
     }
 
@@ -850,7 +979,7 @@ export const App: React.FC = () => {
       activeSubsectionId: null,
       items: [...prev.items, ...newEntries],
     }));
-    showToast(`Imported ${newEntries.length} Steam game(s) with cached covers.`);
+    showToast(t('toast.importedSteam', { count: newEntries.length }));
 
     if (state.display.autoFetchCovers !== false) {
       void (async () => {
@@ -865,11 +994,11 @@ export const App: React.FC = () => {
 
   const handlePickBackgroundFile = async (kind: 'image' | 'live') => {
     const files = await window.foldex?.pickFile({
-      title: kind === 'image' ? 'Select Background Image' : 'Select Live Background (GIF / MP4)',
+      title: kind === 'image' ? t('picker.backgroundImage') : t('picker.backgroundLive'),
       filters:
         kind === 'image'
-          ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
-          : [{ name: 'Live Backgrounds', extensions: ['gif', 'mp4', 'webm'] }],
+          ? [{ name: t('picker.images'), extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+          : [{ name: t('picker.liveBackgrounds'), extensions: ['gif', 'mp4', 'webm'] }],
     });
     if (files?.[0]) {
       updateDisplay({ backgroundPath: files[0] });
@@ -878,9 +1007,9 @@ export const App: React.FC = () => {
 
   const handleAddAudioTracks = async () => {
     const files = await window.foldex?.pickFile({
-      title: 'Select Menu Music Files',
+      title: t('picker.menuMusic'),
       multi: true,
-      filters: [{ name: 'Audio Files', extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a'] }],
+      filters: [{ name: t('picker.audioFiles'), extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a'] }],
     });
     if (!files || files.length === 0) return;
 
@@ -901,6 +1030,281 @@ export const App: React.FC = () => {
     }));
   };
 
+
+  /* --- IPTV --- */
+  const isIptvTab = activeTab.kind === 'iptv';
+  const [iptvHealth, setIptvHealth] = useState<IptvHealthMap>({});
+  const [iptvHealthProgress, setIptvHealthProgress] = useState<{ done: number; total: number } | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
+  const catalogCacheRef = useRef<IptvChannelInfo[] | null>(null);
+  const healthRef = useRef<IptvHealthMap>({});
+  const healthSaveTimerRef = useRef<number | null>(null);
+  const healthRunRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    window.foldex?.loadIptvHealth().then((map) => {
+      if (active && map) {
+        healthRef.current = map;
+        setIptvHealth(map);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistHealth = useCallback(() => {
+    if (healthSaveTimerRef.current) window.clearTimeout(healthSaveTimerRef.current);
+    healthSaveTimerRef.current = window.setTimeout(() => {
+      window.foldex?.saveIptvHealth(healthRef.current);
+    }, 1500);
+  }, []);
+
+  const recordHealth = useCallback(
+    (url: string, ok: boolean) => {
+      const prev = healthRef.current[url];
+      if (prev && prev.ok === ok && Date.now() - prev.checkedAt < 60_000) return;
+      healthRef.current = { ...healthRef.current, [url]: { ok, checkedAt: Date.now() } };
+      setIptvHealth(healthRef.current);
+      persistHealth();
+    },
+    [persistHealth]
+  );
+
+  /* Playback outcomes from the standalone player window feed the health filter. */
+  useEffect(() => {
+    const off = window.foldex?.onPlaybackResult((url, ok) => recordHealth(url, ok));
+    return () => off?.();
+  }, [recordHealth]);
+
+  /* Keep the player window's UI language in sync with the main window. */
+  useEffect(() => {
+    window.foldex?.updatePlayerLanguage(language);
+  }, [language]);
+
+  const tabChannels = useMemo(
+    () => state.items.filter((i) => i.tabId === activeTab.id && i.sourceType === 'channel'),
+    [state.items, activeTab.id]
+  );
+
+  const startHealthChecks = useCallback(
+    (urls: string[]) => {
+      if (urls.length === 0) return;
+      const runId = ++healthRunRef.current;
+      let done = 0;
+      setIptvHealthProgress({ done: 0, total: urls.length });
+      void runHealthChecks(
+        urls,
+        (url, ok) => {
+          recordHealth(url, ok);
+          done += 1;
+          if (healthRunRef.current === runId) {
+            setIptvHealthProgress(
+              done >= urls.length ? null : { done, total: urls.length }
+            );
+          }
+        },
+        () => healthRunRef.current !== runId
+      );
+    },
+    [recordHealth]
+  );
+
+  // Health-check unchecked/stale channels whenever an IPTV tab is open.
+  useEffect(() => {
+    if (!loaded || !isIptvTab) return;
+    const staleMs = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const urls = tabChannels
+      .map((c) => c.streamUrl)
+      .filter((u): u is string => Boolean(u))
+      .filter((u) => {
+        const rec = healthRef.current[u];
+        return !rec || now - rec.checkedAt > staleMs;
+      });
+    if (urls.length > 0) startHealthChecks(urls);
+    return () => {
+      healthRunRef.current += 1;
+      setIptvHealthProgress(null);
+    };
+    // tabChannels identity changes on item edits; keyed on tab + count instead.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, isIptvTab, activeTab.id, tabChannels.length]);
+
+  const handleRecheckUnavailable = useCallback(() => {
+    const urls = tabChannels
+      .map((c) => c.streamUrl)
+      .filter((u): u is string => Boolean(u))
+      .filter((u) => healthRef.current[u]?.ok === false);
+    startHealthChecks(urls);
+  }, [tabChannels, startHealthChecks]);
+
+  const ensureCatalog = useCallback(
+    async (force = false): Promise<IptvChannelInfo[] | null> => {
+      if (!force && catalogCacheRef.current) return catalogCacheRef.current;
+      if (!window.foldex?.fetchIptvCatalog) return null;
+      setCatalogLoading(true);
+      setCatalogError(false);
+      try {
+        const res = await window.foldex.fetchIptvCatalog(force);
+        if (!res?.ok || !res.text) {
+          setCatalogError(true);
+          return null;
+        }
+        const parsed = parseM3u(res.text);
+        catalogCacheRef.current = parsed;
+        return parsed;
+      } finally {
+        setCatalogLoading(false);
+      }
+    },
+    []
+  );
+
+  const addChannelsToTab = useCallback(
+    (tabId: string, incoming: IptvChannelInfo[]): number => {
+      const existing = new Set(
+        state.items
+          .filter((i) => i.tabId === tabId && i.streamUrl)
+          .map((i) => streamUrlKey(i.streamUrl as string))
+      );
+      const fresh = filterNewChannels(incoming, existing);
+      if (fresh.length === 0) return 0;
+      const now = Date.now();
+      const baseOrder = state.items.filter((i) => i.tabId === tabId).length;
+      const newItems: LibraryEntry[] = fresh.map((ch, idx) => ({
+        id: `chan-${now}-${idx}`,
+        tabId,
+        subsectionId: null,
+        title: ch.name,
+        subtitle: [ch.countryName, ch.category].filter(Boolean).join(' • ') || undefined,
+        sourceType: 'channel',
+        streamUrl: ch.streamUrl,
+        logoUrl: ch.logoUrl,
+        countryCode: ch.countryCode,
+        countryName: ch.countryName,
+        category: ch.category,
+        order: baseOrder + idx,
+        createdAt: now + idx,
+      }));
+      setState((prev) => ({ ...prev, items: [...prev.items, ...newItems] }));
+      return newItems.length;
+    },
+    [state.items]
+  );
+
+  const handleAddDefaultChannels = useCallback(
+    async (force = false) => {
+      const catalog = await ensureCatalog(force);
+      if (!catalog) {
+        showToast(t('iptv.catalogFailed'));
+        return;
+      }
+      const added = addChannelsToTab(activeTab.id, catalog);
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((tab) =>
+          tab.id === activeTab.id ? { ...tab, defaultsLoaded: true } : tab
+        ),
+      }));
+      showToast(
+        added > 0
+          ? t('iptv.defaultsAdded', { count: added })
+          : t('iptv.defaultsUpToDate')
+      );
+    },
+    [ensureCatalog, addChannelsToTab, activeTab.id, t]
+  );
+
+  // First open of an IPTV tab loads the default catalog automatically.
+  const defaultsAutoLoadedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!loaded || !isIptvTab) return;
+    if (activeTab.defaultsLoaded) return;
+    if (defaultsAutoLoadedRef.current.has(activeTab.id)) return;
+    defaultsAutoLoadedRef.current.add(activeTab.id);
+    void handleAddDefaultChannels(false);
+  }, [loaded, isIptvTab, activeTab.id, activeTab.defaultsLoaded, handleAddDefaultChannels]);
+
+  const handleSaveChannel = (data: ChannelFormData) => {
+    const countryCode = /^[A-Z]{2}$/.test(data.countryCode) ? data.countryCode : undefined;
+    const name = data.name || nameFromStreamUrl(data.streamUrl);
+    if (editingChannel) {
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === editingChannel.id
+            ? {
+                ...i,
+                title: name,
+                streamUrl: data.streamUrl,
+                logoUrl: data.logoUrl || undefined,
+                countryCode,
+                countryName: countryNameForCode(countryCode),
+              }
+            : i
+        ),
+      }));
+      return;
+    }
+    const duplicate = state.items.some(
+      (i) => i.tabId === activeTab.id && i.streamUrl && streamUrlKey(i.streamUrl) === streamUrlKey(data.streamUrl)
+    );
+    if (duplicate) {
+      showToast(t('iptv.channelDuplicate'));
+      return;
+    }
+    const added = addChannelsToTab(activeTab.id, [
+      {
+        name,
+        streamUrl: data.streamUrl,
+        logoUrl: data.logoUrl || undefined,
+        countryCode,
+        countryName: countryNameForCode(countryCode),
+      },
+    ]);
+    if (added > 0) showToast(t('iptv.channelAdded', { name }));
+  };
+
+  const handleAddPlaylist = async (url: string): Promise<boolean> => {
+    if (!window.foldex?.fetchPlaylist) return false;
+    const res = await window.foldex.fetchPlaylist(url);
+    if (!res?.ok || !res.text) return false;
+    const parsed = parseM3u(res.text);
+    if (parsed.length === 0) return false;
+    const added = addChannelsToTab(activeTab.id, parsed);
+    showToast(
+      added > 0 ? t('iptv.playlistAdded', { count: added }) : t('iptv.playlistNoneNew')
+    );
+    return true;
+  };
+
+  const handleDeleteChannel = (item: LibraryEntry) => {
+    setConfirmState({
+      title: t('confirm.removeItemTitle', { name: item.title }),
+      message: t('confirm.removeChannelMessage'),
+      confirmLabel: t('confirm.removeChannel'),
+      onConfirm: () => {
+        setState((prev) => ({
+          ...prev,
+          items: prev.items.filter((i) => i.id !== item.id),
+        }));
+        setConfirmState(null);
+      },
+    });
+  };
+
+  const handleChannelPlayed = (item: LibraryEntry) => {
+    setState((prev) => ({
+      ...prev,
+      items: prev.items.map((i) =>
+        i.id === item.id ? { ...i, lastOpenedAt: Date.now() } : i
+      ),
+    }));
+  };
+
   const updateDisplay = (patch: Partial<DisplaySettings>) => {
     setState((prev) => ({
       ...prev,
@@ -913,15 +1317,6 @@ export const App: React.FC = () => {
       ...prev,
       trim: { ...prev.trim, ...patch },
     }));
-  };
-
-  const TRIM_COLOR_MAP: Record<Exclude<TrimColorOption, 'chroma' | 'custom'>, string> = {
-    'ubuntu-orange': '#e95420',
-    'chroma-violet': '#8b5cf6',
-    'electric-cyan': '#06b6d4',
-    emerald: '#10b981',
-    rose: '#f43f5e',
-    'amber-gold': '#f59e0b',
   };
 
   const resolvedAccent =
@@ -949,6 +1344,7 @@ export const App: React.FC = () => {
       Boolean(bgMediaUrl));
 
   return (
+    <LocaleProvider language={language}>
     <div
       className="foldex-root"
       data-mode={state.display.baseMode}
@@ -1010,8 +1406,13 @@ export const App: React.FC = () => {
             setSettingsOpen(true);
           }}
           onAddItem={() => {
-            setEditingItem(null);
-            setItemModalOpen(true);
+            if (isIptvTab) {
+              setEditingChannel(null);
+              setChannelModalOpen(true);
+            } else {
+              setEditingItem(null);
+              setItemModalOpen(true);
+            }
           }}
           onAddSubsection={() => {
             setEditingSub(null);
@@ -1020,6 +1421,7 @@ export const App: React.FC = () => {
           onAddTab={() => setTabModalOpen(true)}
           onScanSteam={handleScanSteam}
           onScanFolder={handleScanFolder}
+          isIptvTab={isIptvTab}
         />
 
         <div className="workspace-body">
@@ -1054,6 +1456,34 @@ export const App: React.FC = () => {
             }
           />
 
+          {isIptvTab ? (
+            <IptvView
+              tab={activeTab}
+              channels={tabChannels}
+              searchQuery={searchQuery}
+              health={iptvHealth}
+              healthProgress={iptvHealthProgress}
+              snapshotsEnabled={state.display.channelSnapshots !== false}
+              language={language}
+              catalogLoading={catalogLoading}
+              catalogError={catalogError}
+              onAddDefaults={() => void handleAddDefaultChannels(false)}
+              onRefreshCatalog={() => void handleAddDefaultChannels(true)}
+              onAddChannelUrl={() => {
+                setEditingChannel(null);
+                setChannelModalOpen(true);
+              }}
+              onAddPlaylist={() => setPlaylistModalOpen(true)}
+              onEditChannel={(item) => {
+                setEditingChannel(item);
+                setChannelModalOpen(true);
+              }}
+              onDeleteChannel={handleDeleteChannel}
+              onRecheckUnavailable={handleRecheckUnavailable}
+              onChannelPlayed={handleChannelPlayed}
+              onPlaybackResult={recordHealth}
+            />
+          ) : (
           <LibraryGrid
             activeTab={activeTab}
             activeSubsection={activeSubsection}
@@ -1093,9 +1523,9 @@ export const App: React.FC = () => {
             }}
             onDeleteItem={(item) =>
               setConfirmState({
-                title: `Remove "${item.title}"?`,
-                message: 'This will remove the cover entry from your Foldex library.',
-                confirmLabel: 'Remove Item',
+                title: t('confirm.removeItemTitle', { name: item.title }),
+                message: t('confirm.removeItemMessage'),
+                confirmLabel: t('confirm.removeItem'),
                 onConfirm: () => {
                   setState((prev) => ({
                     ...prev,
@@ -1147,10 +1577,11 @@ export const App: React.FC = () => {
                 ),
               }));
               if (targetSub) {
-                showToast(`Moved item into "${targetSub.name}"`);
+                showToast(t('toast.movedItem', { name: targetSub.name }));
               }
             }}
           />
+          )}
         </div>
       </div>
 
@@ -1187,6 +1618,19 @@ export const App: React.FC = () => {
         open={tabModalOpen}
         onClose={() => setTabModalOpen(false)}
         onSave={handleAddTab}
+      />
+
+      <ChannelModal
+        open={channelModalOpen}
+        editing={editingChannel}
+        onClose={() => setChannelModalOpen(false)}
+        onSave={handleSaveChannel}
+      />
+
+      <PlaylistModal
+        open={playlistModalOpen}
+        onClose={() => setPlaylistModalOpen(false)}
+        onSubmit={handleAddPlaylist}
       />
 
       <SubsectionModal
@@ -1240,5 +1684,6 @@ export const App: React.FC = () => {
 
       {toast && <div className="toast-banner">{toast}</div>}
     </div>
+    </LocaleProvider>
   );
 };

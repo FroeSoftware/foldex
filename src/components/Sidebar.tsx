@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Antenna,
   Clock,
   Film,
   Folder,
@@ -13,6 +14,7 @@ import {
   Tv,
 } from 'lucide-react';
 import { RecentEntry, TabItem } from '../types';
+import { useT } from '../i18n';
 
 interface SidebarProps {
   tabs: TabItem[];
@@ -26,7 +28,7 @@ interface SidebarProps {
   footerSlot?: React.ReactNode;
 }
 
-export function renderTabIcon(icon: TabItem['icon'], size = 16) {
+function renderTabIcon(icon: TabItem['icon'], size = 16) {
   switch (icon) {
     case 'gamepad':
       return <Gamepad2 size={size} />;
@@ -38,6 +40,8 @@ export function renderTabIcon(icon: TabItem['icon'], size = 16) {
       return <Music size={size} />;
     case 'sparkles':
       return <Sparkles size={size} />;
+    case 'antenna':
+      return <Antenna size={size} />;
     default:
       return <Folder size={size} />;
   }
@@ -54,6 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectRecent,
   footerSlot,
 }) => {
+  const t = useT();
   const [removeMode, setRemoveMode] = useState(false);
 
   return (
@@ -61,14 +66,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Top Half: Quick Menu Tabs */}
       <div className="sidebar-section sidebar-tabs-section">
         <div className="sidebar-header">
-          <span className="sidebar-title">Quick Menu</span>
+          <span className="sidebar-title">{t('sidebar.quickMenu')}</span>
           <div className="sidebar-actions">
             <button
               type="button"
               className="mini-circle-btn"
               onClick={onAddTab}
-              title="Add new tab"
-              aria-label="Add tab"
+              title={t('sidebar.addTab')}
+              aria-label={t('sidebar.addTabLabel')}
             >
               <Plus size={14} />
             </button>
@@ -76,8 +81,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               className={`mini-circle-btn ${removeMode ? 'danger-active' : ''}`}
               onClick={() => setRemoveMode((v) => !v)}
-              title={removeMode ? 'Done removing tabs' : 'Select a tab to remove'}
-              aria-label="Remove tab"
+              title={removeMode ? t('sidebar.doneRemoving') : t('sidebar.selectTabToRemove')}
+              aria-label={t('sidebar.removeTabLabel')}
               disabled={tabs.length <= 1}
             >
               <Minus size={14} />
@@ -87,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {removeMode && (
           <div className="remove-banner">
-            Click a tab below to remove it
+            {t('sidebar.clickTabToRemove')}
           </div>
         )}
 
@@ -133,15 +138,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="sidebar-section sidebar-recent-section">
         <div className="sidebar-header">
           <span className="sidebar-title">
-            <Clock size={12} style={{ marginRight: 6, verticalAlign: '-1px' }} />
-            Recently Viewed
+            <Clock size={12} style={{ marginInlineEnd: 6, verticalAlign: '-1px' }} />
+            {t('sidebar.recentlyViewed')}
           </span>
         </div>
 
         <div className="sidebar-list">
           {recent.length === 0 ? (
             <div className="empty-recent">
-              Open a subsection or launch an item inside one and it will show up here.
+              {t('sidebar.recentEmpty')}
             </div>
           ) : (
             recent.map((entry) => {
@@ -151,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={entry.id}
                   type="button"
-                  className={`sidebar-row recent-row ${isCurrent ? 'active' : ''}`}
+                  className={`sidebar-row ${isCurrent ? 'active' : ''}`}
                   onClick={() => onSelectRecent(entry)}
                   title={entry.contextLabel ? `${entry.contextLabel} / ${entry.label}` : entry.label}
                 >
