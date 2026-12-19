@@ -1,6 +1,6 @@
 {
-  "name": "foldex",
-  "version": "0.3.3",
+  "name": "nassau",
+  "version": "0.4.0",
   "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -10,7 +10,7 @@
     "build": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json && vite build",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --linux deb AppImage",
-    "test": "esbuild tests/security.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-security-test.mjs && node node_modules/.cache/foldex-security-test.mjs && esbuild tests/m3u.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-m3u-test.mjs && node node_modules/.cache/foldex-m3u-test.mjs && esbuild tests/playlist.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/foldex-playlist-test.mjs && node node_modules/.cache/foldex-playlist-test.mjs"
+    "test": "esbuild tests/security.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/nassau-security-test.mjs && node node_modules/.cache/nassau-security-test.mjs && esbuild tests/m3u.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/nassau-m3u-test.mjs && node node_modules/.cache/nassau-m3u-test.mjs && esbuild tests/playlist.test.mjs --bundle --platform=node --format=esm --outfile=node_modules/.cache/nassau-playlist-test.mjs && node node_modules/.cache/nassau-playlist-test.mjs"
   },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
@@ -36,8 +36,8 @@
   "author": "FroeSoftware",
   "license": "MIT",
   "build": {
-    "appId": "com.froe.foldex",
-    "productName": "Foldex",
+    "appId": "com.froe.nassau",
+    "productName": "Nassau",
     "directories": {
       "output": "release"
     },
@@ -64,10 +64,10 @@
       "syncDesktopName": true
     },
     "deb": {
-      "packageName": "foldex"
+      "packageName": "nassau"
     },
     "appImage": {
-      "artifactName": "Foldex-${version}.AppImage"
+      "artifactName": "Nassau-${version}.AppImage"
     },
     "toolsets": {
       "appimage": "1.0.3"
@@ -82,7 +82,7 @@
     }
   },
   "homepage": "https://froesoftware.github.io/froe.github.io/",
-  "desktopName": "com.froe.foldex.desktop",
+  "desktopName": "com.froe.nassau.desktop",
   "overrides": {
     "tar": "^8.1.10"
   }

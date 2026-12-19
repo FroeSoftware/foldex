@@ -1,3 +1,4 @@
+import palmBlack from '../assets/palm.png';
 import React, { useState } from 'react';
 import {
   Check,
@@ -94,7 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleClearData = async (
     kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
   ) => {
-    const res = await window.foldex?.clearData(kind);
+    const res = await window.nassau?.clearData(kind);
     if (res?.ok) setClearedKind(kind);
   };
   const [section, setSection] = React.useState<
@@ -885,16 +886,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'about' && (
               <div className="pref-card about-card">
-                <div className="about-logo">F</div>
-                <h3>Foldex</h3>
-                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.3' })}</p>
+                <div className="about-wordmark">
+                  <img className="about-palm" src={palmBlack} alt="" aria-hidden="true" />
+                  <span className="about-name">nassau</span>
+                </div>
+                <p className="about-sub">{t('settings.aboutVersion', { version: '0.4.0' })}</p>
                 <p className="about-desc">{t('settings.aboutDesc')}</p>
                 <button
                   type="button"
                   className="ubuntu-btn"
                   onClick={() =>
-                    void window.foldex?.openExternal(
-                      'https://github.com/FroeSoftware/foldex/releases'
+                    void window.nassau?.openExternal(
+                      'https://github.com/FroeSoftware/nassau/releases'
                     )
                   }
                 >

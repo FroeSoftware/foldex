@@ -8,7 +8,7 @@ import { scanPlaylistFolder, PLAYLIST_MAX_TRACKS } from '../electron/playlistSca
 let passed = 0;
 const check = (name, fn) => { fn(); passed += 1; console.log(`ok - ${name}`); };
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-playlist-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-'));
 const put = (rel) => {
   const full = path.join(root, rel);
   fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -67,13 +67,13 @@ check('missing folder scans to empty', () => {
 });
 
 check('empty folder scans to empty', () => {
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-playlist-empty-'));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-empty-'));
   assert.deepEqual(scanPlaylistFolder(empty), []);
   fs.rmSync(empty, { recursive: true, force: true });
 });
 
 check('unreadable subfolder is skipped, readable tracks still found', () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-playlist-perm-'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-perm-'));
   fs.writeFileSync(path.join(base, 'good.mp3'), 'x');
   const locked = path.join(base, 'locked');
   fs.mkdirSync(locked);
@@ -98,12 +98,45 @@ check('a file path (not a directory) scans to empty', () => {
 });
 
 check('track cap is enforced', () => {
-  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-playlist-big-'));
+  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-big-'));
   for (let i = 0; i < PLAYLIST_MAX_TRACKS + 25; i += 1) {
     fs.writeFileSync(path.join(big, `t${String(i).padStart(4, '0')}.mp3`), 'x');
   }
   assert.equal(scanPlaylistFolder(big).length, PLAYLIST_MAX_TRACKS);
   fs.rmSync(big, { recursive: true, force: true });
+});
+
+check('symlink escaping the folder is skipped; inside symlink kept (F3)', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-link-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-out-'));
+  try {
+    fs.writeFileSync(path.join(outside, 'private.png'), 'x');
+    fs.writeFileSync(path.join(base, 'real.mp3'), 'x');
+    fs.symlinkSync(path.join(outside, 'private.png'), path.join(base, 'escape.mp3'));
+    fs.symlinkSync(path.join(base, 'real.mp3'), path.join(base, 'alias.mp3'));
+    fs.writeFileSync(path.join(base, 'photo.png'), 'x');
+    fs.symlinkSync(path.join(base, 'photo.png'), path.join(base, 'smuggle.mp3'));
+    const names = scanPlaylistFolder(base).map((t) => t.name);
+    assert.ok(names.includes('real.mp3'));
+    assert.ok(names.includes('alias.mp3'), 'inside-folder audio symlink kept');
+    assert.ok(!names.includes('escape.mp3'), 'escaping symlink skipped');
+    assert.ok(!names.includes('smuggle.mp3'), 'symlink to non-audio target skipped');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+check('scan names have bidi controls stripped (F7)', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-playlist-bidi-'));
+  try {
+    fs.writeFileSync(path.join(base, 'evil\u202egnp.mp3'), 'x');
+    const tracks = scanPlaylistFolder(base);
+    assert.equal(tracks.length, 1);
+    assert.ok(!tracks[0].name.includes('\u202e'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 fs.rmSync(root, { recursive: true, force: true });

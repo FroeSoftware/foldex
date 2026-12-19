@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, 
 import * as crypto from 'node:crypto';
 import * as dns from 'node:dns';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
@@ -57,13 +58,26 @@ if (process.env.APPIMAGE) {
 
 protocol.registerSchemesAsPrivileged([
   {
+    scheme: 'nassau-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      // No bypassCSP: the pages' CSP explicitly allows nassau-media:.
+      bypassCSP: false,
+    },
+  },
+  {
+    // Legacy alias: pre-rename builds used foldex-media://. URLs are
+    // generated at runtime from paths, so nothing persisted needs it,
+    // but keeping the handler costs nothing and covers any straggler.
     scheme: 'foldex-media',
     privileges: {
       standard: true,
       secure: true,
       supportFetchAPI: true,
       stream: true,
-      // No bypassCSP: the pages' CSP explicitly allows foldex-media:.
       bypassCSP: false,
     },
   },
@@ -92,18 +106,18 @@ function getMimeType(filePath: string): string {
 }
 
 function getStateFilePath(): string {
-  return path.join(app.getPath('userData'), 'foldex-state.json');
+  return path.join(app.getPath('userData'), 'nassau-state.json');
 }
 
-/** Foldex's own cache for ROMs unzipped from .zip files. */
+/** Nassau's own cache for ROMs unzipped from .zip files. */
 function getExtractedRomsDir(): string {
   return ensurePrivateDir(path.join(app.getPath('userData'), 'extracted-roms'));
 }
 
-/* --- foldex-media:// allowlist --- */
+/* --- nassau-media:// allowlist --- */
 
 /**
- * Local files the renderer may load over foldex-media://: Foldex's cache
+ * Local files the renderer may load over nassau-media://: Nassau's cache
  * dirs, plus individual paths registered here. Registration happens only
  * main-side: files the user picked in a dialog, paths returned by
  * resolvers/scans/cover fetches, and paths found in the saved state file
@@ -306,14 +320,14 @@ function registerNetworkGuards(): void {
 }
 
 function registerMediaProtocol(): void {
-  protocol.handle('foldex-media', async (request) => {
+  const handleMedia = async (request: GlobalRequest): Promise<Response> => {
     try {
       const reqUrl = new URL(request.url);
       const requestedPath = reqUrl.searchParams.get('path');
       if (!requestedPath || !path.isAbsolute(requestedPath)) {
         return new Response('File not found', { status: 404 });
       }
-      // Allowlist: Foldex cache dirs + main-side registered paths only.
+      // Allowlist: Nassau cache dirs + main-side registered paths only.
       if (!isAllowedMediaPath(requestedPath, allowedMediaDirs(), registeredMediaPaths)) {
         return new Response('Forbidden', { status: 403 });
       }
@@ -375,10 +389,12 @@ function registerMediaProtocol(): void {
         },
       });
     } catch (error) {
-      console.error('foldex-media protocol error:', error);
+      console.error('nassau-media protocol error:', error);
       return new Response('Internal media error', { status: 500 });
     }
-  });
+  };
+  protocol.handle('nassau-media', handleMedia);
+  protocol.handle('foldex-media', handleMedia);
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -455,7 +471,7 @@ function openPlayerWindow(payload: PlayerPayload): void {
   pendingPlayerPayload = payload;
   if (playerWindow && !playerWindow.isDestroyed()) {
     playerWindow.setTitle(payload.title);
-    playerWindow.webContents.send('foldex:player-load', payload);
+    playerWindow.webContents.send('nassau:player-load', payload);
     if (playerWindow.isMinimized()) playerWindow.restore();
     playerWindow.show();
     playerWindow.focus();
@@ -484,10 +500,10 @@ function openPlayerWindow(payload: PlayerPayload): void {
   // player asks over IPC, and enter/leave events keep its UI in sync
   // however fullscreen changes (button, Esc, or the window manager).
   playerWindow.on('enter-full-screen', () => {
-    playerWindow?.webContents.send('foldex:player-fullscreen-changed', true);
+    playerWindow?.webContents.send('nassau:player-fullscreen-changed', true);
   });
   playerWindow.on('leave-full-screen', () => {
-    playerWindow?.webContents.send('foldex:player-fullscreen-changed', false);
+    playerWindow?.webContents.send('nassau:player-fullscreen-changed', false);
   });
   playerWindow.on('closed', () => {
     playerWindow = null;
@@ -496,7 +512,7 @@ function openPlayerWindow(payload: PlayerPayload): void {
     // manual pause still wins). No-op while quitting: the main
     // window is already gone by then.
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('foldex:player-closed');
+      mainWindow.webContents.send('nassau:player-closed');
     }
   });
   loadRendererPage(playerWindow, 'player.html');
@@ -508,7 +524,7 @@ function createWindow(): BrowserWindow {
     height: 840,
     minWidth: 960,
     minHeight: 620,
-    title: 'Foldex',
+    title: 'Nassau',
     icon: getIconPath(),
     backgroundColor: '#1e1e1e',
     webPreferences: {
@@ -911,6 +927,64 @@ function encryptStateSecrets(state: StateRecord): StateRecord {
   return copy;
 }
 
+
+/**
+ * One-time profile migration from the pre-rename Foldex profile
+ * (~/.config/foldex). Runs before any state load: if Nassau has no
+ * state file yet but a Foldex state file exists, copy the Foldex
+ * profile data across (state, IPTV health + catalog, snapshots,
+ * cover cache, extracted ROMs, Proton prefixes, trusted launchers)
+ * so libraries, favorites, and settings carry over. The legacy
+ * profile is copied, never moved or deleted, so a rollback to
+ * Foldex still works.
+ */
+function migrateLegacyProfile(): void {
+  try {
+    const userData = app.getPath('userData');
+    const legacyDir = path.join(app.getPath('appData'), 'foldex');
+    const legacyState = path.join(legacyDir, 'foldex-state.json');
+    if (fs.existsSync(getStateFilePath()) || !fs.existsSync(legacyState)) return;
+    ensurePrivateDir(userData);
+    const copyFile = (from: string, to: string): void => {
+      if (!fs.existsSync(to) && fs.existsSync(from)) {
+        fs.copyFileSync(from, to);
+        chmodPrivateFile(to);
+      }
+    };
+    const copyDir = (from: string, to: string): void => {
+      if (!fs.existsSync(from) || fs.existsSync(to)) return;
+      ensurePrivateDir(to);
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        const src = path.join(from, entry.name);
+        const dst = path.join(to, entry.name);
+        if (entry.isDirectory()) copyDir(src, dst);
+        else if (entry.isFile()) copyFile(src, dst);
+      }
+    };
+    copyFile(legacyState, getStateFilePath());
+    for (const name of [
+      'iptv-health.json',
+      'iptv-catalog.m3u',
+      'iptv-catalog-meta.json',
+      'trusted-launchers.json',
+      'cover-misses.json',
+    ]) {
+      copyFile(path.join(legacyDir, name), path.join(userData, name));
+    }
+    for (const name of ['iptv-snapshots', 'cover-cache', 'extracted-roms', 'proton-prefixes']) {
+      copyDir(path.join(legacyDir, name), path.join(userData, name));
+    }
+    // Legacy extracted-ROM cache under ~/.cache/foldex (older builds).
+    copyDir(
+      path.join(os.homedir(), '.cache', 'foldex', 'extracted-roms'),
+      path.join(userData, 'extracted-roms')
+    );
+    console.log('Migrated Foldex profile data to Nassau profile.');
+  } catch (error) {
+    console.error('Foldex profile migration failed (starting fresh):', error);
+  }
+}
+
 function loadStateFromDisk(): StateRecord | null {
   const statePath = getStateFilePath();
   try {
@@ -928,18 +1002,18 @@ function loadStateFromDisk(): StateRecord | null {
       } catch {
         /* best effort */
       }
-      console.error('Foldex state failed validation; backed up and starting fresh.');
+      console.error('Nassau state failed validation; backed up and starting fresh.');
       return null;
     }
     chmodPrivateFile(statePath);
     lastValidatedState = validated;
     rebuildUserStreamHosts(validated);
-    // Paths in the validated on-disk state were written by Foldex
+    // Paths in the validated on-disk state were written by Nassau
     // itself (dialogs, resolvers, cover fetches) — register them.
     registerMediaPathsFromValue(validated);
     return validated;
   } catch (error) {
-    console.error('Failed to load Foldex state:', error);
+    console.error('Failed to load Nassau state:', error);
     return null;
   }
 }
@@ -961,7 +1035,7 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
     rebuildUserStreamHosts(validated);
     return { ok: true };
   } catch (error) {
-    console.error('Failed to save Foldex state:', error);
+    console.error('Failed to save Nassau state:', error);
     return { ok: false, error: 'Could not write the state file.' };
   }
 }
@@ -981,10 +1055,13 @@ function loadHealthFromDisk(): Record<string, { ok: boolean; checkedAt: number }
     if (
       parsed &&
       typeof parsed === 'object' &&
-      typeof (parsed as StateRecord).foldexHealthEnc === 'string'
+      (typeof (parsed as StateRecord).nassauHealthEnc === 'string' ||
+        typeof (parsed as StateRecord).foldexHealthEnc === 'string')
     ) {
       const plain = decryptSecret(
-        ENC_PREFIX + ((parsed as StateRecord).foldexHealthEnc as string)
+        ENC_PREFIX +
+          (((parsed as StateRecord).nassauHealthEnc as string) ??
+            ((parsed as StateRecord).foldexHealthEnc as string))
       );
       if (!plain) return {};
       return validateHealthMap(JSON.parse(plain) as unknown);
@@ -1000,7 +1077,7 @@ function saveHealthToDisk(map: unknown): { ok: boolean } {
     const validated = validateHealthMap(map);
     if (encryptionAvailable()) {
       const enc = encryptSecret(JSON.stringify(validated)).slice(ENC_PREFIX.length);
-      writePrivateFileSync(getIptvHealthPath(), JSON.stringify({ foldexHealthEnc: enc }));
+      writePrivateFileSync(getIptvHealthPath(), JSON.stringify({ nassauHealthEnc: enc }));
     } else {
       writePrivateFileSync(getIptvHealthPath(), JSON.stringify(validated));
     }
@@ -1198,7 +1275,7 @@ async function launchEmulatorTarget(
         : 'This is a custom launch command.';
     const approved = await confirmLaunch(
       `Launch "${title}" with ${displayName}?`,
-      `${where}\n\nProgram: ${commandPath}\nCommand: ${argv.join(' ')}\nGame file: ${target}\n\nFoldex will remember this exact program. If the program file changes, Foldex will ask again.`
+      `${where}\n\nProgram: ${commandPath}\nCommand: ${argv.join(' ')}\nGame file: ${target}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
     recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
@@ -1289,7 +1366,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
   if (!isTrustedLaunch(trustArgv)) {
     const approved = await confirmLaunch(
       `Run "${title}" with ${displayName}?`,
-      `Windows program: ${target}\nRunner: ${argv[0]}\n\nFoldex will remember this exact file. If the file changes, Foldex will ask again.`
+      `Windows program: ${target}\nRunner: ${argv[0]}\n\nNassau will remember this exact file. If the file changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
     recordTrustedLaunch(trustArgv, `${title} (${target})`);
@@ -1406,7 +1483,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
     if (!isSafeOpenPathTarget(target, isDir)) {
       return {
         ok: false,
-        message: `Foldex won't open "${title}" with the system handler — that file type can run code. Add it as a game or emulator item instead.`,
+        message: `Nassau won't open "${title}" with the system handler — that file type can run code. Add it as a game or emulator item instead.`,
       };
     }
     const err = await shell.openPath(target);
@@ -1419,16 +1496,16 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
 }
 
 function registerIpcHandlers(): void {
-  handleMain('foldex:load-state', null, async () => {
+  handleMain('nassau:load-state', null, async () => {
     return loadStateFromDisk();
   });
 
-  handleMain('foldex:save-state', { ok: false }, async (_event, state: unknown) => {
+  handleMain('nassau:save-state', { ok: false }, async (_event, state: unknown) => {
     return saveStateToDisk(state);
   });
 
   handleMain(
-    'foldex:pick-file',
+    'nassau:pick-file',
     [],
     async (
       _event,
@@ -1451,7 +1528,7 @@ function registerIpcHandlers(): void {
   );
 
   handleMain(
-    'foldex:resolve-file',
+    'nassau:resolve-file',
     null,
     async (
       _event,
@@ -1471,7 +1548,7 @@ function registerIpcHandlers(): void {
   );
 
   handleMain(
-    'foldex:extract-zip-rom',
+    'nassau:extract-zip-rom',
     { ok: false, message: 'Extraction is unavailable.' },
     async (
       _event,
@@ -1493,7 +1570,7 @@ function registerIpcHandlers(): void {
   );
 
   handleMain(
-    'foldex:scan-folder',
+    'nassau:scan-folder',
     null,
     async (_event, defaults?: Record<string, string>, launchFullscreen?: boolean) => {
       const folderOptions: Electron.OpenDialogOptions = {
@@ -1517,7 +1594,7 @@ function registerIpcHandlers(): void {
   );
 
   handleMain(
-    'foldex:pick-audio-folder',
+    'nassau:pick-audio-folder',
     null,
     async (_event) => {
       const folderOptions: Electron.OpenDialogOptions = {
@@ -1541,32 +1618,38 @@ function registerIpcHandlers(): void {
   // an absolute path to an existing directory). A folder that was moved
   // or deleted since it was picked scans to an empty pool instead of
   // failing, so menu music degrades to silence, never a crash.
-  handleMain(
-    'foldex:scan-audio-folder',
-    null,
-    async (_event, rawFolder: unknown) => {
-      if (typeof rawFolder !== 'string' || !path.isAbsolute(rawFolder)) {
-        return null;
-      }
-      let isDir = false;
-      try {
-        isDir = fs.statSync(rawFolder).isDirectory();
-      } catch {
-        isDir = false;
-      }
-      if (!isDir) return { folder: rawFolder, tracks: [] };
-      const tracks = scanPlaylistFolder(rawFolder);
-      registerMediaPathsFromValue(tracks);
-      return { folder: rawFolder, tracks };
+  handleMain('nassau:scan-audio-folder', null, async () => {
+    // F1: the folder comes from main's own validated state, never
+    // from the renderer — a compromised renderer must not be able
+    // to allowlist arbitrary directories for media serving.
+    const state = currentState();
+    const audio =
+      state && typeof state.audio === 'object' && state.audio !== null
+        ? (state.audio as StateRecord)
+        : null;
+    const folder =
+      audio && typeof audio.playlistFolder === 'string' && path.isAbsolute(audio.playlistFolder)
+        ? audio.playlistFolder
+        : null;
+    if (!folder) return null;
+    let isDir = false;
+    try {
+      isDir = fs.statSync(folder).isDirectory();
+    } catch {
+      isDir = false;
     }
-  );
+    if (!isDir) return { folder, tracks: [] };
+    const tracks = scanPlaylistFolder(folder);
+    registerMediaPathsFromValue(tracks);
+    return { folder, tracks };
+  });
 
-  handleMain('foldex:list-emulator-systems', [], async (_event, launchFullscreen?: boolean) => {
+  handleMain('nassau:list-emulator-systems', [], async (_event, launchFullscreen?: boolean) => {
     return listEmulatorSystems({ fullscreen: launchFullscreen === true });
   });
 
   handleMain(
-    'foldex:recheck-emulators',
+    'nassau:recheck-emulators',
     [],
     async (_event) => {
       // Items come from the validated saved state, never the renderer.
@@ -1588,17 +1671,17 @@ function registerIpcHandlers(): void {
     }
   );
 
-  handleMain('foldex:scan-steam', [], async () => {
+  handleMain('nassau:scan-steam', [], async () => {
     const games = await scanSteamGames();
     registerMediaPathsFromValue(games);
     return games;
   });
 
-  handleMain('foldex:list-protons', [], async () => {
+  handleMain('nassau:list-protons', [], async () => {
     return detectProtonVersions();
   });
 
-  handleMain('foldex:fetch-cover', { ok: false }, async (_event, title: unknown, sourceType: unknown, force?: unknown) => {
+  handleMain('nassau:fetch-cover', { ok: false }, async (_event, title: unknown, sourceType: unknown, force?: unknown) => {
     if (typeof title !== 'string' || title.trim().length < 2) {
       return { ok: false };
     }
@@ -1611,7 +1694,7 @@ function registerIpcHandlers(): void {
     return result;
   });
 
-  handleMain('foldex:fetch-iptv-catalog', { ok: false }, async (_event, force?: boolean) => {
+  handleMain('nassau:fetch-iptv-catalog', { ok: false }, async (_event, force?: boolean) => {
     const cachePath = getIptvCatalogCachePath();
     const metaPath = getIptvCatalogMetaPath();
     let fetchedAt = 0;
@@ -1659,7 +1742,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleMain('foldex:fetch-playlist', { ok: false }, async (_event, rawUrl: unknown) => {
+  handleMain('nassau:fetch-playlist', { ok: false }, async (_event, rawUrl: unknown) => {
     // Playlists are fetched only when the user explicitly adds one, so
     // LAN addresses (home tuners, local servers) stay allowed here.
     if (!parseHttpUrl(rawUrl)) {
@@ -1685,7 +1768,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleMain('foldex:save-snapshot', { ok: false }, async (_event, key: unknown, dataUrl: unknown) => {
+  handleMain('nassau:save-snapshot', { ok: false }, async (_event, key: unknown, dataUrl: unknown) => {
     if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg;base64,')) {
       return { ok: false };
@@ -1704,7 +1787,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleMain('foldex:get-snapshot', { ok: false }, async (_event, key: unknown) => {
+  handleMain('nassau:get-snapshot', { ok: false }, async (_event, key: unknown) => {
     if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
     try {
       const filePath = path.join(getIptvSnapshotsDir(), `${key}.jpg`);
@@ -1720,16 +1803,16 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleMain('foldex:load-iptv-health', {}, async () => {
+  handleMain('nassau:load-iptv-health', {}, async () => {
     return loadHealthFromDisk();
   });
 
-  handleMain('foldex:save-iptv-health', { ok: false }, async (_event, map: unknown) => {
+  handleMain('nassau:save-iptv-health', { ok: false }, async (_event, map: unknown) => {
     return saveHealthToDisk(map);
   });
 
   handleMain(
-    'foldex:cleanup-caches',
+    'nassau:cleanup-caches',
     { ok: false, removedSnapshots: 0, removedCovers: 0, evictedExtractedDirs: 0 },
     async (_event, payload: unknown) => {
       const raw = (payload ?? {}) as Partial<CleanupPayload>;
@@ -1746,7 +1829,7 @@ function registerIpcHandlers(): void {
   );
 
   /* --- Standalone IPTV player window --- */
-  handleMain('foldex:open-player', { ok: false }, async (_event, payload: PlayerPayload) => {
+  handleMain('nassau:open-player', { ok: false }, async (_event, payload: PlayerPayload) => {
     if (!payload || !parseHttpUrl(payload.streamUrl)) {
       return { ok: false };
     }
@@ -1764,44 +1847,47 @@ function registerIpcHandlers(): void {
       title:
         typeof payload.title === 'string'
           ? cleanDisplayText(payload.title, 200)
-          : 'Foldex Player',
-      subtitle: typeof payload.subtitle === 'string' ? payload.subtitle : undefined,
+          : 'Nassau Player',
+      subtitle:
+        typeof payload.subtitle === 'string'
+          ? cleanDisplayText(payload.subtitle, 200)
+          : undefined,
       language: typeof payload.language === 'string' ? payload.language : 'en',
       allowPrivateHosts,
     });
     return { ok: true };
   });
 
-  handlePlayer('foldex:get-player-payload', null, async () => pendingPlayerPayload);
+  handlePlayer('nassau:get-player-payload', null, async () => pendingPlayerPayload);
 
-  handlePlayer('foldex:player-set-fullscreen', false, async (_event, on: unknown) => {
+  handlePlayer('nassau:player-set-fullscreen', false, async (_event, on: unknown) => {
     if (!playerWindow || playerWindow.isDestroyed()) return false;
     playerWindow.setFullScreen(on === true);
     return playerWindow.isFullScreen();
   });
 
-  handlePlayer('foldex:player-get-fullscreen', false, async () =>
+  handlePlayer('nassau:player-get-fullscreen', false, async () =>
     playerWindow && !playerWindow.isDestroyed() ? playerWindow.isFullScreen() : false
   );
 
-  ipcMain.on('foldex:player-result', (event, streamUrl: unknown, ok: unknown) => {
+  ipcMain.on('nassau:player-result', (event, streamUrl: unknown, ok: unknown) => {
     if (!isPlayerSender(event)) return;
     if (typeof streamUrl !== 'string') return;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('foldex:playback-result', streamUrl, ok === true);
+      mainWindow.webContents.send('nassau:playback-result', streamUrl, ok === true);
     }
   });
 
-  ipcMain.on('foldex:update-player-language', (event, language: unknown) => {
+  ipcMain.on('nassau:update-player-language', (event, language: unknown) => {
     if (!isMainSender(event)) return;
     if (typeof language !== 'string') return;
     if (pendingPlayerPayload) pendingPlayerPayload.language = language;
     if (playerWindow && !playerWindow.isDestroyed()) {
-      playerWindow.webContents.send('foldex:player-language', language);
+      playerWindow.webContents.send('nassau:player-language', language);
     }
   });
 
-  handleMain('foldex:open-external', { ok: false }, async (_event, rawUrl: unknown) => {
+  handleMain('nassau:open-external', { ok: false }, async (_event, rawUrl: unknown) => {
     if (parseHttpUrl(rawUrl)) {
       await shell.openExternal((rawUrl as string).trim());
       return { ok: true };
@@ -1810,7 +1896,7 @@ function registerIpcHandlers(): void {
   });
 
   handleMain(
-    'foldex:launch-item',
+    'nassau:launch-item',
     { ok: false, message: 'Launching is unavailable.' },
     async (_event, payload: { itemId?: unknown }) => {
       // The renderer sends item identity only. Commands, targets and
@@ -1820,7 +1906,7 @@ function registerIpcHandlers(): void {
     }
   );
 
-  handleMain('foldex:delete-cached-data', { ok: false }, async (_event, payload: unknown) => {
+  handleMain('nassau:delete-cached-data', { ok: false }, async (_event, payload: unknown) => {
     const raw = (payload ?? {}) as {
       snapshotKeys?: unknown;
       coverPaths?: unknown;
@@ -1888,7 +1974,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handleMain('foldex:clear-data', { ok: false }, async (_event, kind: unknown) => {
+  handleMain('nassau:clear-data', { ok: false }, async (_event, kind: unknown) => {
     try {
       switch (kind) {
         case 'snapshots': {
@@ -1948,7 +2034,7 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
-  // Foldex needs no mic/camera/geolocation/notifications — deny all,
+  // Nassau needs no mic/camera/geolocation/notifications — deny all,
   // except fullscreen for the player window (its whole job). The
   // deny-all handler previously also blocked the player's HTML
   // fullscreen with "Permissions check failed".
@@ -1962,6 +2048,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler(
     (webContents, permission) => permission === 'fullscreen' && isPlayerContents(webContents)
   );
+  migrateLegacyProfile();
   await initEncryption();
   registerNetworkGuards();
   setCoverHostResolver(resolveHostAddresses);

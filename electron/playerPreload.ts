@@ -15,27 +15,27 @@ interface PlayerPayloadLike {
   allowPrivateHosts?: boolean;
 }
 
-contextBridge.exposeInMainWorld('foldexPlayer', {
-  getPlayerPayload: () => ipcRenderer.invoke('foldex:get-player-payload'),
+contextBridge.exposeInMainWorld('nassauPlayer', {
+  getPlayerPayload: () => ipcRenderer.invoke('nassau:get-player-payload'),
   onPlayerLoad: (cb: (payload: PlayerPayloadLike) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PlayerPayloadLike) =>
       cb(payload);
-    ipcRenderer.on('foldex:player-load', listener);
-    return () => ipcRenderer.removeListener('foldex:player-load', listener);
+    ipcRenderer.on('nassau:player-load', listener);
+    return () => ipcRenderer.removeListener('nassau:player-load', listener);
   },
   reportPlayerResult: (streamUrl: string, ok: boolean) =>
-    ipcRenderer.send('foldex:player-result', streamUrl, ok),
+    ipcRenderer.send('nassau:player-result', streamUrl, ok),
   onPlayerLanguage: (cb: (language: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, language: string) => cb(language);
-    ipcRenderer.on('foldex:player-language', listener);
-    return () => ipcRenderer.removeListener('foldex:player-language', listener);
+    ipcRenderer.on('nassau:player-language', listener);
+    return () => ipcRenderer.removeListener('nassau:player-language', listener);
   },
-  setFullscreen: (on: boolean) => ipcRenderer.invoke('foldex:player-set-fullscreen', on),
-  getFullscreen: () => ipcRenderer.invoke('foldex:player-get-fullscreen'),
+  setFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:player-set-fullscreen', on),
+  getFullscreen: () => ipcRenderer.invoke('nassau:player-get-fullscreen'),
   onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, isFullscreen: boolean) =>
       cb(isFullscreen === true);
-    ipcRenderer.on('foldex:player-fullscreen-changed', listener);
-    return () => ipcRenderer.removeListener('foldex:player-fullscreen-changed', listener);
+    ipcRenderer.on('nassau:player-fullscreen-changed', listener);
+    return () => ipcRenderer.removeListener('nassau:player-fullscreen-changed', listener);
   },
 });

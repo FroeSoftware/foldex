@@ -56,7 +56,7 @@ const check = (name, fn) => {
   return Promise.resolve();
 };
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-sec-test-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-sec-test-'));
 const cacheDir = path.join(tmp, 'cover-cache');
 fs.mkdirSync(cacheDir, { recursive: true });
 const cachedCover = path.join(cacheDir, 'abc.jpg');
@@ -119,7 +119,7 @@ await check('logo URL validation rejects dangerous schemes', () => {
   assert.equal(isSafeLogoUrl('http://img.example/logo.png'), true);
   assert.equal(isSafeLogoUrl('data:image/png;base64,iVBORw0KGgo='), true);
   assert.equal(isSafeLogoUrl('file:///etc/passwd'), false);
-  assert.equal(isSafeLogoUrl('foldex-media://local/?path=/etc/passwd'), false);
+  assert.equal(isSafeLogoUrl('nassau-media://local/?path=/etc/passwd'), false);
   assert.equal(isSafeLogoUrl('javascript:alert(1)'), false);
   assert.equal(isSafeLogoUrl(''), false);
   assert.equal(sanitizeLogoUrl('file:///x.png'), undefined);
@@ -559,6 +559,37 @@ await check('renderer stream policy mirror', () => {
   assert.equal(stripBidiControls('a‮b⁦c'), 'abc');
 });
 
+
+await check('crafted playlist state cannot point tracks outside the folder (F2)', () => {
+  const validated = validateState({
+    tabs: [{ id: 't1', name: 'Games', kind: 'library' }],
+    items: [],
+    audio: {
+      playlistFolder: '/home/user/Music',
+      tracks: [
+        { id: 'a', name: 'ok', path: '/home/user/Music/song.mp3' },
+        { id: 'b', name: 'escape', path: '/home/user/Pictures/private.mp3' },
+        { id: 'c', name: 'notaudio', path: '/home/user/Music/notes.txt' },
+        { id: 'd', name: 'pngtrack', path: '/home/user/Music/photo.png' },
+      ],
+    },
+  });
+  const paths = validated.audio.tracks.map((t) => t.path);
+  assert.deepEqual(paths, ['/home/user/Music/song.mp3']);
+});
+
+await check('crafted cover paths must carry an image extension (F5)', () => {
+  const validated = validateState({
+    tabs: [{ id: 't1', name: 'Games', kind: 'library' }],
+    items: [
+      { id: 'i1', tabId: 't1', title: 'A', sourceType: 'movie', coverImage: '/home/user/secret.mp3' },
+      { id: 'i2', tabId: 't1', title: 'B', sourceType: 'movie', coverImage: '/home/user/cover.jpg' },
+    ],
+  });
+  const byId = Object.fromEntries(validated.items.map((i) => [i.id, i]));
+  assert.equal(byId.i1.coverImage, undefined);
+  assert.equal(byId.i2.coverImage, '/home/user/cover.jpg');
+});
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} checks passed`);

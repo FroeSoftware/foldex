@@ -178,7 +178,7 @@ export interface AudioSettings {
   shuffle?: boolean;
 }
 
-export interface FoldexState {
+export interface NassauState {
   tabs: TabItem[];
   subsections: SubsectionItem[];
   items: LibraryEntry[];
@@ -227,7 +227,7 @@ export interface DetectedEmulatorInfo {
   launchCommand?: string;
   source: 'path' | 'snap' | 'flatpak' | 'appimage' | 'desktop';
   website: string;
-  /** 'system' = installed system-wide; 'user' = found in a home folder (Foldex asks before first launch). */
+  /** 'system' = installed system-wide; 'user' = found in a home folder (Nassau asks before first launch). */
   trust?: 'system' | 'user';
   /** Resolved executable path (or command line for flatpak/desktop), shown before adoption. */
   commandPath?: string;
@@ -341,9 +341,9 @@ export interface ProtonVersionInfo {
 
 declare global {
   interface Window {
-    foldex?: {
-      loadState: () => Promise<FoldexState | null>;
-      saveState: (state: FoldexState) => Promise<{ ok: boolean; error?: string }>;
+    nassau?: {
+      loadState: () => Promise<NassauState | null>;
+      saveState: (state: NassauState) => Promise<{ ok: boolean; error?: string }>;
       pickFile: (options: {
         title?: string;
         filters?: { name: string; extensions: string[] }[];
@@ -368,7 +368,7 @@ declare global {
         folder: string;
         tracks: { name: string; path: string }[];
       } | null>;
-      scanAudioFolder: (folder: string) => Promise<{
+      scanAudioFolder: () => Promise<{
         folder: string;
         tracks: { name: string; path: string }[];
       } | null>;
@@ -443,7 +443,7 @@ declare global {
       ) => Promise<{ ok: boolean }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
-    foldexPlayer?: {
+    nassauPlayer?: {
       /** Player window: fetch the payload it was opened with. */
       getPlayerPayload: () => Promise<PlayerPayload | null>;
       /** Player window: subscribe to channel-switch payloads. Returns unsubscribe. */

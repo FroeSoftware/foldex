@@ -1,4 +1,4 @@
-import { FoldexState } from '../types';
+import { NassauState } from '../types';
 
 function makeCoverSvg(title: string, subtitle: string, c1: string, c2: string, glyph: string): string {
   const esc = (s: string) =>
@@ -25,7 +25,7 @@ function makeCoverSvg(title: string, subtitle: string, c1: string, c2: string, g
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-export function createInitialState(): FoldexState {
+export function createInitialState(): NassauState {
   const now = Date.now();
   return {
     tabs: [
