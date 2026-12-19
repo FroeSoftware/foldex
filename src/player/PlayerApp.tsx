@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Antenna,
   Maximize,
+  Minimize,
   Pause,
   Play,
   RefreshCw,
@@ -19,16 +20,32 @@ import { useT } from '../i18n';
  * browsing stays in the main window. Playback outcomes are reported back
  * so the main window's dead-stream filter stays accurate.
  */
+/** Idle time before fullscreen controls (and the cursor) hide. */
+const CONTROLS_HIDE_MS = 2500;
+
 export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => {
   const t = useT();
   const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [connecting, setConnecting] = useState(true);
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+
+  useEffect(() => {
+    const prevent = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragover', prevent);
+    window.addEventListener('drop', prevent);
+    return () => {
+      window.removeEventListener('dragover', prevent);
+      window.removeEventListener('drop', prevent);
+    };
+  }, []);
 
   useEffect(() => {
     document.title = payload.title;
@@ -41,16 +58,17 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     setFailed(false);
     setPlaying(false);
     const cleanup = attachStream(video, payload.streamUrl, {
+      allowPrivateHosts: payload.allowPrivateHosts === true,
       onFatalError: () => {
         setFailed(true);
         setConnecting(false);
-        window.foldex?.reportPlayerResult(payload.streamUrl, false);
+        window.foldexPlayer?.reportPlayerResult(payload.streamUrl, false);
       },
     });
     const onPlaying = () => {
       setPlaying(true);
       setConnecting(false);
-      window.foldex?.reportPlayerResult(payload.streamUrl, true);
+      window.foldexPlayer?.reportPlayerResult(payload.streamUrl, true);
     };
     const onPause = () => setPlaying(false);
     video.addEventListener('playing', onPlaying);
@@ -65,7 +83,6 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     };
     // Volume/mute are applied live by their controls; re-attaching on every
     // slider move would restart the stream.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload.streamUrl, retryNonce]);
 
   const togglePlay = () => {
@@ -74,6 +91,51 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     if (video.paused) video.play().catch(() => {});
     else video.pause();
   };
+
+  /* Fullscreen state stays in sync however fullscreen changes (button,
+     Esc, or the OS), so the toggle icon always matches reality. */
+  useEffect(() => {
+    const onChange = () => {
+      const fs = document.fullscreenElement === stageRef.current;
+      setIsFullscreen(fs);
+      setControlsVisible(true);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      stageRef.current?.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  /* In fullscreen the controls (and cursor) hide after a short idle;
+     any pointer movement brings them back and restarts the countdown.
+     Windowed mode always shows the controls. */
+  const wakeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = null;
+    if (document.fullscreenElement === stageRef.current) {
+      hideTimerRef.current = window.setTimeout(
+        () => setControlsVisible(false),
+        CONTROLS_HIDE_MS
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isFullscreen) wakeControls();
+    return () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    };
+  }, [isFullscreen, wakeControls]);
 
   return (
     <div className="player-window">
@@ -87,7 +149,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
         <button
           type="button"
           className="player-ctrl-btn player-close-btn"
-          onClick={() => window.foldex?.closePlayer()}
+          onClick={() => window.foldexPlayer?.closePlayer()}
           title={t('iptv.playerClose')}
           aria-label={t('iptv.playerClose')}
         >
@@ -95,7 +157,14 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
         </button>
       </header>
 
-      <div className="iptv-player-stage player-window-stage" ref={stageRef}>
+      <div
+        className={`iptv-player-stage player-window-stage ${
+          isFullscreen && !controlsVisible ? 'controls-hidden' : ''
+        }`}
+        ref={stageRef}
+        onPointerMove={wakeControls}
+        onPointerDown={wakeControls}
+      >
         <video ref={videoRef} className="iptv-player-video" playsInline />
         {connecting && !failed && (
           <div className="iptv-player-overlay">
@@ -117,7 +186,16 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
             </button>
           </div>
         )}
-        <div className="iptv-player-controls">
+        <div
+          className="iptv-player-controls"
+          onFocus={() => {
+            // Keyboard users keep the controls while focus is inside them.
+            setControlsVisible(true);
+            if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+            hideTimerRef.current = null;
+          }}
+          onBlur={wakeControls}
+        >
           <button
             type="button"
             className="player-ctrl-btn"
@@ -160,12 +238,11 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
           <button
             type="button"
             className="player-ctrl-btn"
-            onClick={() => {
-              stageRef.current?.requestFullscreen?.().catch(() => {});
-            }}
-            title={t('iptv.playerFullscreen')}
+            onClick={toggleFullscreen}
+            title={isFullscreen ? t('iptv.playerExitFullscreen') : t('iptv.playerFullscreen')}
+            aria-label={isFullscreen ? t('iptv.playerExitFullscreen') : t('iptv.playerFullscreen')}
           >
-            <Maximize size={17} />
+            {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
           </button>
         </div>
       </div>

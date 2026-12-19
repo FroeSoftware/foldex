@@ -31,7 +31,55 @@ interface ZipExtractResult {
 }
 
 /** Hard cap on a single extracted ROM (2 GiB). */
-const MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** Hard cap on total bytes extracted from one zip (ROM + companions). */
+export const MAX_TOTAL_EXTRACTED_BYTES = 4 * 1024 * 1024 * 1024;
+
+/** Cap on central-directory entries; a ROM zip never has this many. */
+const MAX_ZIP_ENTRIES = 4096;
+
+/** Cap on the central directory itself (64 MiB of directory metadata). */
+const MAX_ZIP_DIRECTORY_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Compression-ratio ceiling for entries larger than 1 MiB uncompressed.
+ * Real ROMs compress well under this; zip bombs do not. The byte caps
+ * above still apply on top.
+ */
+const MAX_COMPRESSION_RATIO = 100;
+
+/** Cap on companion files (.bin tracks etc.) extracted with one ROM. */
+export const MAX_ZIP_COMPANIONS = 64;
+
+/** True when an entry's declared compression ratio is bomb-like. */
+export function zipEntryRatioExceeded(entry: ZipEntryInfo): boolean {
+  if (entry.uncompressedSize <= 1024 * 1024) return false;
+  if (entry.compressedSize <= 0) return entry.uncompressedSize > 0;
+  return entry.uncompressedSize / entry.compressedSize > MAX_COMPRESSION_RATIO;
+}
+
+/**
+ * Total extraction budget check for one zip: the ROM entry plus its
+ * companions must fit the per-zip total cap (each entry is also capped
+ * individually). Returns the combined uncompressed size when it fits.
+ */
+export function zipExtractionTotalBytes(
+  entry: ZipEntryInfo,
+  companions: ZipCompanion[] = []
+): number | null {
+  if (companions.length > MAX_ZIP_COMPANIONS) return null;
+  if (zipEntryRatioExceeded(entry)) return null;
+  let total = entry.uncompressedSize;
+  if (total > MAX_EXTRACTED_BYTES) return null;
+  for (const companion of companions) {
+    if (companion.entry.uncompressedSize > MAX_EXTRACTED_BYTES) return null;
+    if (zipEntryRatioExceeded(companion.entry)) return null;
+    total += companion.entry.uncompressedSize;
+    if (total > MAX_TOTAL_EXTRACTED_BYTES) return null;
+  }
+  return total;
+}
 
 const EOCD_SIGNATURE = 0x06054b50;
 const ZIP64_EOCD_SIGNATURE = 0x06064b50;
@@ -146,6 +194,12 @@ export function listZipEntries(zipPath: string): ZipEntryInfo[] {
     }
 
     if (cdOffset + cdSize > fileSize) throw new ZipError('Zip directory is out of bounds.');
+    if (entryCount > MAX_ZIP_ENTRIES) {
+      throw new ZipError('This zip has too many files to be a game archive.');
+    }
+    if (cdSize > MAX_ZIP_DIRECTORY_BYTES) {
+      throw new ZipError('This zip directory is implausibly large.');
+    }
     const cd = readRange(fd, cdOffset, cdSize);
 
     const entries: ZipEntryInfo[] = [];
@@ -279,8 +333,25 @@ function sanitizeFileName(name: string): string {
   return cleaned.length > 0 ? cleaned : 'rom';
 }
 
-/** Content hash identifying one entry of one zip (stable across re-scans). */
+/**
+ * Content hash identifying one entry of one zip (stable across
+ * re-scans). Memoized per process: predictedExtractedPath is called
+ * during scans and must not re-hash a multi-hundred-MB entry each
+ * time (L3). The cache key includes the zip's size + mtime so a
+ * replaced archive rehashes.
+ */
+const contentHashCache = new Map<string, string>();
+
 function zipEntryContentHash(zipPath: string, entry: ZipEntryInfo): string {
+  let cacheKey = '';
+  try {
+    const stat = fs.statSync(zipPath);
+    cacheKey = `${zipPath}\0${stat.size}\0${stat.mtimeMs}\0${entry.name}\0${entry.crc32}`;
+    const cached = contentHashCache.get(cacheKey);
+    if (cached) return cached;
+  } catch {
+    cacheKey = '';
+  }
   const hash = crypto.createHash('sha256');
   hash.update(entry.name);
   hash.update('\0');
@@ -299,7 +370,12 @@ function zipEntryContentHash(zipPath: string, entry: ZipEntryInfo): string {
   } finally {
     fs.closeSync(fd);
   }
-  return hash.digest('hex').slice(0, 40);
+  const digest = hash.digest('hex').slice(0, 40);
+  if (cacheKey) {
+    if (contentHashCache.size > 512) contentHashCache.clear();
+    contentHashCache.set(cacheKey, digest);
+  }
+  return digest;
 }
 
 /** Where this entry will live once extracted (computable without extracting). */
@@ -318,14 +394,18 @@ export function predictedExtractedPath(
 async function extractEntryToFile(
   zipPath: string,
   entry: ZipEntryInfo,
-  destPath: string
+  destPath: string,
+  byteBudget: number = MAX_EXTRACTED_BYTES
 ): Promise<void> {
   if (entry.encrypted) throw new ZipError('This zip is password-protected.');
   if (entry.method !== 0 && entry.method !== 8) {
     throw new ZipError(`Unsupported zip compression (method ${entry.method}).`);
   }
-  if (entry.uncompressedSize > MAX_EXTRACTED_BYTES) {
+  if (entry.uncompressedSize > MAX_EXTRACTED_BYTES || entry.uncompressedSize > byteBudget) {
     throw new ZipError('The ROM inside this zip is too large to extract safely.');
+  }
+  if (zipEntryRatioExceeded(entry)) {
+    throw new ZipError('This zip entry expands implausibly (possible zip bomb).');
   }
 
   try {
@@ -335,14 +415,19 @@ async function extractEntryToFile(
     // not extracted yet
   }
 
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(path.dirname(destPath), 0o700);
+  } catch {
+    /* best effort */
+  }
   const tmpPath = `${destPath}.part-${process.pid}`;
   let written = 0;
   let crc = 0xffffffff;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       written += chunk.length;
-      if (written > MAX_EXTRACTED_BYTES) {
+      if (written > MAX_EXTRACTED_BYTES || written > byteBudget) {
         callback(new ZipError('The ROM inside this zip is too large to extract safely.'));
         return;
       }
@@ -354,9 +439,14 @@ async function extractEntryToFile(
   const source = entryDataStream(zipPath, entry);
   try {
     if (entry.method === 8) {
-      await pipeline(source, zlib.createInflateRaw(), counter, fs.createWriteStream(tmpPath));
+      await pipeline(
+        source,
+        zlib.createInflateRaw(),
+        counter,
+        fs.createWriteStream(tmpPath, { mode: 0o600 })
+      );
     } else {
-      await pipeline(source, counter, fs.createWriteStream(tmpPath));
+      await pipeline(source, counter, fs.createWriteStream(tmpPath, { mode: 0o600 }));
     }
   } catch (error) {
     fs.rmSync(tmpPath, { force: true });
@@ -370,6 +460,11 @@ async function extractEntryToFile(
     throw new ZipError('Could not unzip this file — the zip may be damaged.');
   }
   fs.renameSync(tmpPath, destPath);
+  try {
+    fs.chmodSync(destPath, 0o600);
+  } catch {
+    /* best effort */
+  }
 }
 
 export interface ZipCompanion {
@@ -397,18 +492,24 @@ export async function extractZipRomToCache(
   if (!isSafeZipEntryName(entry.name)) {
     return { ok: false, message: 'This zip contains an unsafe file path and was skipped.' };
   }
+  if (zipExtractionTotalBytes(entry, companions) === null) {
+    return { ok: false, message: 'The ROM inside this zip is too large to extract safely.' };
+  }
   const destPath = predictedExtractedPath(cacheRoot, zipPath, entry);
   const destDir = path.dirname(destPath);
   const written: string[] = [];
+  let remainingBudget = MAX_TOTAL_EXTRACTED_BYTES;
   try {
-    await extractEntryToFile(zipPath, entry, destPath);
+    await extractEntryToFile(zipPath, entry, destPath, remainingBudget);
+    remainingBudget -= entry.uncompressedSize;
     written.push(destPath);
     for (const companion of companions) {
       const relative = safeRelativePath(companion.relativePath);
       if (!relative || !isSafeZipEntryName(companion.entry.name)) continue;
       const companionDest = path.join(destDir, relative);
       if (!companionDest.startsWith(destDir + path.sep)) continue;
-      await extractEntryToFile(zipPath, companion.entry, companionDest);
+      await extractEntryToFile(zipPath, companion.entry, companionDest, remainingBudget);
+      remainingBudget -= companion.entry.uncompressedSize;
       written.push(companionDest);
     }
     return { ok: true, extractedPath: destPath };

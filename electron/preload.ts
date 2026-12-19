@@ -5,24 +5,8 @@ interface FileFilter {
   extensions: string[];
 }
 
-interface PlayerPayloadLike {
-  streamUrl: string;
-  title: string;
-  subtitle?: string;
-  language: string;
-}
-
 interface LaunchPayload {
-  itemId?: string;
-  title: string;
-  sourceType: string;
-  targetPath?: string;
-  args?: string;
-  exeRunner?: 'wine' | 'proton';
-  protonDir?: string;
-  steamRoot?: string;
-  defaults?: Record<string, string>;
-  launchFullscreen?: boolean;
+  itemId: string;
 }
 
 contextBridge.exposeInMainWorld('foldex', {
@@ -51,8 +35,8 @@ contextBridge.exposeInMainWorld('foldex', {
   listProtons: () => ipcRenderer.invoke('foldex:list-protons'),
   openExternal: (url: string) => ipcRenderer.invoke('foldex:open-external', url),
   launchItem: (payload: LaunchPayload) => ipcRenderer.invoke('foldex:launch-item', payload),
-  fetchCover: (title: string, sourceType: string) =>
-    ipcRenderer.invoke('foldex:fetch-cover', title, sourceType),
+  fetchCover: (title: string, sourceType: string, force?: boolean) =>
+    ipcRenderer.invoke('foldex:fetch-cover', title, sourceType, force),
   fetchIptvCatalog: (force?: boolean) => ipcRenderer.invoke('foldex:fetch-iptv-catalog', force),
   fetchPlaylist: (url: string) => ipcRenderer.invoke('foldex:fetch-playlist', url),
   saveSnapshot: (key: string, dataUrl: string) =>
@@ -61,15 +45,6 @@ contextBridge.exposeInMainWorld('foldex', {
   loadIptvHealth: () => ipcRenderer.invoke('foldex:load-iptv-health'),
   saveIptvHealth: (map: unknown) => ipcRenderer.invoke('foldex:save-iptv-health', map),
   openPlayer: (payload: unknown) => ipcRenderer.invoke('foldex:open-player', payload),
-  getPlayerPayload: () => ipcRenderer.invoke('foldex:get-player-payload'),
-  onPlayerLoad: (cb: (payload: PlayerPayloadLike) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, payload: PlayerPayloadLike) =>
-      cb(payload);
-    ipcRenderer.on('foldex:player-load', listener);
-    return () => ipcRenderer.removeListener('foldex:player-load', listener);
-  },
-  reportPlayerResult: (streamUrl: string, ok: boolean) =>
-    ipcRenderer.send('foldex:player-result', streamUrl, ok),
   onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, streamUrl: string, ok: boolean) =>
       cb(streamUrl, ok);
@@ -78,10 +53,17 @@ contextBridge.exposeInMainWorld('foldex', {
   },
   updatePlayerLanguage: (language: string) =>
     ipcRenderer.send('foldex:update-player-language', language),
-  onPlayerLanguage: (cb: (language: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, language: string) => cb(language);
-    ipcRenderer.on('foldex:player-language', listener);
-    return () => ipcRenderer.removeListener('foldex:player-language', listener);
-  },
-  closePlayer: () => ipcRenderer.send('foldex:close-player'),
+  cleanupCaches: (payload: {
+    snapshotKeys: string[];
+    coverPaths: string[];
+    extractedPaths: string[];
+  }) => ipcRenderer.invoke('foldex:cleanup-caches', payload),
+  deleteCachedData: (payload: {
+    snapshotKeys: string[];
+    coverPaths: string[];
+    extractedPaths: string[];
+    protonItemIds: string[];
+    healthUrls: string[];
+  }) => ipcRenderer.invoke('foldex:delete-cached-data', payload),
+  clearData: (kind: string) => ipcRenderer.invoke('foldex:clear-data', kind),
 });

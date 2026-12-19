@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   Info,
@@ -88,6 +88,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRecheckEmulators,
 }) => {
   const t = useT();
+  const [clearedKind, setClearedKind] = useState<string | null>(null);
+  const handleClearData = async (
+    kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+  ) => {
+    const res = await window.foldex?.clearData(kind);
+    if (res?.ok) setClearedKind(kind);
+  };
   const [section, setSection] = React.useState<
     'display' | 'trim' | 'audio' | 'emulators' | 'about'
   >(initialSection);
@@ -461,6 +468,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="pref-card">
                   <div className="pref-row">
                     <div>
+                      <div className="pref-title">{t('settings.healthMode')}</div>
+                      <div className="pref-desc">{t('settings.healthModeDesc')}</div>
+                    </div>
+                    <select
+                      className="ubuntu-select"
+                      value={
+                        display.healthCheckMode ??
+                        (display.checkChannelsAutomatically === false ? 'off' : 'all')
+                      }
+                      onChange={(e) => {
+                        const mode = e.target.value as 'off' | 'visible' | 'all';
+                        onUpdateDisplay({
+                          healthCheckMode: mode,
+                          checkChannelsAutomatically: mode !== 'off',
+                        });
+                      }}
+                      aria-label={t('settings.healthMode')}
+                    >
+                      <option value="off">{t('settings.healthModeOff')}</option>
+                      <option value="visible">{t('settings.healthModeVisible')}</option>
+                      <option value="all">{t('settings.healthModeAll')}</option>
+                    </select>
+                  </div>
+                  <div className="pref-row">
+                    <div>
                       <div className="pref-title">{t('settings.snapshots')}</div>
                       <div className="pref-desc">{t('settings.snapshotsDesc')}</div>
                     </div>
@@ -476,6 +508,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="switch-track" />
                     </label>
                   </div>
+                </div>
+
+                <div className="pref-group-label">{t('settings.privacyGroup')}</div>
+                <div className="pref-card">
+                  {(
+                    [
+                      ['snapshots', 'settings.clearSnapshots'],
+                      ['covers', 'settings.clearCovers'],
+                      ['extracted', 'settings.clearExtracted'],
+                      ['health', 'settings.clearHealth'],
+                      ['browser-cache', 'settings.clearBrowserCache'],
+                    ] as const
+                  ).map(([kind, labelKey]) => (
+                    <div className="pref-row" key={kind}>
+                      <div>
+                        <div className="pref-title">{t(labelKey)}</div>
+                        {clearedKind === kind && (
+                          <div className="pref-desc">{t('settings.cleared')}</div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="ubuntu-btn"
+                        onClick={() => void handleClearData(kind)}
+                      >
+                        {t('common.clear')}
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </>
             )}
@@ -719,6 +780,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ? t('settings.installedCount', { count: system.options.length })
                             : t('settings.noEmulatorInstalled')}
                         </div>
+                        {(() => {
+                          const selected =
+                            system.options.find(
+                              (o) => o.id === emulatorDefaults[system.systemId]
+                            ) ?? system.options[0];
+                          if (!selected) return null;
+                          return (
+                            <>
+                              <div className="pref-desc emulator-command">
+                                {t('settings.emulatorCommand', {
+                                  command: selected.commandPath ?? selected.command,
+                                })}
+                              </div>
+                              {selected.trust === 'user' && (
+                                <div className="pref-desc emulator-home-warning">
+                                  {t('scan.emulatorFromHome')}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <select
                         className="ubuntu-select"
@@ -763,8 +845,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pref-card about-card">
                 <div className="about-logo">F</div>
                 <h3>Foldex</h3>
-                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.0' })}</p>
+                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.1' })}</p>
                 <p className="about-desc">{t('settings.aboutDesc')}</p>
+                <button
+                  type="button"
+                  className="ubuntu-btn"
+                  onClick={() =>
+                    void window.foldex?.openExternal(
+                      'https://github.com/FroeSoftware/foldex/releases'
+                    )
+                  }
+                >
+                  {t('settings.checkUpdates')}
+                </button>
               </div>
             )}
           </div>

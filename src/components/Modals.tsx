@@ -28,6 +28,8 @@ interface ConfirmDialogProps {
   title: string;
   message: string;
   confirmLabel?: string;
+  cancelLabel?: string;
+  confirmClassName?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -37,6 +39,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   title,
   message,
   confirmLabel,
+  cancelLabel,
+  confirmClassName,
   onConfirm,
   onCancel,
 }) => {
@@ -57,9 +61,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         <p className="dialog-body-text">{message}</p>
         <div className="dialog-footer">
           <button type="button" className="ubuntu-btn" onClick={onCancel}>
-            {t('common.cancel')}
+            {cancelLabel ?? t('common.cancel')}
           </button>
-          <button type="button" className="ubuntu-btn danger" onClick={onConfirm}>
+          <button
+            type="button"
+            className={`ubuntu-btn ${confirmClassName ?? 'danger'}`}
+            onClick={onConfirm}
+          >
             {confirmLabel ?? t('common.remove')}
           </button>
         </div>
@@ -669,6 +677,7 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                     key={`${em.id}-${em.source}`}
                     type="button"
                     className={`emu-chip ${launchArgs === (em.launchCommand ?? em.command) ? 'active' : ''}`}
+                    title={em.commandPath ?? em.command}
                     onClick={() => setLaunchArgs(em.launchCommand ?? em.command)}
                   >
                     {em.name}
@@ -676,6 +685,24 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                 ))}
               </div>
             )}
+
+            {detectedEmulators.length > 0 &&
+              (() => {
+                const selectedEm =
+                  detectedEmulators.find(
+                    (em) => launchArgs === (em.launchCommand ?? em.command)
+                  ) ?? detectedEmulators[0];
+                return (
+                  <div className="emu-command-note">
+                    <span className="emu-command-path">
+                      {selectedEm.commandPath ?? selectedEm.command}
+                    </span>
+                    {selectedEm.trust === 'user' && (
+                      <span className="emu-home-warning">{t('scan.emulatorFromHome')}</span>
+                    )}
+                  </div>
+                );
+              })()}
 
             {missingEmulators.length > 0 && (
               <div className="resolve-banner warn">

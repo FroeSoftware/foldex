@@ -1,18 +1,50 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell } from 'electron';
+import * as crypto from 'node:crypto';
+import * as dns from 'node:dns';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import {
+  classifyStoredCommand,
   detectProtonVersions,
   extractZipRomByName,
   listEmulatorSystems,
   recheckEmulatorItems,
+  resolveEmulatorLaunch,
   resolvePickedFile,
+  resolveSystemProgram,
   scanFolder,
   scanSteamGames,
+  steamAppIdForTarget,
 } from './resolvers';
-import { fetchCoverArt } from './coverFetcher';
+import {
+  fetchCoverArt,
+  getCoverCacheDir,
+  getCoverMissesPath,
+  setCoverHostResolver,
+} from './coverFetcher';
+import {
+  canonicalPath,
+  chmodPrivateFile,
+  cleanDisplayText,
+  ensurePrivateDir,
+  fetchWithRedirectValidation,
+  isAllowedMediaPath,
+  isLanOrLoopbackAddress,
+  isPathWithinDir,
+  isPrivateOrLocalHost,
+  isSafeOpenPathTarget,
+  MAX_TEXT_RESPONSE_BYTES,
+  parseHttpUrl,
+  readTextWithCap,
+  splitCommandArgs,
+  steamRunUrl,
+  urlHostIsPrivateOrLocal,
+  writePrivateFileSync,
+  type HostResolver,
+} from './security';
+import { validateHealthMap, validateState } from './stateValidation';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
@@ -30,7 +62,8 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       stream: true,
-      bypassCSP: true,
+      // No bypassCSP: the pages' CSP explicitly allows foldex-media:.
+      bypassCSP: false,
     },
   },
 ]);
@@ -63,7 +96,49 @@ function getStateFilePath(): string {
 
 /** Foldex's own cache for ROMs unzipped from .zip files. */
 function getExtractedRomsDir(): string {
-  return path.join(app.getPath('userData'), 'extracted-roms');
+  return ensurePrivateDir(path.join(app.getPath('userData'), 'extracted-roms'));
+}
+
+/* --- foldex-media:// allowlist --- */
+
+/**
+ * Local files the renderer may load over foldex-media://: Foldex's cache
+ * dirs, plus individual paths registered here. Registration happens only
+ * main-side: files the user picked in a dialog, paths returned by
+ * resolvers/scans/cover fetches, and paths found in the saved state file
+ * loaded from disk. Renderer-supplied state saves do NOT register new
+ * paths, so a compromised renderer can't allowlist arbitrary files.
+ */
+const registeredMediaPaths = new Set<string>();
+
+function registerMediaPath(candidate: unknown): void {
+  if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) return;
+  registeredMediaPaths.add(canonicalPath(candidate));
+}
+
+const MEDIA_PATH_KEYS = new Set([
+  'coverImage',
+  'targetPath',
+  'backgroundPath',
+  'extractedPath',
+  'path',
+]);
+
+/** Register media paths found under known keys in a main-side value. */
+function registerMediaPathsFromValue(value: unknown, depth = 0): void {
+  if (depth > 8 || value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const entry of value) registerMediaPathsFromValue(entry, depth + 1);
+    return;
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (MEDIA_PATH_KEYS.has(key)) registerMediaPath(entry);
+    registerMediaPathsFromValue(entry, depth + 1);
+  }
+}
+
+function allowedMediaDirs(): string[] {
+  return [getCoverCacheDir(), getIptvSnapshotsDir(), getExtractedRomsDir()];
 }
 
 /* --- IPTV storage --- */
@@ -83,32 +158,171 @@ function getIptvSnapshotsDir(): string {
   return path.join(app.getPath('userData'), 'iptv-snapshots');
 }
 
+function getProtonPrefixesDir(): string {
+  return path.join(app.getPath('userData'), 'proton-prefixes');
+}
+
 function getIptvHealthPath(): string {
   return path.join(app.getPath('userData'), 'iptv-health.json');
 }
 
-/** Fetch a URL's text through the main process (not CORS-limited). */
-async function fetchTextViaMain(url: string, timeoutMs = 30000): Promise<string> {
+/** Fetch a URL's text through the main process (not CORS-limited), size-capped. */
+async function fetchTextViaMain(
+  url: string,
+  timeoutMs = 30000,
+  maxBytes = MAX_TEXT_RESPONSE_BYTES,
+  allowPrivateHosts = false,
+  checkDns = true
+): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await net.fetch(url, { signal: controller.signal });
+    const res = await fetchWithRedirectValidation(
+      (u, init) => net.fetch(u, { ...init, credentials: 'omit' } as Parameters<typeof net.fetch>[1]),
+      url,
+      { signal: controller.signal },
+      { allowPrivateHosts, checkDns },
+      resolveHostAddresses
+    );
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    return await res.text();
+    return await readTextWithCap(res, maxBytes, 'Playlist');
   } finally {
     clearTimeout(timer);
   }
+}
+
+/* --- Network guards (H1/M2/L6/L7) --- */
+
+/** Resolve a hostname to its addresses (for DNS-rebinding checks). */
+const resolveHostAddresses: HostResolver = async (hostname) => {
+  const records = await dns.promises.lookup(hostname, { all: true });
+  return records.map((r) => r.address);
+};
+
+/**
+ * Hosts belonging to user-added channels/playlists. Catalog traffic
+ * must stay on public hosts; these hosts may be on the LAN.
+ */
+const userStreamHosts = new Set<string>();
+
+function registerUserStreamHost(rawUrl: unknown): void {
+  const parsed = parseHttpUrl(rawUrl);
+  if (parsed) userStreamHosts.add(parsed.hostname.toLowerCase());
+}
+
+const dnsVerdictCache = new Map<string, { at: number; resolvesPrivate: boolean }>();
+const DNS_CACHE_MS = 5 * 60 * 1000;
+
+async function hostResolvesPrivate(hostname: string): Promise<boolean> {
+  const cached = dnsVerdictCache.get(hostname);
+  if (cached && Date.now() - cached.at < DNS_CACHE_MS) return cached.resolvesPrivate;
+  let resolvesPrivate = false;
+  try {
+    const addresses = await resolveHostAddresses(hostname);
+    resolvesPrivate = addresses.some((a) => isLanOrLoopbackAddress(a));
+  } catch {
+    resolvesPrivate = false;
+  }
+  dnsVerdictCache.set(hostname, { at: Date.now(), resolvesPrivate });
+  return resolvesPrivate;
+}
+
+const GENERIC_USER_AGENT =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+
+/**
+ * Session-level network policy for both windows:
+ * - a generic browser user-agent (no Electron/OS fingerprint, L6);
+ * - every http(s) request (streams, HLS segments, logos, probes) is
+ *   checked per hop: private/LAN targets are blocked unless the host
+ *   belongs to a user-added channel or playlist, and hostnames that
+ *   resolve to private addresses are blocked (H1/M2);
+ * - Set-Cookie headers are stripped so stream servers can't plant
+ *   persistent identifiers (L7).
+ */
+function registerNetworkGuards(): void {
+  const ses = session.defaultSession;
+  ses.setUserAgent(GENERIC_USER_AGENT);
+
+  ses.webRequest.onBeforeRequest(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      void (async () => {
+        try {
+          const parsed = new URL(details.url);
+          if (!app.isPackaged) {
+            const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
+            if (parsed.origin === new URL(devUrl).origin) {
+              callback({ cancel: false });
+              return;
+            }
+          }
+          const hostname = parsed.hostname.toLowerCase();
+          if (userStreamHosts.has(hostname)) {
+            callback({ cancel: false });
+            return;
+          }
+          if (isPrivateOrLocalHost(hostname)) {
+            callback({ cancel: true });
+            return;
+          }
+          // Main-process fetches (catalog/playlists/covers) already go
+          // through the redirect-validating wrapper with its own DNS
+          // policy; the session guard's DNS check applies to renderer
+          // traffic (streams, segments, logos, probes).
+          const fromRenderer =
+            typeof details.webContentsId === 'number' && details.webContentsId >= 0;
+          if (
+            fromRenderer &&
+            !hostname.includes(':') &&
+            !/^\d+\.\d+\.\d+\.\d+$/.test(hostname)
+          ) {
+            if (await hostResolvesPrivate(hostname)) {
+              callback({ cancel: true });
+              return;
+            }
+          }
+          callback({ cancel: false });
+        } catch {
+          callback({ cancel: true });
+        }
+      })();
+    }
+  );
+
+  ses.webRequest.onHeadersReceived(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      const headers = { ...(details.responseHeaders ?? {}) };
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'set-cookie') delete headers[key];
+      }
+      callback({ responseHeaders: headers });
+    }
+  );
 }
 
 function registerMediaProtocol(): void {
   protocol.handle('foldex-media', async (request) => {
     try {
       const reqUrl = new URL(request.url);
-      const filePath = reqUrl.searchParams.get('path');
-      if (!filePath || !path.isAbsolute(filePath) || !fs.existsSync(filePath)) {
+      const requestedPath = reqUrl.searchParams.get('path');
+      if (!requestedPath || !path.isAbsolute(requestedPath)) {
         return new Response('File not found', { status: 404 });
+      }
+      // Allowlist: Foldex cache dirs + main-side registered paths only.
+      if (!isAllowedMediaPath(requestedPath, allowedMediaDirs(), registeredMediaPaths)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const filePath = canonicalPath(requestedPath);
+      if (!fs.existsSync(filePath)) {
+        return new Response('File not found', { status: 404 });
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      if (!(ext in MIME_MAP)) {
+        return new Response('Unsupported media type', { status: 415 });
       }
 
       const stat = fs.statSync(filePath);
@@ -142,6 +356,7 @@ function registerMediaProtocol(): void {
               'Content-Length': String(chunkSize),
               'Content-Range': `bytes ${start}-${end}/${fileSize}`,
               'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store',
             },
           });
         }
@@ -155,6 +370,7 @@ function registerMediaProtocol(): void {
           'Content-Type': mimeType,
           'Content-Length': String(fileSize),
           'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
         },
       });
     } catch (error) {
@@ -172,6 +388,8 @@ interface PlayerPayload {
   title: string;
   subtitle?: string;
   language: string;
+  /** Main-decided: true only for user-added channels (LAN allowed). */
+  allowPrivateHosts?: boolean;
 }
 
 let pendingPlayerPayload: PlayerPayload | null = null;
@@ -192,6 +410,39 @@ function loadRendererPage(win: BrowserWindow, page: 'index.html' | 'player.html'
   } else {
     win.loadFile(distHtml);
   }
+}
+
+function isAppPageUrl(url: string, page: 'index.html' | 'player.html'): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'file:') {
+      return parsed.pathname.endsWith(`/${page}`) || parsed.pathname.endsWith(page);
+    }
+    const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
+    return parsed.origin === new URL(devUrl).origin && parsed.pathname.endsWith(page);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Standard Electron hardening for both windows: no in-app navigation away
+ * from the bundled page, no window.open popups (http/https links go to the
+ * system browser instead), no webview embedding.
+ */
+function hardenWindow(win: BrowserWindow, page: 'index.html' | 'player.html'): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (parseHttpUrl(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isAppPageUrl(url, page)) return;
+    event.preventDefault();
+    if (parseHttpUrl(url)) void shell.openExternal(url);
+  });
+  win.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
 }
 
 /**
@@ -218,11 +469,16 @@ function openPlayerWindow(payload: PlayerPayload): void {
     icon: getIconPath(),
     backgroundColor: '#111111',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      // Minimal player bridge: payload in, playback results out, close.
+      // The player never gets launch/save/pick APIs.
+      preload: path.join(__dirname, 'playerPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      devTools: !app.isPackaged,
     },
   });
+  hardenWindow(playerWindow, 'player.html');
   playerWindow.on('closed', () => {
     playerWindow = null;
   });
@@ -242,8 +498,11 @@ function createWindow(): BrowserWindow {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      devTools: !app.isPackaged,
     },
   });
+  hardenWindow(win, 'index.html');
 
   Menu.setApplicationMenu(null);
 
@@ -256,34 +515,6 @@ function createWindow(): BrowserWindow {
   loadRendererPage(win, 'index.html');
 
   return win;
-}
-
-function splitCommandArgs(input: string): string[] {
-  const args: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current) {
-        args.push(current);
-        current = '';
-      }
-    } else {
-      current += ch;
-    }
-  }
-  if (current) args.push(current);
-  return args;
 }
 
 const LAUNCH_WATCH_MS = 2000;
@@ -345,68 +576,886 @@ function friendlyCommandName(parts: string[]): string {
   return base || 'emulator';
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle('foldex:load-state', async () => {
+/* --- IPC sender validation ---
+ * Privileged handlers answer only the main window; player handlers only
+ * the player window. A compromised renderer in one window can't reach the
+ * other window's APIs.
+ */
+function isMainSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return Boolean(win && mainWindow && win === mainWindow && !mainWindow.isDestroyed());
+}
+
+function isPlayerSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return Boolean(win && playerWindow && win === playerWindow && !playerWindow.isDestroyed());
+}
+
+type IpcHandler = (
+  event: Electron.IpcMainInvokeEvent,
+  ...args: any[]
+) => unknown;
+
+function handleMain(channel: string, fallback: unknown, handler: IpcHandler): void {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!isMainSender(event)) return fallback;
+    return handler(event, ...args);
+  });
+}
+
+function handlePlayer(channel: string, fallback: unknown, handler: IpcHandler): void {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!isPlayerSender(event)) return fallback;
+    return handler(event, ...args);
+  });
+}
+
+/* --- Cache cleanup (orphaned snapshots/covers, extracted-ROM LRU cap) --- */
+
+const EXTRACTED_ROMS_CAP_BYTES = 2 * 1024 * 1024 * 1024;
+const SNAPSHOTS_CAP_BYTES = 256 * 1024 * 1024;
+const COVERS_CAP_BYTES = 512 * 1024 * 1024;
+const CLEANUP_GRACE_MS = 60_000;
+
+/** Evict oldest files in a flat cache dir until it fits the cap (keeps `keep`). */
+function enforceFlatDirCap(dir: string, capBytes: number, keep: Set<string>): number {
+  let removed = 0;
+  try {
+    const files = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => {
+        const full = path.join(dir, e.name);
+        const stat = fs.statSync(full);
+        return { full, size: stat.size, mtime: stat.mtimeMs };
+      });
+    let total = files.reduce((sum, f) => sum + f.size, 0);
+    const evictable = files
+      .filter((f) => !keep.has(canonicalPath(f.full)))
+      .sort((a, b) => a.mtime - b.mtime);
+    for (const file of evictable) {
+      if (total <= capBytes) break;
+      fs.rmSync(file.full, { force: true });
+      total -= file.size;
+      removed += 1;
+    }
+  } catch {
+    /* dir may not exist yet */
+  }
+  return removed;
+}
+
+function dirSizeBytes(dir: string): number {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    let entries: fs.Dirent[];
     try {
-      const statePath = getStateFilePath();
-      if (!fs.existsSync(statePath)) return null;
-      const raw = fs.readFileSync(statePath, 'utf-8');
-      return JSON.parse(raw);
-    } catch (error) {
-      console.error('Failed to load Foldex state:', error);
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function newestMtimeMs(dir: string): number {
+  let newest = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop() as string;
+    try {
+      newest = Math.max(newest, fs.statSync(current).mtimeMs);
+    } catch {
+      continue;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) stack.push(path.join(current, entry.name));
+    }
+  }
+  return newest;
+}
+
+interface CleanupPayload {
+  snapshotKeys: string[];
+  coverPaths: string[];
+  extractedPaths: string[];
+}
+
+function cleanupCaches(payload: CleanupPayload): {
+  ok: boolean;
+  removedSnapshots: number;
+  removedCovers: number;
+  evictedExtractedDirs: number;
+} {
+  const now = Date.now();
+  let removedSnapshots = 0;
+  let removedCovers = 0;
+  let evictedExtractedDirs = 0;
+
+  // Snapshots: drop frames for channels no longer in the library.
+  const keepKeys = new Set(payload.snapshotKeys.filter((k) => /^[a-f0-9]{16,64}$/.test(k)));
+  const snapshotsDir = getIptvSnapshotsDir();
+  try {
+    for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.jpg')) continue;
+      const key = entry.name.slice(0, -4);
+      if (keepKeys.has(key)) continue;
+      const full = path.join(snapshotsDir, entry.name);
+      if (now - fs.statSync(full).mtimeMs < CLEANUP_GRACE_MS) continue;
+      fs.rmSync(full, { force: true });
+      removedSnapshots += 1;
+    }
+  } catch {
+    /* dir may not exist yet */
+  }
+
+  // Covers: drop cached art no library entry references anymore.
+  const coverDir = getCoverCacheDir();
+  const keepCovers = new Set(
+    payload.coverPaths
+      .filter((p) => typeof p === 'string' && path.isAbsolute(p))
+      .map((p) => canonicalPath(p))
+      .filter((p) => isPathWithinDir(p, coverDir))
+  );
+  try {
+    for (const entry of fs.readdirSync(coverDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const full = path.join(coverDir, entry.name);
+      if (keepCovers.has(canonicalPath(full))) continue;
+      if (now - fs.statSync(full).mtimeMs < CLEANUP_GRACE_MS) continue;
+      fs.rmSync(full, { force: true });
+      removedCovers += 1;
+    }
+  } catch {
+    /* dir may not exist yet */
+  }
+
+  // Retention caps: snapshots and covers stay bounded even when every
+  // file is still referenced (oldest unreferenced go first, then the
+  // oldest overall beyond the cap).
+  removedSnapshots += enforceFlatDirCap(
+    snapshotsDir,
+    SNAPSHOTS_CAP_BYTES,
+    new Set(
+      [...keepKeys].map((k) => canonicalPath(path.join(snapshotsDir, `${k}.jpg`)))
+    )
+  );
+  removedCovers += enforceFlatDirCap(coverDir, COVERS_CAP_BYTES, keepCovers);
+
+  // Extracted ROMs: LRU cap. Hash dirs still referenced by library items
+  // are protected; the oldest unreferenced dirs go first.
+  const extractedRoot = getExtractedRomsDir();
+  const protectedDirs = new Set<string>();
+  for (const p of payload.extractedPaths) {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) continue;
+    const canonical = canonicalPath(p);
+    if (!isPathWithinDir(canonical, extractedRoot)) continue;
+    const rel = path.relative(canonicalPath(extractedRoot), canonical);
+    const top = rel.split(path.sep)[0];
+    if (top) protectedDirs.add(path.join(canonicalPath(extractedRoot), top));
+  }
+  try {
+    const dirs = fs
+      .readdirSync(extractedRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => {
+        const full = path.join(extractedRoot, e.name);
+        return { full, size: dirSizeBytes(full), mtime: newestMtimeMs(full) };
+      });
+    let total = dirs.reduce((sum, d) => sum + d.size, 0);
+    const evictable = dirs
+      .filter((d) => !protectedDirs.has(canonicalPath(d.full)))
+      .sort((a, b) => a.mtime - b.mtime);
+    for (const dir of evictable) {
+      if (total <= EXTRACTED_ROMS_CAP_BYTES) break;
+      if (now - dir.mtime < CLEANUP_GRACE_MS) continue;
+      fs.rmSync(dir.full, { recursive: true, force: true });
+      total -= dir.size;
+      evictedExtractedDirs += 1;
+    }
+  } catch {
+    /* dir may not exist yet */
+  }
+
+  return { ok: true, removedSnapshots, removedCovers, evictedExtractedDirs };
+}
+
+/* --- State ownership: validation, credential encryption, user hosts --- */
+
+type StateRecord = Record<string, unknown>;
+
+/** Last validated state (decrypted form). Launches read items from here. */
+let lastValidatedState: StateRecord | null = null;
+
+const ENC_PREFIX = 'enc:v1:';
+
+let encryptionReady = false;
+
+async function initEncryption(): Promise<void> {
+  try {
+    encryptionReady =
+      (await safeStorage.isAsyncEncryptionAvailable()) &&
+      safeStorage.getSelectedStorageBackend() !== 'basic_text';
+  } catch {
+    encryptionReady = false;
+  }
+}
+
+function encryptionAvailable(): boolean {
+  return encryptionReady;
+}
+
+function encryptSecret(plain: string): string {
+  return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64');
+}
+
+function decryptSecret(value: string): string | null {
+  try {
+    return safeStorage.decryptString(Buffer.from(value.slice(ENC_PREFIX.length), 'base64'));
+  } catch {
+    return null;
+  }
+}
+
+/** Stream URLs can carry paid-IPTV credentials in userinfo or query params. */
+function urlHasCredentials(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return true;
+    for (const key of u.searchParams.keys()) {
+      if (/token|pass|passwd|key|auth|user|login|secret/i.test(key)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function stateItems(state: StateRecord | null): StateRecord[] {
+  if (!state || !Array.isArray(state.items)) return [];
+  return state.items.filter(
+    (i): i is StateRecord => typeof i === 'object' && i !== null
+  );
+}
+
+function rebuildUserStreamHosts(state: StateRecord | null): void {
+  userStreamHosts.clear();
+  for (const item of stateItems(state)) {
+    if (item.sourceType !== 'channel' || item.channelOrigin !== 'user') continue;
+    registerUserStreamHost(item.streamUrl);
+    registerUserStreamHost(item.logoUrl);
+  }
+}
+
+/** Decrypt credential-bearing stream URLs in a freshly parsed state. */
+function decryptStateSecrets(parsed: unknown): void {
+  if (!parsed || typeof parsed !== 'object') return;
+  const items = (parsed as StateRecord).items;
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as StateRecord;
+    if (typeof rec.streamUrl === 'string' && rec.streamUrl.startsWith(ENC_PREFIX)) {
+      const plain = decryptSecret(rec.streamUrl);
+      if (plain) rec.streamUrl = plain;
+      else delete rec.streamUrl;
+    }
+  }
+}
+
+/** Encrypt credential-bearing stream URLs for writing (0600 fallback when no keyring). */
+function encryptStateSecrets(state: StateRecord): StateRecord {
+  if (!encryptionAvailable()) return state;
+  const copy: StateRecord = { ...state, items: stateItems(state).map((i) => ({ ...i })) };
+  for (const item of stateItems(copy)) {
+    if (typeof item.streamUrl === 'string' && urlHasCredentials(item.streamUrl)) {
+      item.streamUrl = encryptSecret(item.streamUrl);
+    }
+  }
+  return copy;
+}
+
+function loadStateFromDisk(): StateRecord | null {
+  const statePath = getStateFilePath();
+  try {
+    if (!fs.existsSync(statePath)) return null;
+    const parsed: unknown = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
+    decryptStateSecrets(parsed);
+    const validated = validateState(parsed);
+    if (!validated) {
+      // Structurally broken or hostile state: keep a copy for the user
+      // to inspect, then start fresh instead of white-screening (L1).
+      const backup = `${statePath}.corrupt-${Date.now()}`;
+      try {
+        fs.renameSync(statePath, backup);
+        chmodPrivateFile(backup);
+      } catch {
+        /* best effort */
+      }
+      console.error('Foldex state failed validation; backed up and starting fresh.');
       return null;
     }
-  });
+    chmodPrivateFile(statePath);
+    lastValidatedState = validated;
+    rebuildUserStreamHosts(validated);
+    // Paths in the validated on-disk state were written by Foldex
+    // itself (dialogs, resolvers, cover fetches) — register them.
+    registerMediaPathsFromValue(validated);
+    return validated;
+  } catch (error) {
+    console.error('Failed to load Foldex state:', error);
+    return null;
+  }
+}
 
-  ipcMain.handle('foldex:save-state', async (_event, state: unknown) => {
-    try {
-      const statePath = getStateFilePath();
-      fs.mkdirSync(path.dirname(statePath), { recursive: true });
-      const tmpPath = `${statePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8');
-      fs.renameSync(tmpPath, statePath);
-      return { ok: true };
-    } catch (error) {
-      console.error('Failed to save Foldex state:', error);
-      return { ok: false, error: String(error) };
+function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
+  const validated = validateState(incoming);
+  if (!validated) {
+    return { ok: false, error: 'State failed validation; keeping the last good save.' };
+  }
+  try {
+    // Note: saving state does not register new media paths. Paths enter
+    // the allowlist only via dialogs/resolvers/fetches (main-side) or
+    // the on-disk state at load time.
+    writePrivateFileSync(
+      getStateFilePath(),
+      JSON.stringify(encryptStateSecrets(validated), null, 2)
+    );
+    lastValidatedState = validated;
+    rebuildUserStreamHosts(validated);
+    return { ok: true };
+  } catch (error) {
+    console.error('Failed to save Foldex state:', error);
+    return { ok: false, error: 'Could not write the state file.' };
+  }
+}
+
+function currentState(): StateRecord | null {
+  return lastValidatedState ?? loadStateFromDisk();
+}
+
+/* --- Health map storage (validated; encrypted when a keyring exists) --- */
+
+function loadHealthFromDisk(): Record<string, { ok: boolean; checkedAt: number }> {
+  try {
+    const healthPath = getIptvHealthPath();
+    if (!fs.existsSync(healthPath)) return {};
+    const parsed: unknown = JSON.parse(fs.readFileSync(healthPath, 'utf-8'));
+    chmodPrivateFile(healthPath);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as StateRecord).foldexHealthEnc === 'string'
+    ) {
+      const plain = decryptSecret(
+        ENC_PREFIX + ((parsed as StateRecord).foldexHealthEnc as string)
+      );
+      if (!plain) return {};
+      return validateHealthMap(JSON.parse(plain) as unknown);
     }
+    return validateHealthMap(parsed);
+  } catch {
+    return {};
+  }
+}
+
+function saveHealthToDisk(map: unknown): { ok: boolean } {
+  try {
+    const validated = validateHealthMap(map);
+    if (encryptionAvailable()) {
+      const enc = encryptSecret(JSON.stringify(validated)).slice(ENC_PREFIX.length);
+      writePrivateFileSync(getIptvHealthPath(), JSON.stringify({ foldexHealthEnc: enc }));
+    } else {
+      writePrivateFileSync(getIptvHealthPath(), JSON.stringify(validated));
+    }
+    return { ok: true };
+  } catch (error) {
+    console.error('Failed to save IPTV health map:', error);
+    return { ok: false };
+  }
+}
+
+/* --- Trusted-launcher registry (H2/L15) --- */
+
+interface TrustEntry {
+  label: string;
+  approvedAt: number;
+}
+
+function trustFilePath(): string {
+  return path.join(app.getPath('userData'), 'trusted-launchers.json');
+}
+
+function loadTrustRegistry(): Record<string, TrustEntry> {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(trustFilePath(), 'utf-8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, TrustEntry>;
+    }
+  } catch {
+    // no registry yet
+  }
+  return {};
+}
+
+function saveTrustRegistry(registry: Record<string, TrustEntry>): void {
+  try {
+    writePrivateFileSync(trustFilePath(), JSON.stringify(registry, null, 2));
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Fingerprint a binary so a replaced file re-triggers confirmation. */
+function binaryFingerprint(filePath: string): string {
+  try {
+    const real = fs.realpathSync(filePath);
+    const stat = fs.statSync(real);
+    return `${real}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+  } catch {
+    return filePath;
+  }
+}
+
+function trustKeyForArgv(argv: string[]): string {
+  const parts = [binaryFingerprint(argv[0]), ...argv.slice(1)];
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+function isTrustedLaunch(argv: string[]): boolean {
+  return Boolean(loadTrustRegistry()[trustKeyForArgv(argv)]);
+}
+
+function recordTrustedLaunch(argv: string[], label: string): void {
+  const registry = loadTrustRegistry();
+  registry[trustKeyForArgv(argv)] = { label, approvedAt: Date.now() };
+  saveTrustRegistry(registry);
+}
+
+async function confirmLaunch(message: string, detail: string): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    buttons: ['Launch', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Confirm launch',
+    message,
+    detail,
+  };
+  const result =
+    mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showMessageBox(mainWindow, options)
+      : await dialog.showMessageBox(options);
+  return result.response === 0;
+}
+
+/* --- Main-authoritative launching (H3) --- */
+
+interface LaunchResult {
+  ok: boolean;
+  message: string;
+  updatedTargetPath?: string;
+  updatedLaunchArgs?: string;
+}
+
+function sanitizedSpawnEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  delete env.LD_PRELOAD;
+  delete env.LD_LIBRARY_PATH;
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+function statFile(filePath: string): fs.Stats | null {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve argv[0] to an absolute executable; refuses relative/unknown programs. */
+function resolveArgvProgram(argv: string[]): string[] | null {
+  if (argv.length === 0) return null;
+  const program = argv[0];
+  if (path.isAbsolute(program)) {
+    const stat = statFile(program);
+    if (!stat || (stat.mode & 0o111) === 0) return null;
+    return argv;
+  }
+  if (program.includes('/')) return null;
+  const resolved = resolveSystemProgram(program);
+  if (!resolved) return null;
+  return [resolved, ...argv.slice(1)];
+}
+
+async function launchEmulatorTarget(
+  target: string,
+  item: StateRecord,
+  defaults: Record<string, string>,
+  fullscreen: boolean,
+  fallbackCommand?: string
+): Promise<LaunchResult> {
+  const title = cleanDisplayText(item.title, 200) || 'This item';
+  if (!statFile(target)) {
+    return { ok: false, message: `"${title}" points at a file that no longer exists.` };
+  }
+
+  let command: string | null = null;
+  let trust: 'system' | 'user' | 'custom' = 'custom';
+  let commandPath = '';
+  let displayName = 'emulator';
+  let fromDetection = false;
+
+  const resolved = resolveEmulatorLaunch(target, defaults, { fullscreen });
+  if (resolved) {
+    command = resolved.command;
+    trust = resolved.trust;
+    commandPath = resolved.commandPath;
+    displayName = resolved.emulatorName;
+    fromDetection = true;
+  } else {
+    const stored =
+      (typeof item.launchArgs === 'string' && item.launchArgs.trim()) ||
+      fallbackCommand?.trim() ||
+      '';
+    if (stored) {
+      command = stored;
+      const classified = classifyStoredCommand(stored);
+      if (classified) {
+        trust = classified.trust;
+        commandPath = classified.commandPath;
+        displayName = classified.emulatorName;
+      }
+    }
+  }
+
+  if (!command) {
+    return {
+      ok: false,
+      message: `No emulator is connected to "${title}" yet. Edit the item to pick an emulator, or re-check emulators in Settings.`,
+    };
+  }
+
+  const parsedArgv = splitCommandArgs(command);
+  if (!parsedArgv || parsedArgv.length === 0) {
+    return {
+      ok: false,
+      message: `The launch command for "${title}" couldn't be read. Edit the item to fix it.`,
+    };
+  }
+  const argv = resolveArgvProgram(parsedArgv);
+  if (!argv) {
+    return {
+      ok: false,
+      message: `The emulator program for "${title}" wasn't found on this machine.`,
+    };
+  }
+  if (displayName === 'emulator') displayName = friendlyCommandName(argv);
+  if (!commandPath) commandPath = argv[0];
+
+  if (trust !== 'system' && !isTrustedLaunch(argv)) {
+    const where =
+      trust === 'user'
+        ? 'This emulator was found in a home folder, not installed system-wide.'
+        : 'This is a custom launch command.';
+    const approved = await confirmLaunch(
+      `Launch "${title}" with ${displayName}?`,
+      `${where}\n\nProgram: ${commandPath}\nCommand: ${argv.join(' ')}\nGame file: ${target}\n\nFoldex will remember this exact program. If the program file changes, Foldex will ask again.`
+    );
+    if (!approved) return { ok: false, message: 'Launch cancelled.' };
+    recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
+  }
+
+  const result = await spawnWatched(
+    argv[0],
+    [...argv.slice(1), target],
+    { env: sanitizedSpawnEnv() },
+    displayName,
+    `Launched ${title} with ${displayName}`
+  );
+  return {
+    ...result,
+    updatedLaunchArgs: fromDetection ? command : undefined,
+  };
+}
+
+async function launchExeTarget(item: StateRecord, target: string): Promise<LaunchResult> {
+  const title = cleanDisplayText(item.title, 200) || 'This item';
+  if (!statFile(target)) {
+    return { ok: false, message: `"${title}" points at a file that no longer exists.` };
+  }
+  const extraArgs =
+    typeof item.launchArgs === 'string' && item.launchArgs.trim()
+      ? splitCommandArgs(item.launchArgs.trim())
+      : [];
+  if (extraArgs === null) {
+    return {
+      ok: false,
+      message: `The extra arguments for "${title}" couldn't be read. Edit the item to fix them.`,
+    };
+  }
+
+  const runner = item.exeRunner === 'proton' ? 'proton' : 'wine';
+  let argv: string[];
+  let displayName: string;
+  let env: NodeJS.ProcessEnv;
+
+  if (runner === 'proton') {
+    const installed = detectProtonVersions();
+    const wanted = typeof item.protonDir === 'string' ? item.protonDir : '';
+    const chosen = wanted
+      ? installed.find((p) => p.protonDir === wanted || binaryFingerprint(p.protonDir) === binaryFingerprint(wanted))
+      : installed[0];
+    if (!chosen) {
+      return {
+        ok: false,
+        message: wanted
+          ? 'The Proton version saved for this item was not found. Edit the item to pick an installed Proton.'
+          : 'No Steam Proton version found on this machine. Switch to Wine or install Proton via Steam.',
+      };
+    }
+    const protonScript = path.join(chosen.protonDir, 'proton');
+    if (!statFile(protonScript)) {
+      return { ok: false, message: 'The selected Proton install looks incomplete.' };
+    }
+    const safePrefixName = String(item.id ?? 'default')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 64);
+    const prefixDir = ensurePrivateDir(
+      path.join(getProtonPrefixesDir(), safePrefixName)
+    );
+    argv = [protonScript, 'run', target, ...extraArgs];
+    displayName = chosen.name;
+    env = sanitizedSpawnEnv({
+      STEAM_COMPAT_DATA_PATH: prefixDir,
+      STEAM_COMPAT_CLIENT_INSTALL_PATH: chosen.steamRoot,
+      SteamAppId: '0',
+      SteamGameId: '0',
+    });
+  } else {
+    const wineBin = resolveSystemProgram('wine');
+    if (!wineBin) {
+      return {
+        ok: false,
+        message: 'Wine is not installed on this machine. Install Wine or switch this item to Proton.',
+      };
+    }
+    argv = [wineBin, target, ...extraArgs];
+    displayName = 'Wine';
+    env = sanitizedSpawnEnv();
+  }
+
+  // First launch of a Windows program asks once (L15): the .exe runs
+  // with the user's full account inside Wine/Proton.
+  const trustArgv = [target, runner, argv[0]];
+  if (!isTrustedLaunch(trustArgv)) {
+    const approved = await confirmLaunch(
+      `Run "${title}" with ${displayName}?`,
+      `Windows program: ${target}\nRunner: ${argv[0]}\n\nFoldex will remember this exact file. If the file changes, Foldex will ask again.`
+    );
+    if (!approved) return { ok: false, message: 'Launch cancelled.' };
+    recordTrustedLaunch(trustArgv, `${title} (${target})`);
+  }
+
+  return spawnWatched(
+    argv[0],
+    argv.slice(1),
+    { cwd: path.dirname(target), env },
+    displayName,
+    runner === 'proton'
+      ? `Launched ${title} with ${displayName} (no Steam needed)`
+      : `Launched ${title} via Wine`
+  );
+}
+
+async function launchItemById(itemId: unknown): Promise<LaunchResult> {
+  if (typeof itemId !== 'string' || !itemId) {
+    return { ok: false, message: 'Invalid launch request.' };
+  }
+  const state = currentState();
+  const item = stateItems(state).find((i) => i.id === itemId);
+  if (!item) {
+    return { ok: false, message: 'That item is no longer in your library.' };
+  }
+  const title = cleanDisplayText(item.title, 200) || 'This item';
+  const sourceType = typeof item.sourceType === 'string' ? item.sourceType : 'custom';
+  if (sourceType === 'channel') {
+    return { ok: false, message: 'Use the channel card to play this channel.' };
+  }
+  const target = typeof item.targetPath === 'string' ? item.targetPath.trim() : '';
+  if (!target) {
+    return {
+      ok: false,
+      message: `"${title}" has no file/command linked yet. Edit the item to attach a file, ROM, .exe, or Steam ID.`,
+    };
+  }
+  const defaults =
+    state && typeof state.emulatorDefaults === 'object' && state.emulatorDefaults !== null
+      ? (state.emulatorDefaults as Record<string, string>)
+      : {};
+  const fullscreen = state?.launchFullscreen === true;
+
+  try {
+    if (sourceType === 'steam' || target.startsWith('steam://')) {
+      const appId = steamAppIdForTarget(target);
+      const url = appId ? steamRunUrl(appId) : null;
+      if (!url) {
+        return { ok: false, message: `"${title}" doesn't have a valid Steam game ID.` };
+      }
+      await shell.openExternal(url);
+      return { ok: true, message: `Launched ${title}` };
+    }
+
+    if (parseHttpUrl(target)) {
+      await shell.openExternal(target);
+      return { ok: true, message: `Launched ${title}` };
+    }
+
+    const lower = target.toLowerCase();
+    if (lower.endsWith('.pkg')) {
+      return {
+        ok: false,
+        message: `"${title}" is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3, then scan the installed games folder to add the playable game.`,
+      };
+    }
+
+    if (lower.endsWith('.zip')) {
+      const extracted = await extractZipRomByName(
+        getExtractedRomsDir(),
+        target,
+        undefined,
+        defaults,
+        { fullscreen }
+      );
+      if (!extracted.ok || !extracted.extractedPath) {
+        return {
+          ok: false,
+          message:
+            extracted.message ??
+            `Couldn't unzip "${title}" — no playable ROM was found inside.`,
+        };
+      }
+      registerMediaPath(extracted.extractedPath);
+      const result = await launchEmulatorTarget(
+        extracted.extractedPath,
+        item,
+        defaults,
+        fullscreen,
+        extracted.launchArgs
+      );
+      return { ...result, updatedTargetPath: extracted.extractedPath };
+    }
+
+    if (sourceType === 'exe' || lower.endsWith('.exe')) {
+      if (!lower.endsWith('.exe')) {
+        return { ok: false, message: `"${title}" is not a Windows .exe file.` };
+      }
+      return launchExeTarget(item, target);
+    }
+
+    if (sourceType === 'emulator') {
+      return launchEmulatorTarget(target, item, defaults, fullscreen);
+    }
+
+    // Movies, music, native and custom items open with the system
+    // handler — media/document files and folders only (M9).
+    let isDir = false;
+    try {
+      isDir = fs.statSync(target).isDirectory();
+    } catch {
+      return { ok: false, message: `"${title}" points at a file that no longer exists.` };
+    }
+    if (!isSafeOpenPathTarget(target, isDir)) {
+      return {
+        ok: false,
+        message: `Foldex won't open "${title}" with the system handler — that file type can run code. Add it as a game or emulator item instead.`,
+      };
+    }
+    const err = await shell.openPath(target);
+    if (err) return { ok: false, message: `Couldn't open "${title}".` };
+    return { ok: true, message: `Opened ${title}` };
+  } catch (error) {
+    console.error('Launch failed:', error);
+    return { ok: false, message: `Couldn't launch "${title}".` };
+  }
+}
+
+function registerIpcHandlers(): void {
+  handleMain('foldex:load-state', null, async () => {
+    return loadStateFromDisk();
   });
 
-  ipcMain.handle(
+  handleMain('foldex:save-state', { ok: false }, async (_event, state: unknown) => {
+    return saveStateToDisk(state);
+  });
+
+  handleMain(
     'foldex:pick-file',
+    [],
     async (
       _event,
       options: { title?: string; filters?: { name: string; extensions: string[] }[]; multi?: boolean }
     ) => {
-      const res = await dialog.showOpenDialog({
+      const dialogOptions: Electron.OpenDialogOptions = {
         title: options?.title ?? 'Select File',
         properties: options?.multi ? ['openFile', 'multiSelections'] : ['openFile'],
         filters: options?.filters ?? [{ name: 'All Files', extensions: ['*'] }],
-      });
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
       if (res.canceled) return [];
+      // The user picked these files explicitly — allow media loads of them.
+      for (const filePath of res.filePaths) registerMediaPath(filePath);
       return res.filePaths;
     }
   );
 
-  ipcMain.handle(
+  handleMain(
     'foldex:resolve-file',
+    null,
     async (
       _event,
       filePath: string,
       defaults?: Record<string, string>,
       launchFullscreen?: boolean
     ) => {
-      return resolvePickedFile(
+      const result = await resolvePickedFile(
         filePath,
         defaults ?? {},
         { fullscreen: launchFullscreen === true },
         getExtractedRomsDir()
       );
+      registerMediaPathsFromValue(result);
+      return result;
     }
   );
 
-  ipcMain.handle(
+  handleMain(
     'foldex:extract-zip-rom',
+    { ok: false, message: 'Extraction is unavailable.' },
     async (
       _event,
       zipPath: string,
@@ -414,67 +1463,93 @@ function registerIpcHandlers(): void {
       defaults?: Record<string, string>,
       launchFullscreen?: boolean
     ) => {
-      return extractZipRomByName(
+      const result = await extractZipRomByName(
         getExtractedRomsDir(),
         zipPath,
         entryName,
         defaults ?? {},
         { fullscreen: launchFullscreen === true }
       );
+      registerMediaPathsFromValue(result);
+      return result;
     }
   );
 
-  ipcMain.handle(
+  handleMain(
     'foldex:scan-folder',
+    null,
     async (_event, defaults?: Record<string, string>, launchFullscreen?: boolean) => {
-      const res = await dialog.showOpenDialog({
+      const folderOptions: Electron.OpenDialogOptions = {
         title: 'Select Folder to Scan',
         properties: ['openDirectory'],
-      });
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, folderOptions)
+          : await dialog.showOpenDialog(folderOptions);
       if (res.canceled || res.filePaths.length === 0) return null;
-      return scanFolder(
+      const result = await scanFolder(
         res.filePaths[0],
         defaults ?? {},
         { fullscreen: launchFullscreen === true },
         getExtractedRomsDir()
       );
+      registerMediaPathsFromValue(result);
+      return result;
     }
   );
 
-  ipcMain.handle('foldex:list-emulator-systems', async (_event, launchFullscreen?: boolean) => {
+  handleMain('foldex:list-emulator-systems', [], async (_event, launchFullscreen?: boolean) => {
     return listEmulatorSystems({ fullscreen: launchFullscreen === true });
   });
 
-  ipcMain.handle(
+  handleMain(
     'foldex:recheck-emulators',
-    async (
-      _event,
-      items: { id: string; targetPath?: string; launchArgs?: string }[],
-      defaults?: Record<string, string>,
-      launchFullscreen?: boolean
-    ) => {
-      return recheckEmulatorItems(items ?? [], defaults ?? {}, {
-        fullscreen: launchFullscreen === true,
+    [],
+    async (_event) => {
+      // Items come from the validated saved state, never the renderer.
+      const state = currentState();
+      const items = stateItems(state)
+        .filter((i) => i.sourceType === 'emulator')
+        .map((i) => ({
+          id: String(i.id),
+          targetPath: typeof i.targetPath === 'string' ? i.targetPath : undefined,
+          launchArgs: typeof i.launchArgs === 'string' ? i.launchArgs : undefined,
+        }));
+      const defaults =
+        state && typeof state.emulatorDefaults === 'object' && state.emulatorDefaults !== null
+          ? (state.emulatorDefaults as Record<string, string>)
+          : {};
+      return recheckEmulatorItems(items, defaults, {
+        fullscreen: state?.launchFullscreen === true,
       });
     }
   );
 
-  ipcMain.handle('foldex:scan-steam', async () => {
-    return scanSteamGames();
+  handleMain('foldex:scan-steam', [], async () => {
+    const games = await scanSteamGames();
+    registerMediaPathsFromValue(games);
+    return games;
   });
 
-  ipcMain.handle('foldex:list-protons', async () => {
+  handleMain('foldex:list-protons', [], async () => {
     return detectProtonVersions();
   });
 
-  ipcMain.handle('foldex:fetch-cover', async (_event, title: unknown, sourceType: unknown) => {
+  handleMain('foldex:fetch-cover', { ok: false }, async (_event, title: unknown, sourceType: unknown, force?: unknown) => {
     if (typeof title !== 'string' || title.trim().length < 2) {
       return { ok: false };
     }
-    return fetchCoverArt(title, typeof sourceType === 'string' ? sourceType : 'game');
+    const result = await fetchCoverArt(
+      title,
+      typeof sourceType === 'string' ? sourceType : 'game',
+      force === true
+    );
+    if (result.coverPath) registerMediaPath(result.coverPath);
+    return result;
   });
 
-  ipcMain.handle('foldex:fetch-iptv-catalog', async (_event, force?: boolean) => {
+  handleMain('foldex:fetch-iptv-catalog', { ok: false }, async (_event, force?: boolean) => {
     const cachePath = getIptvCatalogCachePath();
     const metaPath = getIptvCatalogMetaPath();
     let fetchedAt = 0;
@@ -490,20 +1565,23 @@ function registerIpcHandlers(): void {
       !force && fetchedAt > 0 && Date.now() - fetchedAt < IPTV_CATALOG_MAX_AGE_MS;
     if (cacheFresh && fs.existsSync(cachePath)) {
       try {
+        chmodPrivateFile(cachePath);
         return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
       } catch {
         /* fall through to network */
       }
     }
     try {
-      const text = await fetchTextViaMain(IPTV_CATALOG_URL, 60000);
+      // Fixed first-party https host: literal private hosts stay
+      // blocked, but skip the DNS-rebinding check (TLS authenticates
+      // github.io; some proxies resolve it locally).
+      const text = await fetchTextViaMain(IPTV_CATALOG_URL, 60000, MAX_TEXT_RESPONSE_BYTES, false, false);
       if (!text.includes('#EXTM3U') && !text.includes('#EXTINF')) {
         throw new Error('Catalog response was not a playlist');
       }
       const now = Date.now();
-      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-      fs.writeFileSync(cachePath, text, 'utf-8');
-      fs.writeFileSync(metaPath, JSON.stringify({ fetchedAt: now }), 'utf-8');
+      writePrivateFileSync(cachePath, text);
+      writePrivateFileSync(metaPath, JSON.stringify({ fetchedAt: now }));
       return { ok: true, text };
     } catch (error) {
       // Offline or fetch failed — serve the stale cache if we have one.
@@ -514,36 +1592,49 @@ function registerIpcHandlers(): void {
           /* fall through */
         }
       }
-      return { ok: false, error: String(error) };
+      console.error('Catalog fetch failed:', error);
+      return { ok: false, error: 'Could not download the channel catalog.' };
     }
   });
 
-  ipcMain.handle('foldex:fetch-playlist', async (_event, rawUrl: unknown) => {
-    if (typeof rawUrl !== 'string' || !/^https?:\/\//i.test(rawUrl.trim())) {
+  handleMain('foldex:fetch-playlist', { ok: false }, async (_event, rawUrl: unknown) => {
+    // Playlists are fetched only when the user explicitly adds one, so
+    // LAN addresses (home tuners, local servers) stay allowed here.
+    if (!parseHttpUrl(rawUrl)) {
       return { ok: false, error: 'Enter a valid http(s) playlist URL.' };
     }
     try {
-      const text = await fetchTextViaMain(rawUrl.trim(), 60000);
+      const playlistUrl = (rawUrl as string).trim();
+      const text = await fetchTextViaMain(
+        playlistUrl,
+        60000,
+        MAX_TEXT_RESPONSE_BYTES,
+        true
+      );
       if (!text.includes('#EXTINF')) {
         return { ok: false, error: 'That URL did not return an M3U playlist.' };
       }
+      // The user added this source themselves: its host may be on the LAN.
+      registerUserStreamHost(playlistUrl);
       return { ok: true, text };
     } catch (error) {
-      return { ok: false, error: String(error) };
+      console.error('Playlist fetch failed:', error);
+      return { ok: false, error: 'Could not download that playlist.' };
     }
   });
 
-  ipcMain.handle('foldex:save-snapshot', async (_event, key: unknown, dataUrl: unknown) => {
+  handleMain('foldex:save-snapshot', { ok: false }, async (_event, key: unknown, dataUrl: unknown) => {
     if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg;base64,')) {
       return { ok: false };
     }
+    const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+    // 320×180 JPEGs are tens of KB; refuse anything remotely larger.
+    if (base64.length > 3_000_000) return { ok: false };
     try {
-      const dir = getIptvSnapshotsDir();
-      fs.mkdirSync(dir, { recursive: true });
+      const dir = ensurePrivateDir(getIptvSnapshotsDir());
       const filePath = path.join(dir, `${key}.jpg`);
-      const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
-      fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+      writePrivateFileSync(filePath, Buffer.from(base64, 'base64'));
       return { ok: true, savedAt: fs.statSync(filePath).mtimeMs };
     } catch (error) {
       console.error('Failed to save IPTV snapshot:', error);
@@ -551,7 +1642,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('foldex:get-snapshot', async (_event, key: unknown) => {
+  handleMain('foldex:get-snapshot', { ok: false }, async (_event, key: unknown) => {
     if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
     try {
       const filePath = path.join(getIptvSnapshotsDir(), `${key}.jpg`);
@@ -567,41 +1658,70 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('foldex:load-iptv-health', async () => {
-    try {
-      const healthPath = getIptvHealthPath();
-      if (!fs.existsSync(healthPath)) return {};
-      const parsed = JSON.parse(fs.readFileSync(healthPath, 'utf-8'));
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
+  handleMain('foldex:load-iptv-health', {}, async () => {
+    return loadHealthFromDisk();
   });
 
+  handleMain('foldex:save-iptv-health', { ok: false }, async (_event, map: unknown) => {
+    return saveHealthToDisk(map);
+  });
+
+  handleMain(
+    'foldex:cleanup-caches',
+    { ok: false, removedSnapshots: 0, removedCovers: 0, evictedExtractedDirs: 0 },
+    async (_event, payload: unknown) => {
+      const raw = (payload ?? {}) as Partial<CleanupPayload>;
+      const strings = (value: unknown): string[] =>
+        Array.isArray(value)
+          ? value.filter((v): v is string => typeof v === 'string').slice(0, 100_000)
+          : [];
+      return cleanupCaches({
+        snapshotKeys: strings(raw.snapshotKeys),
+        coverPaths: strings(raw.coverPaths),
+        extractedPaths: strings(raw.extractedPaths),
+      });
+    }
+  );
+
   /* --- Standalone IPTV player window --- */
-  ipcMain.handle('foldex:open-player', async (_event, payload: PlayerPayload) => {
-    if (!payload || typeof payload.streamUrl !== 'string' || !payload.streamUrl) {
+  handleMain('foldex:open-player', { ok: false }, async (_event, payload: PlayerPayload) => {
+    if (!payload || !parseHttpUrl(payload.streamUrl)) {
+      return { ok: false };
+    }
+    // Main decides LAN policy from the saved library: only channels
+    // the user added themselves may point at private/LAN hosts.
+    const channel = stateItems(currentState()).find(
+      (i) => i.sourceType === 'channel' && i.streamUrl === payload.streamUrl
+    );
+    const allowPrivateHosts = channel?.channelOrigin === 'user';
+    if (!allowPrivateHosts && urlHostIsPrivateOrLocal(payload.streamUrl)) {
       return { ok: false };
     }
     openPlayerWindow({
       streamUrl: payload.streamUrl,
-      title: typeof payload.title === 'string' ? payload.title : 'Foldex Player',
+      title:
+        typeof payload.title === 'string'
+          ? cleanDisplayText(payload.title, 200)
+          : 'Foldex Player',
       subtitle: typeof payload.subtitle === 'string' ? payload.subtitle : undefined,
       language: typeof payload.language === 'string' ? payload.language : 'en',
+      allowPrivateHosts,
     });
     return { ok: true };
   });
 
-  ipcMain.handle('foldex:get-player-payload', async () => pendingPlayerPayload);
+  handlePlayer('foldex:get-player-payload', null, async () => pendingPlayerPayload);
 
-  ipcMain.on('foldex:player-result', (_event, streamUrl: unknown, ok: unknown) => {
+  ipcMain.on('foldex:player-result', (event, streamUrl: unknown, ok: unknown) => {
+    if (!isPlayerSender(event)) return;
     if (typeof streamUrl !== 'string') return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('foldex:playback-result', streamUrl, ok === true);
     }
   });
 
-  ipcMain.on('foldex:update-player-language', (_event, language: unknown) => {
+  ipcMain.on('foldex:update-player-language', (event, language: unknown) => {
+    if (!isMainSender(event)) return;
     if (typeof language !== 'string') return;
     if (pendingPlayerPayload) pendingPlayerPayload.language = language;
     if (playerWindow && !playerWindow.isDestroyed()) {
@@ -610,192 +1730,165 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.on('foldex:close-player', (event) => {
+    if (!isPlayerSender(event)) return;
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
-  ipcMain.handle('foldex:save-iptv-health', async (_event, map: unknown) => {
-    try {
-      if (!map || typeof map !== 'object') return { ok: false };
-      const healthPath = getIptvHealthPath();
-      fs.mkdirSync(path.dirname(healthPath), { recursive: true });
-      const tmpPath = `${healthPath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(map), 'utf-8');
-      fs.renameSync(tmpPath, healthPath);
-      return { ok: true };
-    } catch (error) {
-      console.error('Failed to save IPTV health map:', error);
-      return { ok: false };
-    }
-  });
-
-  ipcMain.handle('foldex:open-external', async (_event, rawUrl: string) => {
-    if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
-      await shell.openExternal(rawUrl);
+  handleMain('foldex:open-external', { ok: false }, async (_event, rawUrl: unknown) => {
+    if (parseHttpUrl(rawUrl)) {
+      await shell.openExternal((rawUrl as string).trim());
       return { ok: true };
     }
     return { ok: false };
   });
 
-  ipcMain.handle(
+  handleMain(
     'foldex:launch-item',
-    async (
-      _event,
-      payload: {
-        itemId?: string;
-        title: string;
-        sourceType: string;
-        targetPath?: string;
-        args?: string;
-        exeRunner?: 'wine' | 'proton';
-        protonDir?: string;
-        steamRoot?: string;
-        defaults?: Record<string, string>;
-        launchFullscreen?: boolean;
-      }
-    ) => {
-      const target = payload.targetPath?.trim();
-      if (!target) {
-        return {
-          ok: false,
-          message: `"${payload.title}" has no file/command linked yet. Edit the item to attach a file, ROM, .exe, or Steam ID.`,
-        };
-      }
-
-      try {
-        if (target.startsWith('steam://') || target.startsWith('http://') || target.startsWith('https://')) {
-          await shell.openExternal(target);
-          return { ok: true, message: `Launched ${payload.title}` };
-        }
-
-        if (target.toLowerCase().endsWith('.pkg')) {
-          return {
-            ok: false,
-            message: `"${payload.title}" is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3, then scan the installed games folder to add the playable game.`,
-          };
-        }
-
-        if (target.toLowerCase().endsWith('.zip')) {
-          // Zipped ROM (e.g. imported before Foldex unzipped on import):
-          // unzip silently into the Foldex cache, point the item at the
-          // extracted ROM, and launch it.
-          const extracted = await extractZipRomByName(
-            getExtractedRomsDir(),
-            target,
-            undefined,
-            payload.defaults ?? {},
-            { fullscreen: payload.launchFullscreen === true }
-          );
-          if (!extracted.ok || !extracted.extractedPath) {
-            return {
-              ok: false,
-              message:
-                extracted.message ??
-                `Couldn't unzip "${payload.title}" — no playable ROM was found inside.`,
-            };
-          }
-          const storedArgs = payload.args?.trim();
-          const launchArgs = storedArgs || extracted.launchArgs;
-          if (!launchArgs) {
-            return {
-              ok: false,
-              message: `"${payload.title}" is unzipped and ready, but no emulator is connected to it yet. Edit the item to pick an emulator.`,
-              updatedTargetPath: extracted.extractedPath,
-            };
-          }
-          const parts = splitCommandArgs(launchArgs);
-          const displayName = friendlyCommandName(parts);
-          const result = await spawnWatched(
-            parts[0],
-            [...parts.slice(1), extracted.extractedPath],
-            {},
-            displayName,
-            `Launched ${payload.title} with ${displayName}`
-          );
-          return {
-            ...result,
-            updatedTargetPath: extracted.extractedPath,
-            updatedLaunchArgs: storedArgs ? undefined : launchArgs,
-          };
-        }
-
-        if (target.toLowerCase().endsWith('.exe')) {
-          const extraArgs = payload.args ? splitCommandArgs(payload.args.trim()) : [];
-          const exeCwd = path.dirname(target);
-
-          if (payload.exeRunner === 'proton') {
-            const installed = detectProtonVersions();
-            const chosen =
-              (payload.protonDir && installed.find((p) => p.protonDir === payload.protonDir)) ||
-              installed[0];
-
-            if (!chosen) {
-              return {
-                ok: false,
-                message: 'No Steam Proton version found on this machine. Switch to Wine or install Proton via Steam.',
-              };
-            }
-
-            const protonScript = path.join(chosen.protonDir, 'proton');
-            const safePrefixName = (payload.itemId || payload.title || 'default')
-              .replace(/[^a-zA-Z0-9_-]/g, '_')
-              .slice(0, 64);
-            const prefixDir = path.join(app.getPath('userData'), 'proton-prefixes', safePrefixName);
-            fs.mkdirSync(prefixDir, { recursive: true });
-
-            return spawnWatched(
-              protonScript,
-              ['run', target, ...extraArgs],
-              {
-                cwd: exeCwd,
-                env: {
-                  ...process.env,
-                  STEAM_COMPAT_DATA_PATH: prefixDir,
-                  STEAM_COMPAT_CLIENT_INSTALL_PATH: payload.steamRoot || chosen.steamRoot,
-                  SteamAppId: '0',
-                  SteamGameId: '0',
-                },
-              },
-              chosen.name,
-              `Launched ${payload.title} with ${chosen.name} (no Steam needed)`
-            );
-          }
-
-          return spawnWatched(
-            'wine',
-            [target, ...extraArgs],
-            { cwd: exeCwd },
-            'Wine',
-            `Launched ${payload.title} via Wine`
-          );
-        }
-
-        if (payload.sourceType === 'emulator' && payload.args?.trim()) {
-          const parts = splitCommandArgs(payload.args.trim());
-          const cmd = parts[0];
-          const cmdArgs = [...parts.slice(1), target];
-          const displayName = friendlyCommandName(parts);
-          return spawnWatched(
-            cmd,
-            cmdArgs,
-            {},
-            displayName,
-            `Launched ${payload.title} with ${displayName}`
-          );
-        }
-
-        const err = await shell.openPath(target);
-        if (err) {
-          return { ok: false, message: err };
-        }
-        return { ok: true, message: `Opened ${payload.title}` };
-      } catch (error) {
-        return { ok: false, message: String(error) };
-      }
+    { ok: false, message: 'Launching is unavailable.' },
+    async (_event, payload: { itemId?: unknown }) => {
+      // The renderer sends item identity only. Commands, targets and
+      // trust decisions are resolved here from the validated state
+      // and main-side detection (H3).
+      return launchItemById(payload?.itemId);
     }
   );
+
+  handleMain('foldex:delete-cached-data', { ok: false }, async (_event, payload: unknown) => {
+    const raw = (payload ?? {}) as {
+      snapshotKeys?: unknown;
+      coverPaths?: unknown;
+      extractedPaths?: unknown;
+      protonItemIds?: unknown;
+      healthUrls?: unknown;
+    };
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === 'string').slice(0, 100_000)
+        : [];
+    try {
+      // Cascading delete (M3): removing a channel/item removes its
+      // snapshot, cached cover, extracted ROM files, Proton prefix
+      // and health record right away — not at the next cleanup pass.
+      for (const key of strings(raw.snapshotKeys)) {
+        if (!/^[a-f0-9]{16,64}$/.test(key)) continue;
+        fs.rmSync(path.join(getIptvSnapshotsDir(), `${key}.jpg`), { force: true });
+      }
+      const coverDir = getCoverCacheDir();
+      for (const coverPath of strings(raw.coverPaths)) {
+        if (!path.isAbsolute(coverPath)) continue;
+        const canonical = canonicalPath(coverPath);
+        if (!isPathWithinDir(canonical, coverDir)) continue;
+        fs.rmSync(canonical, { force: true });
+      }
+      const extractedRoot = getExtractedRomsDir();
+      for (const extractedPath of strings(raw.extractedPaths)) {
+        if (!path.isAbsolute(extractedPath)) continue;
+        const canonical = canonicalPath(extractedPath);
+        if (!isPathWithinDir(canonical, extractedRoot)) continue;
+        const rel = path.relative(canonicalPath(extractedRoot), canonical);
+        const top = rel.split(path.sep)[0];
+        if (top) {
+          fs.rmSync(path.join(canonicalPath(extractedRoot), top), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+      for (const itemId of strings(raw.protonItemIds)) {
+        const safe = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+        if (!safe) continue;
+        fs.rmSync(path.join(getProtonPrefixesDir(), safe), {
+          recursive: true,
+          force: true,
+        });
+      }
+      const healthUrls = strings(raw.healthUrls);
+      if (healthUrls.length > 0) {
+        const health = loadHealthFromDisk();
+        let changed = false;
+        for (const url of healthUrls) {
+          if (url in health) {
+            delete health[url];
+            changed = true;
+          }
+        }
+        if (changed) saveHealthToDisk(health);
+      }
+      return { ok: true };
+    } catch (error) {
+      console.error('Failed to delete cached data:', error);
+      return { ok: false };
+    }
+  });
+
+  handleMain('foldex:clear-data', { ok: false }, async (_event, kind: unknown) => {
+    try {
+      switch (kind) {
+        case 'snapshots': {
+          const dir = getIptvSnapshotsDir();
+          for (const entry of fs.readdirSync(dir)) {
+            fs.rmSync(path.join(dir, entry), { force: true });
+          }
+          return { ok: true };
+        }
+        case 'covers': {
+          const dir = getCoverCacheDir();
+          for (const entry of fs.readdirSync(dir)) {
+            fs.rmSync(path.join(dir, entry), { force: true });
+          }
+          fs.rmSync(getCoverMissesPath(), {
+            force: true,
+          });
+          return { ok: true };
+        }
+        case 'extracted': {
+          const dir = getExtractedRomsDir();
+          for (const entry of fs.readdirSync(dir)) {
+            fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+          }
+          return { ok: true };
+        }
+        case 'health': {
+          return saveHealthToDisk({});
+        }
+        case 'browser-cache': {
+          await session.defaultSession.clearCache();
+          await session.defaultSession.clearStorageData({
+            storages: ['cookies', 'cachestorage', 'serviceworkers', 'shadercache'],
+          });
+          return { ok: true };
+        }
+        default:
+          return { ok: false };
+      }
+    } catch (error) {
+      console.error('Failed to clear data:', error);
+      return { ok: false };
+    }
+  });
 }
 
-app.whenReady().then(() => {
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
+app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
+  // Foldex needs no mic/camera/geolocation/notifications — deny all.
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  await initEncryption();
+  registerNetworkGuards();
+  setCoverHostResolver(resolveHostAddresses);
   registerMediaProtocol();
   registerIpcHandlers();
   createWindow();

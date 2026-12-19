@@ -1,4 +1,5 @@
 import { IptvChannelInfo } from '../types';
+import { sanitizeLogoUrl, stripBidiControls, urlHostIsPrivateOrLocal } from './urlSafety';
 
 /** EU member-state ISO codes (for the US → EU → rest country ordering). */
 const EU_COUNTRY_CODES = new Set([
@@ -182,16 +183,31 @@ function countryCodeFromAttrs(attrs: Record<string, string>): string | undefined
   return undefined;
 }
 
+/** Hard cap on parsed channels so a hostile playlist can't flood the library. */
+const MAX_M3U_CHANNELS = 50_000;
+
+export interface ParseM3uOptions {
+  /**
+   * Allow stream/logo URLs on private or local hosts. True for playlists
+   * and channels the user added explicitly (home tuners are legitimate);
+   * false for the default iptv-org catalog, whose entries must be public.
+   */
+  allowPrivateHosts?: boolean;
+}
+
 /**
  * Parse an M3U playlist into channel entries. Handles #EXTINF attributes
  * (tvg-id, tvg-logo, tvg-country, group-title) and skips malformed entries.
+ * Stream URLs must be http(s); logo URLs are scheme-validated.
  */
-export function parseM3u(text: string): IptvChannelInfo[] {
+export function parseM3u(text: string, options: ParseM3uOptions = {}): IptvChannelInfo[] {
+  const allowPrivateHosts = options.allowPrivateHosts ?? true;
   const channels: IptvChannelInfo[] = [];
   const lines = text.split(/\r?\n/);
   let pending: { attrs: Record<string, string>; name: string } | null = null;
 
   for (const rawLine of lines) {
+    if (channels.length >= MAX_M3U_CHANNELS) break;
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith('#EXTINF')) {
@@ -204,16 +220,32 @@ export function parseM3u(text: string): IptvChannelInfo[] {
       pending = null;
       continue;
     }
+    if (!allowPrivateHosts && urlHostIsPrivateOrLocal(line)) {
+      // Default-catalog entries must point at public hosts.
+      pending = null;
+      continue;
+    }
     const attrs = pending?.attrs ?? {};
-    const name = (pending?.name || '').trim() || nameFromStreamUrl(line);
+    // Playlist text is untrusted: strip bidi spoofing controls and cap
+    // lengths before names reach the library or any dialog (L14).
+    const name =
+      stripBidiControls((pending?.name || '').trim()).slice(0, 200) ||
+      nameFromStreamUrl(line);
     const countryCode = countryCodeFromAttrs(attrs);
+    let logoUrl = sanitizeLogoUrl(attrs['tvg-logo']);
+    if (logoUrl && !allowPrivateHosts && urlHostIsPrivateOrLocal(logoUrl)) {
+      logoUrl = undefined;
+    }
+    const category = attrs['group-title']
+      ? stripBidiControls(attrs['group-title'].trim()).slice(0, 100) || undefined
+      : undefined;
     channels.push({
       name,
       streamUrl: line,
-      logoUrl: attrs['tvg-logo']?.trim() || undefined,
+      logoUrl,
       countryCode,
       countryName: countryNameForCode(countryCode),
-      category: attrs['group-title']?.trim() || undefined,
+      category,
     });
     pending = null;
   }

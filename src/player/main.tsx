@@ -12,16 +12,16 @@ const PlayerRoot: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void window.foldex?.getPlayerPayload().then((p) => {
+    void window.foldexPlayer?.getPlayerPayload().then((p) => {
       if (!active || !p) return;
       setPayload(p);
       setLanguage(p.language);
     });
-    const offLoad = window.foldex?.onPlayerLoad((p) => {
+    const offLoad = window.foldexPlayer?.onPlayerLoad((p) => {
       setPayload(p);
       setLanguage(p.language);
     });
-    const offLang = window.foldex?.onPlayerLanguage((lang) => setLanguage(lang));
+    const offLang = window.foldexPlayer?.onPlayerLanguage((lang) => setLanguage(lang));
     return () => {
       active = false;
       offLoad?.();

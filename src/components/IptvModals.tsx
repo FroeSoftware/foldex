@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Antenna, ListVideo, X } from 'lucide-react';
 import { LibraryEntry } from '../types';
 import { useT } from '../i18n';
+import { isSafeLogoUrl } from '../utils/urlSafety';
 
 export interface ChannelFormData {
   name: string;
@@ -35,6 +36,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
 
   if (!open) return null;
   const urlValid = /^https?:\/\/\S+$/i.test(streamUrl.trim());
+  const logoValid = !logoUrl.trim() || isSafeLogoUrl(logoUrl);
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -51,7 +53,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!urlValid) return;
+            if (!urlValid || !logoValid) return;
             onSave({
               name: name.trim(),
               streamUrl: streamUrl.trim(),
@@ -101,11 +103,12 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({ open, editing, onClo
               />
             </div>
           </div>
+          {!logoValid && <p className="form-error">{t('iptv.logoUrlInvalid')}</p>}
           <div className="dialog-footer">
             <button type="button" className="ubuntu-btn" onClick={onClose}>
               {t('common.cancel')}
             </button>
-            <button type="submit" className="ubuntu-btn primary" disabled={!urlValid}>
+            <button type="submit" className="ubuntu-btn primary" disabled={!urlValid || !logoValid}>
               {editing ? t('iptv.saveChannelButton') : t('iptv.addChannelButton')}
             </button>
           </div>
