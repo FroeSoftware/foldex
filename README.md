@@ -33,14 +33,14 @@ Download the latest release from the [Releases page](https://github.com/FroeSoft
 ### .deb (Ubuntu / Debian)
 
 ```bash
-sudo apt install ./foldex_0.3.2_amd64.deb
+sudo apt install ./foldex_0.3.3_amd64.deb
 ```
 
 ### AppImage (any Linux)
 
 ```bash
-chmod +x Foldex-0.3.2.AppImage
-./Foldex-0.3.2.AppImage
+chmod +x Foldex-0.3.3.AppImage
+./Foldex-0.3.3.AppImage
 ```
 
 ## Privacy

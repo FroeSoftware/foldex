@@ -887,7 +887,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pref-card about-card">
                 <div className="about-logo">F</div>
                 <h3>Foldex</h3>
-                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.2' })}</p>
+                <p className="about-sub">{t('settings.aboutVersion', { version: '0.3.3' })}</p>
                 <p className="about-desc">{t('settings.aboutDesc')}</p>
                 <button
                   type="button"
