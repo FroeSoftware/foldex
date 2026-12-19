@@ -28,7 +28,7 @@ import { fileBaseName } from '../utils/mediaUrl';
 
 interface SettingsModalProps {
   open: boolean;
-  initialSection: 'display' | 'trim' | 'audio' | 'about';
+  initialSection: 'display' | 'audio' | 'about';
   display: DisplaySettings;
   trim: TrimSettings;
   audio: AudioSettings;
@@ -96,7 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (res?.ok) setClearedKind(kind);
   };
   const [section, setSection] = React.useState<
-    'display' | 'trim' | 'audio' | 'emulators' | 'about'
+    'display' | 'audio' | 'emulators' | 'about'
   >(initialSection);
 
   React.useEffect(() => {
@@ -125,14 +125,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <Monitor size={17} />
               <span>{t('settings.display')}</span>
-            </button>
-            <button
-              type="button"
-              className={`settings-nav-item ${section === 'trim' ? 'active' : ''}`}
-              onClick={() => setSection('trim')}
-            >
-              <Sparkles size={17} />
-              <span>{t('settings.trim')}</span>
             </button>
             <button
               type="button"
@@ -167,9 +159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h2>
               {section === 'display'
                 ? t('settings.displayTitle')
-                : section === 'trim'
-                  ? t('settings.trimTitle')
-                  : section === 'audio'
+                : section === 'audio'
                     ? t('settings.audioTitle')
                     : section === 'emulators'
                       ? t('settings.emulatorsTitle')
@@ -276,6 +266,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                   </div>
+                </div>
+
+
+                <div className="pref-group-label">{t('settings.trimGroup')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.trimColor')}</div>
+                      <div className="pref-desc">{t('settings.trimColorDesc')}</div>
+                    </div>
+                    <div className="trim-select-wrap">
+                      <select
+                        className="ubuntu-select"
+                        value={trim.colorOption}
+                        onChange={(e) =>
+                          onUpdateTrim({ colorOption: e.target.value as TrimColorOption })
+                        }
+                      >
+                        {TRIM_COLOR_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.labelKey ? t(opt.labelKey) : opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {trim.colorOption === 'custom' && (
+                        <input
+                          type="color"
+                          className="color-picker-input"
+                          value={trim.customColor}
+                          onChange={(e) => onUpdateTrim({ customColor: e.target.value })}
+                          title={t('settings.customTrimColor')}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {(
+                    [
+                      {
+                        key: 'windowShadow',
+                        title: t('settings.windowShadow'),
+                        desc: t('settings.windowShadowDesc'),
+                      },
+                      {
+                        key: 'sidebarSpacer',
+                        title: t('settings.sidebarSpacer'),
+                        desc: t('settings.sidebarSpacerDesc'),
+                      },
+                      {
+                        key: 'buttonTrim',
+                        title: t('settings.buttonTrim'),
+                        desc: t('settings.buttonTrimDesc'),
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const checked = trim[item.key];
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        className="pref-row trim-check-row"
+                        onClick={() => onUpdateTrim({ [item.key]: !checked })}
+                      >
+                        <span className={`check-circle ${checked ? 'checked' : ''}`}>
+                          {checked && <Check size={13} strokeWidth={3} />}
+                        </span>
+                        <div className="trim-check-text">
+                          <div className="pref-title">{item.title}</div>
+                          <div className="pref-desc">{item.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="pref-group-label">{t('settings.wallpaperGroup')}</div>
@@ -499,7 +564,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <label className="ubuntu-switch">
                       <input
                         type="checkbox"
-                        checked={display.channelSnapshots !== false}
+                        checked={display.channelSnapshots === true}
                         onChange={(e) =>
                           onUpdateDisplay({ channelSnapshots: e.target.checked })
                         }
@@ -537,84 +602,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     </div>
                   ))}
-                </div>
-              </>
-            )}
-
-            {section === 'trim' && (
-              <>
-                <div className="pref-group-label">{t('settings.trimGroup')}</div>
-                <div className="pref-card">
-                  <div className="pref-row">
-                    <div>
-                      <div className="pref-title">{t('settings.trimColor')}</div>
-                      <div className="pref-desc">{t('settings.trimColorDesc')}</div>
-                    </div>
-                    <div className="trim-select-wrap">
-                      <select
-                        className="ubuntu-select"
-                        value={trim.colorOption}
-                        onChange={(e) =>
-                          onUpdateTrim({ colorOption: e.target.value as TrimColorOption })
-                        }
-                      >
-                        {TRIM_COLOR_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.labelKey ? t(opt.labelKey) : opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      {trim.colorOption === 'custom' && (
-                        <input
-                          type="color"
-                          className="color-picker-input"
-                          value={trim.customColor}
-                          onChange={(e) => onUpdateTrim({ customColor: e.target.value })}
-                          title={t('settings.customTrimColor')}
-                        />
-                      )}
-                    </div>
-                  </div>
-
-                  {(
-                    [
-                      {
-                        key: 'windowShadow',
-                        title: t('settings.windowShadow'),
-                        desc: t('settings.windowShadowDesc'),
-                      },
-                      {
-                        key: 'sidebarSpacer',
-                        title: t('settings.sidebarSpacer'),
-                        desc: t('settings.sidebarSpacerDesc'),
-                      },
-                      {
-                        key: 'buttonTrim',
-                        title: t('settings.buttonTrim'),
-                        desc: t('settings.buttonTrimDesc'),
-                      },
-                    ] as const
-                  ).map((item) => {
-                    const checked = trim[item.key];
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={checked}
-                        className="pref-row trim-check-row"
-                        onClick={() => onUpdateTrim({ [item.key]: !checked })}
-                      >
-                        <span className={`check-circle ${checked ? 'checked' : ''}`}>
-                          {checked && <Check size={13} strokeWidth={3} />}
-                        </span>
-                        <div className="trim-check-text">
-                          <div className="pref-title">{item.title}</div>
-                          <div className="pref-desc">{item.desc}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
                 </div>
               </>
             )}

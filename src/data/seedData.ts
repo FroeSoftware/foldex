@@ -236,7 +236,7 @@ export function createInitialState(): FoldexState {
       showBadges: true,
       autoFetchCovers: true,
       language: 'en',
-      channelSnapshots: true,
+      channelSnapshots: false,
     },
     trim: {
       colorOption: 'ubuntu-orange',

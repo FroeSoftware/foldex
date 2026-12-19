@@ -120,7 +120,8 @@ export interface DisplaySettings {
   language?: LanguageCode;
   /**
    * Channel snapshot frames: captured once when the app opens (never on a
-   * timer). Undefined means enabled.
+   * timer). Fresh profiles default to off; existing profiles keep their
+   * saved choice (undefined in an old profile means the old default, on).
    */
   channelSnapshots?: boolean;
   /**

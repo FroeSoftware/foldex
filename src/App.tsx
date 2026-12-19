@@ -142,7 +142,7 @@ export const App: React.FC = () => {
 
   // Modal states
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'display' | 'trim' | 'audio' | 'about'>('display');
+  const [settingsTab, setSettingsTab] = useState<'display' | 'audio' | 'about'>('display');
   const [tabModalOpen, setTabModalOpen] = useState(false);
   const [subModalOpen, setSubModalOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<SubsectionItem | null>(null);
@@ -204,8 +204,10 @@ export const App: React.FC = () => {
             ),
             display: (() => {
               // Strip the pre-release snapshotInterval field if an old
-              // state file still carries it; snapshots capture once per
-              // app open and are on unless explicitly disabled.
+              // state file still carries it. Existing profiles keep
+              // their saved snapshot choice; profiles that predate the
+              // toggle keep the old default (on). Fresh profiles seed
+              // snapshots off (see seedData).
               const { snapshotInterval: _legacyInterval, ...restDisplay } =
                 saved.display as typeof saved.display & { snapshotInterval?: string };
               return {
@@ -1663,7 +1665,7 @@ export const App: React.FC = () => {
               searchQuery={searchQuery}
               health={iptvHealth}
               healthProgress={iptvHealthProgress}
-              snapshotsEnabled={state.display.channelSnapshots !== false}
+              snapshotsEnabled={state.display.channelSnapshots === true}
               language={language}
               catalogLoading={catalogLoading}
               catalogError={catalogError}
