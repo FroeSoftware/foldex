@@ -384,6 +384,7 @@ export const fr: Record<string, string> = {
   "iptv.playerMute": "Couper le son",
   "iptv.playerUnmute": "Rétablir le son",
   "iptv.playerFullscreen": "Plein écran",
+  "iptv.playerExitFullscreen": "Quitter le plein écran",
   "iptv.playerRetry": "Réessayer",
   "iptv.playerError": "Cette chaîne n'a pas pu être lue. Le flux est peut-être hors ligne ou indisponible depuis votre connexion.",
   "iptv.playerConnecting": "Connexion au flux…",

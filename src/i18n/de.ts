@@ -384,6 +384,7 @@ export const de: Record<string, string> = {
   "iptv.playerMute": "Stumm",
   "iptv.playerUnmute": "Ton an",
   "iptv.playerFullscreen": "Vollbild",
+  "iptv.playerExitFullscreen": "Vollbild beenden",
   "iptv.playerRetry": "Erneut versuchen",
   "iptv.playerError": "Dieser Kanal konnte nicht abgespielt werden. Der Stream ist möglicherweise offline oder von Ihrer Verbindung aus nicht verfügbar.",
   "iptv.playerConnecting": "Verbindung zum Stream wird hergestellt…",

@@ -384,6 +384,7 @@ export const zh: Record<string, string> = {
   "iptv.playerMute": "静音",
   "iptv.playerUnmute": "取消静音",
   "iptv.playerFullscreen": "全屏",
+  "iptv.playerExitFullscreen": "退出全屏",
   "iptv.playerRetry": "重试",
   "iptv.playerError": "无法播放此频道。流可能离线或您的连接无法访问。",
   "iptv.playerConnecting": "正在连接流…",

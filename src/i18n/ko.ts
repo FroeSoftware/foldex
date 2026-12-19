@@ -384,6 +384,7 @@ export const ko: Record<string, string> = {
   "iptv.playerMute": "음소거",
   "iptv.playerUnmute": "음소거 해제",
   "iptv.playerFullscreen": "전체 화면",
+  "iptv.playerExitFullscreen": "전체 화면 종료",
   "iptv.playerRetry": "다시 시도",
   "iptv.playerError": "이 채널을 재생할 수 없습니다. 스트림이 오프라인이거나 연결에서 사용할 수 없을 수 있습니다.",
   "iptv.playerConnecting": "스트림에 연결 중…",

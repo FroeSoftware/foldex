@@ -409,6 +409,7 @@ export const en: Record<string, string> = {
   'iptv.playerMute': 'Mute',
   'iptv.playerUnmute': 'Unmute',
   'iptv.playerFullscreen': 'Fullscreen',
+  'iptv.playerExitFullscreen': 'Exit fullscreen',
   'iptv.playerRetry': 'Retry',
   'iptv.playerError': 'This channel couldn\'t be played. The stream may be offline or unavailable from your connection.',
   'iptv.playerConnecting': 'Connecting to stream…',

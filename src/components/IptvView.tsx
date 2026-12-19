@@ -47,7 +47,13 @@ interface IptvViewProps {
   onPlaybackResult: (streamUrl: string, ok: boolean) => void;
 }
 
-const CHUNK_SIZE = 48;
+/**
+ * Cards rendered (and snapshot-captured) per lazy batch. Startup renders
+ * one batch of the startup language's default country; scrolling to the
+ * sentinel loads the next batch, so previews never fan out across the
+ * whole catalog at app open.
+ */
+const BATCH_SIZE = 20;
 /** Snapshot captures are once-per-app-open: at most this many tries per channel per session. */
 const SNAPSHOT_MAX_ATTEMPTS = 2;
 const SNAPSHOT_RETRY_BACKOFF_MS = 60_000;
@@ -83,7 +89,15 @@ export const IptvView: React.FC<IptvViewProps> = ({
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [countryMenuOpen, setCountryMenuOpen] = useState(false);
   const [iptvSearch, setIptvSearch] = useState('');
-  const [countrySelection, setCountrySelection] = useState<string>(ALL_COUNTRIES);
+  // Start on the startup language's default country from the first render
+  // (when channels are already loaded) so preview loading never fans out
+  // across other countries before the selection settles.
+  const [countrySelection, setCountrySelection] = useState<string>(() =>
+    defaultCountryForLanguage(
+      language,
+      groupChannelsByCountry(channels).map((g) => g.code)
+    )
+  );
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
@@ -102,7 +116,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
   const snapshotAttemptsRef = useRef<Record<string, { count: number; last: number }>>({});
   /** True once the user picks a country by hand; a language change clears it. */
   const manualCountryRef = useRef(false);
-  const [renderedGroupCount, setRenderedGroupCount] = useState(10);
+  const [renderedGroupCount, setRenderedGroupCount] = useState(1);
 
   const isUnavailable = useCallback(
     (ch: LibraryEntry) => Boolean(ch.streamUrl && health[ch.streamUrl]?.ok === false),
@@ -178,8 +192,12 @@ export const IptvView: React.FC<IptvViewProps> = ({
     });
   }, [channels, searchQuery, iptvSearch, countrySelection, showUnavailable, isUnavailable]);
 
+  /* Any filter change restarts lazy loading from the top: one group,
+     one batch, scrolled back to the start. */
   useEffect(() => {
-    setRenderedGroupCount(10);
+    setRenderedGroupCount(1);
+    setGroupLimits({});
+    scrollRef.current?.scrollTo({ top: 0 });
   }, [tab.id, searchQuery, iptvSearch, countrySelection, showUnavailable]);
 
   const groups = useMemo(
@@ -246,11 +264,11 @@ export const IptvView: React.FC<IptvViewProps> = ({
           if (code) {
             setGroupLimits((prev) => ({
               ...prev,
-              [code]: (prev[code] ?? CHUNK_SIZE) + CHUNK_SIZE,
+              [code]: (prev[code] ?? BATCH_SIZE) + BATCH_SIZE,
             }));
           }
           if (el.dataset.groupSentinel) {
-            setRenderedGroupCount((prev) => prev + 10);
+            setRenderedGroupCount((prev) => prev + 1);
           }
         }
       },
@@ -296,9 +314,20 @@ export const IptvView: React.FC<IptvViewProps> = ({
   /* --- Snapshot capture: once per app open, never on a timer ---
      Stored snapshots from earlier sessions show immediately; each visible
      channel is refreshed a single time this session as it comes into view.
-     A failed capture may retry once after a backoff (still bounded). */
+     A failed capture may retry once after a backoff (still bounded).
+     Scope: candidates come only from the filtered list on screen (the
+     selected country / search), and only once the country selection has
+     settled on the startup default or a manual pick — so at app open,
+     captures cover just the first batch of the default country and grow
+     batch by batch as the user scrolls. Other countries capture nothing
+     until the user actually views them. */
   useEffect(() => {
     if (!snapshotsEnabled) return;
+    const selectionSettled =
+      manualCountryRef.current ||
+      countrySelection ===
+        defaultCountryForLanguage(language, countryCodesRef.current);
+    if (!selectionSettled) return;
     let cancelled = false;
     const abort = new AbortController();
     const processQueue = async () => {
@@ -307,7 +336,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
       try {
         while (!cancelled) {
           const now = Date.now();
-          const candidate = channels.find((ch) => {
+          const candidate = visibleChannels.find((ch) => {
             if (!ch.streamUrl || !visibleIds.has(ch.id)) return false;
             if (healthRef.current[ch.streamUrl]?.ok === false) return false;
             const key = snapshotKeyForUrl(ch.streamUrl);
@@ -352,7 +381,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
       cancelled = true;
       abort.abort();
     };
-  }, [channels, visibleIds, snapshotsEnabled, onPlaybackResult]);
+  }, [visibleChannels, visibleIds, snapshotsEnabled, onPlaybackResult, countrySelection, language]);
 
   const previewCapTimerRef = useRef<number | null>(null);
 
@@ -624,7 +653,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
       ) : (
         <div className="viewer-scroll" ref={scrollRef}>
           {groups.slice(0, renderedGroupCount).map((group) => {
-            const limit = groupLimits[group.code] ?? CHUNK_SIZE;
+            const limit = groupLimits[group.code] ?? BATCH_SIZE;
             const shown = group.channels.slice(0, limit);
             const remaining = group.channels.length - shown.length;
             return (
@@ -672,7 +701,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
                       type="button"
                       className="ubuntu-btn iptv-show-more"
                       onClick={() =>
-                        setGroupLimits((prev) => ({ ...prev, [group.code]: limit + CHUNK_SIZE }))
+                        setGroupLimits((prev) => ({ ...prev, [group.code]: limit + BATCH_SIZE }))
                       }
                     >
                       {t('iptv.showMore', { count: remaining })}

@@ -384,6 +384,7 @@ export const ja: Record<string, string> = {
   "iptv.playerMute": "ミュート",
   "iptv.playerUnmute": "ミュート解除",
   "iptv.playerFullscreen": "フルスクリーン",
+  "iptv.playerExitFullscreen": "全画面を終了",
   "iptv.playerRetry": "再試行",
   "iptv.playerError": "このチャンネルを再生できませんでした。ストリームがオフラインか、接続から利用できない可能性があります。",
   "iptv.playerConnecting": "ストリームに接続中…",

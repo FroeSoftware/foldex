@@ -384,6 +384,7 @@ export const ru: Record<string, string> = {
   "iptv.playerMute": "Без звука",
   "iptv.playerUnmute": "Включить звук",
   "iptv.playerFullscreen": "Полный экран",
+  "iptv.playerExitFullscreen": "Выйти из полноэкранного режима",
   "iptv.playerRetry": "Повторить",
   "iptv.playerError": "Этот канал не удалось воспроизвести. Поток может быть офлайн или недоступен с вашего соединения.",
   "iptv.playerConnecting": "Подключение к потоку…",

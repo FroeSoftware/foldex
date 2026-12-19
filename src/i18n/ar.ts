@@ -384,6 +384,7 @@ export const ar: Record<string, string> = {
   "iptv.playerMute": "كتم",
   "iptv.playerUnmute": "إلغاء الكتم",
   "iptv.playerFullscreen": "ملء الشاشة",
+  "iptv.playerExitFullscreen": "الخروج من ملء الشاشة",
   "iptv.playerRetry": "إعادة المحاولة",
   "iptv.playerError": "تعذّر تشغيل هذه القناة. قد يكون البث غير متصل أو غير متاح من اتصالك.",
   "iptv.playerConnecting": "جارٍ الاتصال بالبث…",

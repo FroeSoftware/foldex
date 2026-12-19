@@ -384,6 +384,7 @@ export const es: Record<string, string> = {
   "iptv.playerMute": "Silenciar",
   "iptv.playerUnmute": "Activar sonido",
   "iptv.playerFullscreen": "Pantalla completa",
+  "iptv.playerExitFullscreen": "Salir de pantalla completa",
   "iptv.playerRetry": "Reintentar",
   "iptv.playerError": "Este canal no se pudo reproducir. La transmisión puede estar fuera de línea o no disponible desde tu conexión.",
   "iptv.playerConnecting": "Conectando a la transmisión…",
