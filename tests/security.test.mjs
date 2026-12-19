@@ -1,0 +1,445 @@
+// Logic tests for the v0.3.0 security-audit fixes.
+// Run: npm test (esbuild-bundles each test file, then node).
+import assert from 'node:assert';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
+import {
+  fetchWithRedirectValidation,
+  isAllowedMediaPath,
+  isPrivateOrLocalHost,
+  isSafeOpenPathTarget,
+  isSafeSteamUrl,
+  quoteCommandArg,
+  readTextWithCap,
+  splitCommandArgs,
+  steamRunUrl,
+  stripBidiControls,
+  urlHostIsPrivateOrLocal,
+  writePrivateFileSync,
+} from '../electron/security.ts';
+import { parseDesktopExec } from '../electron/resolvers.ts';
+import { validateHealthMap, validateState } from '../electron/stateValidation.ts';
+import {
+  gunzipBounded,
+  inflateBounded,
+  validateCsoHeader,
+} from '../electron/resolvers.ts';
+import {
+  listZipEntries,
+  MAX_EXTRACTED_BYTES,
+  MAX_TOTAL_EXTRACTED_BYTES,
+  MAX_ZIP_COMPANIONS,
+  zipEntryRatioExceeded,
+  zipExtractionTotalBytes,
+} from '../electron/zipRom.ts';
+import {
+  isSafeLogoUrl,
+  isStreamUrlAllowed,
+  sanitizeLogoUrl,
+} from '../src/utils/urlSafety.ts';
+import { parseM3u } from '../src/utils/m3u.ts';
+import { MAX_PROBES_PER_HOST } from '../src/utils/iptvEngine.ts';
+
+let passed = 0;
+const check = (name, fn) => {
+  const result = fn();
+  if (result instanceof Promise) {
+    return result.then(() => {
+      passed += 1;
+      console.log(`ok - ${name}`);
+    });
+  }
+  passed += 1;
+  console.log(`ok - ${name}`);
+  return Promise.resolve();
+};
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foldex-sec-test-'));
+const cacheDir = path.join(tmp, 'cover-cache');
+fs.mkdirSync(cacheDir, { recursive: true });
+const cachedCover = path.join(cacheDir, 'abc.jpg');
+fs.writeFileSync(cachedCover, 'jpeg-bytes');
+const customCover = path.join(tmp, 'my-cover.png');
+fs.writeFileSync(customCover, 'png-bytes');
+const secret = path.join(tmp, 'secret.txt');
+fs.writeFileSync(secret, 'nope');
+
+await check('media allowlist serves cache files, rejects everything else', () => {
+  const registered = new Set();
+  assert.equal(isAllowedMediaPath(cachedCover, [cacheDir], registered), true);
+  assert.equal(isAllowedMediaPath(secret, [cacheDir], registered), false);
+  assert.equal(isAllowedMediaPath('/etc/passwd', [cacheDir], registered), false);
+  assert.equal(isAllowedMediaPath(customCover, [cacheDir], registered), false);
+  assert.equal(isAllowedMediaPath('relative/path.jpg', [cacheDir], registered), false);
+});
+
+await check('media allowlist serves explicitly registered paths', () => {
+  const registered = new Set([fs.realpathSync(customCover)]);
+  assert.equal(isAllowedMediaPath(customCover, [cacheDir], registered), true);
+  assert.equal(isAllowedMediaPath(secret, [cacheDir], registered), false);
+});
+
+await check('media allowlist resolves symlinks before deciding', () => {
+  const link = path.join(cacheDir, 'link.jpg');
+  fs.symlinkSync(secret, link);
+  assert.equal(isAllowedMediaPath(link, [cacheDir], new Set()), false);
+});
+
+await check('private/local host detection (IPv4)', () => {
+  for (const host of [
+    '127.0.0.1', '10.0.0.5', '192.168.1.20', '172.16.0.1', '172.31.255.1',
+    '169.254.1.1', '0.0.0.0', '100.64.1.1', '198.18.0.1', '255.255.255.255',
+  ]) {
+    assert.equal(isPrivateOrLocalHost(host), true, host);
+  }
+  for (const host of ['8.8.8.8', '1.1.1.1', '172.32.0.1', '93.184.216.34']) {
+    assert.equal(isPrivateOrLocalHost(host), false, host);
+  }
+});
+
+await check('private/local host detection (names + IPv6)', () => {
+  assert.equal(isPrivateOrLocalHost('localhost'), true);
+  assert.equal(isPrivateOrLocalHost('tuner.local'), true);
+  assert.equal(isPrivateOrLocalHost('example.com'), false);
+  assert.equal(isPrivateOrLocalHost('::1'), true);
+  assert.equal(isPrivateOrLocalHost('fe80::1'), true);
+  assert.equal(isPrivateOrLocalHost('fd00::1'), true);
+  assert.equal(isPrivateOrLocalHost('::ffff:192.168.0.1'), true);
+  assert.equal(isPrivateOrLocalHost('::ffff:8.8.8.8'), false);
+  assert.equal(isPrivateOrLocalHost('2606:4700:4700::1111'), false);
+  assert.equal(urlHostIsPrivateOrLocal('http://192.168.1.5:8080/x.m3u8'), true);
+  assert.equal(urlHostIsPrivateOrLocal('https://streams.example/x.m3u8'), false);
+  assert.equal(urlHostIsPrivateOrLocal('not a url'), true);
+});
+
+await check('logo URL validation rejects dangerous schemes', () => {
+  assert.equal(isSafeLogoUrl('https://img.example/logo.png'), true);
+  assert.equal(isSafeLogoUrl('http://img.example/logo.png'), true);
+  assert.equal(isSafeLogoUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isSafeLogoUrl('file:///etc/passwd'), false);
+  assert.equal(isSafeLogoUrl('foldex-media://local/?path=/etc/passwd'), false);
+  assert.equal(isSafeLogoUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeLogoUrl(''), false);
+  assert.equal(sanitizeLogoUrl('file:///x.png'), undefined);
+  assert.equal(sanitizeLogoUrl(' https://img.example/l.png '), 'https://img.example/l.png');
+});
+
+const playlist = `#EXTM3U
+#EXTINF:-1 tvg-id="Pub.us" tvg-logo="https://img.example/pub.png",Public
+https://streams.example/pub.m3u8
+#EXTINF:-1 tvg-id="Lan.us" tvg-logo="https://img.example/lan.png",LAN Tuner
+http://192.168.1.50:5004/auto/v3.1
+#EXTINF:-1 tvg-id="Evil.us" tvg-logo="file:///etc/passwd",Evil Logo
+https://streams.example/evil.m3u8
+#EXTINF:-1 tvg-id="PrivLogo.us" tvg-logo="http://10.0.0.9/logo.png",Private Logo
+https://streams.example/pl.m3u8
+`;
+
+await check('catalog parse drops private streams, sanitizes logos', () => {
+  const channels = parseM3u(playlist, { allowPrivateHosts: false });
+  assert.deepEqual(channels.map((c) => c.name), ['Public', 'Evil Logo', 'Private Logo']);
+  assert.equal(channels.find((c) => c.name === 'Evil Logo').logoUrl, undefined);
+  assert.equal(channels.find((c) => c.name === 'Private Logo').logoUrl, undefined);
+  assert.equal(channels.find((c) => c.name === 'Public').logoUrl, 'https://img.example/pub.png');
+});
+
+await check('user playlist parse keeps LAN streams, still sanitizes logos', () => {
+  const channels = parseM3u(playlist, { allowPrivateHosts: true });
+  assert.equal(channels.length, 4);
+  assert.ok(channels.some((c) => c.streamUrl.includes('192.168.1.50')));
+  assert.equal(channels.find((c) => c.name === 'Evil Logo').logoUrl, undefined);
+  assert.equal(channels.find((c) => c.name === 'Private Logo').logoUrl, 'http://10.0.0.9/logo.png');
+});
+
+await check('fetch text cap aborts oversized responses', async () => {
+  const big = new Response('x'.repeat(5000), {
+    headers: { 'content-length': '5000' },
+  });
+  await assert.rejects(() => readTextWithCap(big, 1024, 'Playlist'), /too large/);
+  const streamed = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('y'.repeat(2000)));
+        controller.enqueue(new TextEncoder().encode('y'.repeat(2000)));
+        controller.close();
+      },
+    })
+  );
+  await assert.rejects(() => readTextWithCap(streamed, 1024, 'Playlist'), /exceeded/);
+  const ok = new Response('small');
+  assert.equal(await readTextWithCap(ok, 1024, 'Playlist'), 'small');
+});
+
+await check('bounded decompression refuses bombs', () => {
+  const bomb = zlib.gzipSync(Buffer.alloc(4 * 1024 * 1024, 0));
+  assert.equal(gunzipBounded(bomb, 1024 * 1024), null);
+  assert.equal(gunzipBounded(bomb, 8 * 1024 * 1024).length, 4 * 1024 * 1024);
+  const deflated = zlib.deflateSync(Buffer.alloc(2 * 1024 * 1024, 7));
+  assert.equal(inflateBounded(deflated, 1024), null);
+  assert.equal(inflateBounded(deflated, 4 * 1024 * 1024).length, 2 * 1024 * 1024);
+});
+
+await check('CSO header validation rejects crafted sizes', () => {
+  const makeHeader = ({ headerSize = 24, totalBytes = 2048n * 100n, blockSize = 2048, align = 0 }) => {
+    const header = Buffer.alloc(0x18);
+    header.write('CISO', 0, 'ascii');
+    header.writeUInt32LE(headerSize, 4);
+    header.writeBigUInt64LE(totalBytes, 8);
+    header.writeUInt32LE(blockSize, 16);
+    header[21] = align;
+    return header;
+  };
+  const fileSize = 24 + 101 * 4 + 5000;
+  assert.ok(validateCsoHeader(makeHeader({}), fileSize));
+  assert.equal(validateCsoHeader(makeHeader({ blockSize: 0 }), fileSize), null);
+  assert.equal(validateCsoHeader(makeHeader({ blockSize: 64 * 1024 * 1024 }), fileSize), null);
+  assert.equal(validateCsoHeader(makeHeader({ totalBytes: 10n ** 15n }), fileSize), null);
+  assert.equal(validateCsoHeader(makeHeader({ align: 99 }), fileSize), null);
+  assert.equal(validateCsoHeader(makeHeader({}), 100), null); // index past EOF
+  const badMagic = makeHeader({});
+  badMagic.write('NOPE', 0, 'ascii');
+  assert.equal(validateCsoHeader(badMagic, fileSize), null);
+});
+
+await check('per-zip extraction budget enforces total cap', () => {
+  const entry = (size) => ({
+    name: 'rom.bin', isDirectory: false, method: 8,
+    compressedSize: size, uncompressedSize: size, crc32: 0,
+    localHeaderOffset: 0, encrypted: false,
+  });
+  const companion = (size) => ({ entry: entry(size), relativePath: 'rom.bin' });
+  assert.equal(zipExtractionTotalBytes(entry(100), [companion(50)]), 150);
+  assert.equal(zipExtractionTotalBytes(entry(MAX_EXTRACTED_BYTES + 1)), null);
+  assert.equal(
+    zipExtractionTotalBytes(entry(MAX_EXTRACTED_BYTES), [
+      companion(MAX_EXTRACTED_BYTES),
+      companion(MAX_EXTRACTED_BYTES),
+      companion(1),
+    ]),
+    null
+  );
+  assert.equal(
+    zipExtractionTotalBytes(entry(MAX_EXTRACTED_BYTES), [companion(MAX_EXTRACTED_BYTES)]),
+    MAX_TOTAL_EXTRACTED_BYTES
+  );
+});
+
+await check('private file writes are owner-only (0o600 / 0o700)', () => {
+  const target = path.join(tmp, 'private-dir', 'state.json');
+  writePrivateFileSync(target, '{"secret":true}');
+  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(target)).mode & 0o777, 0o700);
+  assert.equal(fs.readFileSync(target, 'utf-8'), '{"secret":true}');
+});
+
+await check('per-host probe cap is 2', () => {
+  assert.equal(MAX_PROBES_PER_HOST, 2);
+});
+
+/* --- Deep-audit fixes (H1-H4, M-series, L-series) --- */
+
+const redirectFetch = (map) => async (url) => {
+  const target = map[url];
+  if (target === undefined) return new Response('ok', { status: 200 });
+  return new Response(null, { status: 302, headers: { location: target } });
+};
+
+await check('redirect wrapper blocks file:// and private hops for catalog policy', async () => {
+  const toFile = redirectFetch({ 'https://a.example/x': 'file:///etc/passwd' });
+  await assert.rejects(
+    () => fetchWithRedirectValidation(toFile, 'https://a.example/x', {}, { allowPrivateHosts: false }),
+    /http\(s\)/
+  );
+  const toLan = redirectFetch({ 'https://a.example/x': 'http://192.168.1.9/admin' });
+  await assert.rejects(
+    () => fetchWithRedirectValidation(toLan, 'https://a.example/x', {}, { allowPrivateHosts: false }),
+    /private/
+  );
+  const ok = await fetchWithRedirectValidation(
+    toLan, 'https://a.example/x', {}, { allowPrivateHosts: true }
+  );
+  assert.equal(ok.status, 200);
+});
+
+await check('redirect wrapper blocks DNS rebinding and enforces https', async () => {
+  const plain = redirectFetch({});
+  const rebind = async () => ['10.0.0.7'];
+  await assert.rejects(
+    () =>
+      fetchWithRedirectValidation(
+        plain, 'https://evil.example/x', {}, { allowPrivateHosts: false }, rebind
+      ),
+    /resolves to a private/
+  );
+  await assert.rejects(
+    () =>
+      fetchWithRedirectValidation(
+        plain, 'http://a.example/x', {}, { allowPrivateHosts: false, requireHttps: true }
+      ),
+    /https/
+  );
+  const loop = redirectFetch({ 'https://a.example/x': 'https://a.example/x' });
+  await assert.rejects(
+    () => fetchWithRedirectValidation(loop, 'https://a.example/x', {}, { allowPrivateHosts: false }),
+    /Too many redirects/
+  );
+});
+
+await check('command splitter handles escapes and rejects unterminated quotes', () => {
+  assert.deepEqual(splitCommandArgs('/usr/bin/pcsx2 -batch --'), ['/usr/bin/pcsx2', '-batch', '--']);
+  assert.deepEqual(splitCommandArgs('"/opt/my emu/run" -x'), ['/opt/my emu/run', '-x']);
+  assert.deepEqual(splitCommandArgs("/opt/a\\ b/run 'two words'"), ['/opt/a b/run', 'two words']);
+  assert.deepEqual(splitCommandArgs('run "a\\"b"'), ['run', 'a"b']);
+  assert.equal(splitCommandArgs('run "unterminated'), null);
+  assert.equal(splitCommandArgs("run 'unterminated"), null);
+  assert.deepEqual(splitCommandArgs(quoteCommandArg('/opt/a b/$x')), ['/opt/a b/$x']);
+});
+
+await check('desktop Exec parsing is spec-shaped and rejects shell syntax', () => {
+  assert.deepEqual(parseDesktopExec('/usr/bin/dolphin-emu %f'), ['/usr/bin/dolphin-emu']);
+  assert.deepEqual(parseDesktopExec('env FOO=1 "/opt/My Emu/run" %U'), ['env', 'FOO=1', '/opt/My Emu/run']);
+  assert.deepEqual(parseDesktopExec('flatpak run org.DolphinEmu.dolphin-emu'), ['flatpak', 'run', 'org.DolphinEmu.dolphin-emu']);
+  assert.equal(parseDesktopExec('/bin/sh -c "id; rm -rf ~"')?.[0], '/bin/sh'); // argv form, never a shell
+  assert.equal(parseDesktopExec('a;b %f'), null);
+  assert.equal(parseDesktopExec('"unterminated'), null);
+  assert.equal(parseDesktopExec(''), null);
+});
+
+await check('steam URL and openPath allowlists', () => {
+  assert.equal(isSafeSteamUrl('steam://rungameid/440'), true);
+  assert.equal(isSafeSteamUrl('steam://rungameid/440;evil'), false);
+  assert.equal(isSafeSteamUrl('steam://open/console'), false);
+  assert.equal(steamRunUrl('440'), 'steam://rungameid/440');
+  assert.equal(steamRunUrl('44x'), null);
+  assert.equal(isSafeOpenPathTarget('/home/u/movie.mp4', false), true);
+  assert.equal(isSafeOpenPathTarget('/home/u/evil.desktop', false), false);
+  assert.equal(isSafeOpenPathTarget('/home/u/evil.AppImage', false), false);
+  assert.equal(isSafeOpenPathTarget('/home/u/run.sh', false), false);
+  assert.equal(isSafeOpenPathTarget('/home/u/games', true), true);
+  assert.equal(isSafeOpenPathTarget('relative/movie.mp4', false), false);
+});
+
+await check('state validation sanitizes hostile state', () => {
+  const hostile = {
+    tabs: [{ id: 't1', name: 'Games‮evil', icon: 'gamepad' }],
+    subsections: [],
+    items: [
+      {
+        id: 'i1', tabId: 't1', subsectionId: null, title: 'X'.repeat(500),
+        sourceType: 'channel', streamUrl: 'javascript:alert(1)',
+        logoUrl: 'file:///etc/passwd', targetPath: 'relative/path',
+        order: 0, createdAt: 1,
+      },
+      {
+        id: 'i2', tabId: 't1', subsectionId: null, title: 'Good',
+        sourceType: 'emulator', targetPath: '/roms/game.iso',
+        launchArgs: '/usr/bin/pcsx2 --', order: 1, createdAt: 2,
+      },
+      {
+        id: 'i3', tabId: 't1', subsectionId: null, title: 'Bad type',
+        sourceType: 'rootkit', order: 2, createdAt: 3,
+      },
+      {
+        id: 'i4', tabId: 'missing-tab', subsectionId: null, title: 'Orphan',
+        sourceType: 'movie', order: 3, createdAt: 4,
+      },
+    ],
+    recent: [],
+    activeTabId: 't1',
+    activeSubsectionId: null,
+    sortMode: 'custom',
+    display: { baseMode: 'dark' },
+    trim: {},
+    audio: {},
+  };
+  const validated = validateState(hostile);
+  assert.ok(validated);
+  assert.equal(validated.tabs[0].name.includes('‮'), false);
+  assert.equal(validated.items.length, 2);
+  const chan = validated.items.find((i) => i.id === 'i1');
+  assert.equal(chan.streamUrl, undefined);
+  assert.equal(chan.logoUrl, undefined);
+  assert.equal(chan.targetPath, undefined);
+  assert.equal(chan.title.length, 300);
+  assert.equal(validateState(null), null);
+  assert.equal(validateState({ tabs: 'nope', items: [] }), null);
+  assert.equal(validateState({ tabs: [], items: [] }), null);
+});
+
+await check('health map validation drops junk', () => {
+  const map = validateHealthMap({
+    'https://a.example/x.m3u8': { ok: true, checkedAt: 123 },
+    'file:///etc/passwd': { ok: true, checkedAt: 1 },
+    'https://b.example/y': { ok: 'yes', checkedAt: 1 },
+    'https://c.example/z': 'nope',
+  });
+  assert.deepEqual(Object.keys(map), ['https://a.example/x.m3u8']);
+});
+
+await check('zip ratio and companion caps', () => {
+  const entry = (compressed, uncompressed) => ({
+    name: 'rom.bin', isDirectory: false, method: 8,
+    compressedSize: compressed, uncompressedSize: uncompressed, crc32: 0,
+    localHeaderOffset: 0, encrypted: false,
+  });
+  assert.equal(zipEntryRatioExceeded(entry(1000, 200 * 1024 * 1024)), true);
+  assert.equal(zipEntryRatioExceeded(entry(50 * 1024 * 1024, 100 * 1024 * 1024)), false);
+  assert.equal(zipEntryRatioExceeded(entry(10, 500 * 1024)), false); // small entries exempt
+  const many = Array.from({ length: MAX_ZIP_COMPANIONS + 1 }, () => ({
+    entry: entry(10, 10), relativePath: 'x.bin',
+  }));
+  assert.equal(zipExtractionTotalBytes(entry(10, 10), many), null);
+});
+
+await check('zip entry-count cap rejects directory floods', () => {
+  const zipPath = path.join(tmp, 'flood.zip');
+  // Minimal stored-zip writer: local headers + central directory.
+  const name = Buffer.from('a.bin');
+  const crc = 0;
+  const local = Buffer.alloc(30 + name.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt16LE(name.length, 26);
+  name.copy(local, 30);
+  const count = 5000;
+  const chunks = [];
+  const centrals = [];
+  let offset = 0;
+  for (let i = 0; i < count; i++) {
+    chunks.push(local);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  fs.writeFileSync(zipPath, Buffer.concat([...chunks, cd, eocd]));
+  assert.throws(() => listZipEntries(zipPath), /too many files/);
+});
+
+await check('renderer stream policy mirror', () => {
+  assert.equal(isStreamUrlAllowed('https://streams.example/x.m3u8', false), true);
+  assert.equal(isStreamUrlAllowed('http://192.168.1.5/x.m3u8', false), false);
+  assert.equal(isStreamUrlAllowed('http://192.168.1.5/x.m3u8', true), true);
+  assert.equal(isStreamUrlAllowed('file:///etc/passwd', true), false);
+  assert.equal(stripBidiControls('a‮b⁦c'), 'abc');
+});
+
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(`\n${passed} checks passed`);
