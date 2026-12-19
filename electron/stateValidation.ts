@@ -1,0 +1,352 @@
+import * as path from 'node:path';
+import { cleanDisplayText, parseHttpUrl, stripBidiControls } from './security';
+
+/**
+ * Schema validation for foldex-state.json (H3/L1).
+ *
+ * The state file is user-writable data: a planted or corrupted file must
+ * not become a launch vector or white-screen the app. Validation runs
+ * in the main process on both load and save. Known fields are checked
+ * and sanitized (enums, caps, URL schemes, absolute paths, bidi
+ * stripping); unknown fields are dropped. Structurally broken state
+ * returns null so the caller can back the file up and start fresh.
+ */
+
+type Json = Record<string, unknown>;
+
+const MAX_TABS = 1000;
+const MAX_SUBSECTIONS = 10000;
+const MAX_ITEMS = 100000;
+const MAX_RECENT = 100;
+const MAX_TRACKS = 1000;
+
+const TAB_ICONS = new Set(['gamepad', 'film', 'tv', 'music', 'folder', 'sparkles', 'antenna']);
+const SOURCE_TYPES = new Set([
+  'steam', 'emulator', 'exe', 'native', 'movie', 'show', 'music', 'channel', 'custom',
+]);
+const LANGUAGES = new Set(['en', 'es', 'fr', 'de', 'pt', 'it', 'nl', 'ru', 'ja', 'ko', 'zh', 'ar']);
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return stripBidiControls(value).slice(0, max);
+}
+
+function displayStr(value: unknown, max = 300): string {
+  return cleanDisplayText(value, max);
+}
+
+function idStr(value: unknown): string | null {
+  const s = str(value, 128);
+  return s && s.length > 0 ? s : null;
+}
+
+function finiteNumber(value: unknown, fallback: number, min?: number, max?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  let n = value;
+  if (min !== undefined) n = Math.max(min, n);
+  if (max !== undefined) n = Math.min(max, n);
+  return n;
+}
+
+function boolOrUndefined(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function absPath(value: unknown): string | undefined {
+  const s = str(value, 4096);
+  if (!s) return undefined;
+  return path.isAbsolute(s) ? s : undefined;
+}
+
+function httpUrl(value: unknown): string | undefined {
+  const s = str(value, 8192);
+  if (!s) return undefined;
+  return parseHttpUrl(s) ? s : undefined;
+}
+
+function mediaRef(value: unknown): string | undefined {
+  const s = str(value, 8192);
+  if (!s) return undefined;
+  if (s.startsWith('data:image/') && s.length <= 8 * 1024 * 1024) return s;
+  if (path.isAbsolute(s)) return s;
+  return undefined;
+}
+
+function validateTab(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const id = idStr(raw.id);
+  if (!id) return null;
+  const tab: Json = {
+    id,
+    name: displayStr(raw.name, 120) || 'Tab',
+    icon: TAB_ICONS.has(raw.icon as string) ? raw.icon : 'folder',
+  };
+  if (raw.kind === 'iptv' || raw.kind === 'library') tab.kind = raw.kind;
+  const defaultsLoaded = boolOrUndefined(raw.defaultsLoaded);
+  if (defaultsLoaded !== undefined) tab.defaultsLoaded = defaultsLoaded;
+  return tab;
+}
+
+function validateSubsection(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const id = idStr(raw.id);
+  const tabId = idStr(raw.tabId);
+  if (!id || !tabId) return null;
+  const sub: Json = {
+    id,
+    tabId,
+    name: displayStr(raw.name, 200) || 'Section',
+    order: finiteNumber(raw.order, 0),
+    createdAt: finiteNumber(raw.createdAt, 0, 0),
+  };
+  if (raw.parentId === null) sub.parentId = null;
+  else {
+    const parentId = idStr(raw.parentId);
+    if (parentId) sub.parentId = parentId;
+  }
+  const cover = mediaRef(raw.coverImage);
+  if (cover) sub.coverImage = cover;
+  const description = str(raw.description, 5000);
+  if (description) sub.description = description;
+  return sub;
+}
+
+function validateItem(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const id = idStr(raw.id);
+  const tabId = idStr(raw.tabId);
+  if (!id || !tabId) return null;
+  if (!SOURCE_TYPES.has(raw.sourceType as string)) return null;
+  const item: Json = {
+    id,
+    tabId,
+    subsectionId: raw.subsectionId === null ? null : (idStr(raw.subsectionId) ?? null),
+    title: displayStr(raw.title, 300) || 'Untitled',
+    sourceType: raw.sourceType,
+    order: finiteNumber(raw.order, 0),
+    createdAt: finiteNumber(raw.createdAt, 0, 0),
+  };
+  const subtitle = str(raw.subtitle, 500);
+  if (subtitle) item.subtitle = subtitle;
+  const cover = mediaRef(raw.coverImage);
+  if (cover) item.coverImage = cover;
+  const targetPath = absPath(raw.targetPath);
+  if (targetPath) item.targetPath = targetPath;
+  const launchArgs = str(raw.launchArgs, 4096);
+  if (launchArgs) item.launchArgs = launchArgs;
+  if (raw.exeRunner === 'wine' || raw.exeRunner === 'proton') item.exeRunner = raw.exeRunner;
+  const protonDir = absPath(raw.protonDir);
+  if (protonDir) item.protonDir = protonDir;
+  const steamRoot = absPath(raw.steamRoot);
+  if (steamRoot) item.steamRoot = steamRoot;
+  const lastOpenedAt = raw.lastOpenedAt;
+  if (typeof lastOpenedAt === 'number' && Number.isFinite(lastOpenedAt)) {
+    item.lastOpenedAt = lastOpenedAt;
+  }
+  const streamUrl = httpUrl(raw.streamUrl);
+  if (streamUrl) item.streamUrl = streamUrl;
+  const logoUrl = str(raw.logoUrl, 8192);
+  if (logoUrl && (parseHttpUrl(logoUrl) || logoUrl.startsWith('data:image/'))) {
+    item.logoUrl = logoUrl;
+  }
+  const countryCode = str(raw.countryCode, 8);
+  if (countryCode) item.countryCode = countryCode.toUpperCase();
+  const countryName = str(raw.countryName, 120);
+  if (countryName) item.countryName = countryName;
+  const category = str(raw.category, 200);
+  if (category) item.category = category;
+  if (raw.channelOrigin === 'catalog' || raw.channelOrigin === 'user') {
+    item.channelOrigin = raw.channelOrigin;
+  }
+  return item;
+}
+
+function validateDisplay(raw: unknown): Json {
+  const d = isRecord(raw) ? raw : {};
+  const out: Json = {
+    baseMode: d.baseMode === 'light' ? 'light' : 'dark',
+    visualStyle: d.visualStyle === 'chroma' ? 'chroma' : 'ubuntu-default',
+    accentColor: str(d.accentColor, 32) ?? '#e95420',
+    backgroundType: ['none', 'solid', 'image', 'live'].includes(d.backgroundType as string)
+      ? d.backgroundType
+      : 'none',
+    backgroundColor: str(d.backgroundColor, 32) ?? '#1a1a1a',
+    backgroundPath: absPath(d.backgroundPath) ?? '',
+    backgroundBlur: finiteNumber(d.backgroundBlur, 0, 0, 32),
+    backgroundDim: finiteNumber(d.backgroundDim, 0, 0, 85),
+    cardOpacity: finiteNumber(d.cardOpacity, 100, 35, 100),
+    cardSize: ['compact', 'standard', 'large'].includes(d.cardSize as string)
+      ? d.cardSize
+      : 'standard',
+    showBadges: d.showBadges !== false,
+  };
+  const autoFetch = boolOrUndefined(d.autoFetchCovers);
+  if (autoFetch !== undefined) out.autoFetchCovers = autoFetch;
+  if (LANGUAGES.has(d.language as string)) out.language = d.language;
+  const snapshots = boolOrUndefined(d.channelSnapshots);
+  if (snapshots !== undefined) out.channelSnapshots = snapshots;
+  const checks = boolOrUndefined(d.checkChannelsAutomatically);
+  if (checks !== undefined) out.checkChannelsAutomatically = checks;
+  if (d.healthCheckMode === 'off' || d.healthCheckMode === 'visible' || d.healthCheckMode === 'all') {
+    out.healthCheckMode = d.healthCheckMode;
+  }
+  const coverConsent = boolOrUndefined(d.coverFetchConsent);
+  if (coverConsent !== undefined) out.coverFetchConsent = coverConsent;
+  return out;
+}
+
+function validateTrim(raw: unknown): Json {
+  const t = isRecord(raw) ? raw : {};
+  const options = [
+    'chroma', 'ubuntu-orange', 'chroma-violet', 'electric-cyan',
+    'emerald', 'rose', 'amber-gold', 'custom',
+  ];
+  return {
+    colorOption: options.includes(t.colorOption as string) ? t.colorOption : 'chroma',
+    customColor: str(t.customColor, 32) ?? '#e95420',
+    windowShadow: t.windowShadow !== false,
+    sidebarSpacer: t.sidebarSpacer !== false,
+    buttonTrim: t.buttonTrim !== false,
+  };
+}
+
+function validateAudio(raw: unknown): Json {
+  const a = isRecord(raw) ? raw : {};
+  const tracks: Json[] = [];
+  if (Array.isArray(a.tracks)) {
+    for (const t of a.tracks.slice(0, MAX_TRACKS)) {
+      if (!isRecord(t)) continue;
+      const id = idStr(t.id);
+      const trackPath = absPath(t.path);
+      if (!id || !trackPath) continue;
+      tracks.push({ id, name: displayStr(t.name, 300) || 'Track', path: trackPath });
+    }
+  }
+  return {
+    enabled: a.enabled !== false,
+    volume: finiteNumber(a.volume, 0.5, 0, 1),
+    loop: a.loop === true,
+    pauseOnLaunch: a.pauseOnLaunch !== false,
+    tracks,
+    currentTrackId: idStr(a.currentTrackId),
+  };
+}
+
+/**
+ * Validate + sanitize a parsed state object. Returns null when the
+ * structure is unusable (caller backs up the file and starts fresh).
+ */
+export function validateState(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  if (!Array.isArray(raw.tabs) || !Array.isArray(raw.items)) return null;
+
+  const tabs: Json[] = [];
+  const tabIds = new Set<string>();
+  for (const t of raw.tabs.slice(0, MAX_TABS)) {
+    const tab = validateTab(t);
+    if (tab && !tabIds.has(tab.id as string)) {
+      tabIds.add(tab.id as string);
+      tabs.push(tab);
+    }
+  }
+  if (tabs.length === 0) return null;
+
+  const subsections: Json[] = [];
+  const subIds = new Set<string>();
+  if (Array.isArray(raw.subsections)) {
+    for (const s of raw.subsections.slice(0, MAX_SUBSECTIONS)) {
+      const sub = validateSubsection(s);
+      if (sub && tabIds.has(sub.tabId as string) && !subIds.has(sub.id as string)) {
+        subIds.add(sub.id as string);
+        subsections.push(sub);
+      }
+    }
+  }
+
+  const items: Json[] = [];
+  const itemIds = new Set<string>();
+  for (const i of raw.items.slice(0, MAX_ITEMS)) {
+    const item = validateItem(i);
+    if (!item || itemIds.has(item.id as string)) continue;
+    if (!tabIds.has(item.tabId as string)) continue;
+    if (item.subsectionId !== null && !subIds.has(item.subsectionId as string)) {
+      item.subsectionId = null;
+    }
+    itemIds.add(item.id as string);
+    items.push(item);
+  }
+
+  const recent: Json[] = [];
+  if (Array.isArray(raw.recent)) {
+    for (const r of raw.recent.slice(0, MAX_RECENT)) {
+      if (!isRecord(r) || r.kind !== 'subsection') continue;
+      const id = idStr(r.id);
+      const tabId = idStr(r.tabId);
+      const subsectionId = idStr(r.subsectionId);
+      if (!id || !tabId || !subsectionId) continue;
+      const entry: Json = {
+        id, kind: 'subsection', tabId, subsectionId,
+        label: displayStr(r.label, 300),
+      };
+      const context = str(r.contextLabel, 300);
+      if (context) entry.contextLabel = context;
+      recent.push(entry);
+    }
+  }
+
+  const emulatorDefaults: Record<string, string> = {};
+  if (isRecord(raw.emulatorDefaults)) {
+    for (const [k, v] of Object.entries(raw.emulatorDefaults).slice(0, 200)) {
+      const key = str(k, 64);
+      const val = str(v, 128);
+      if (key && val) emulatorDefaults[key] = val;
+    }
+  }
+
+  const state: Json = {
+    tabs,
+    subsections,
+    items,
+    recent,
+    activeTabId: tabIds.has(raw.activeTabId as string)
+      ? raw.activeTabId
+      : (tabs[0].id as string),
+    activeSubsectionId:
+      typeof raw.activeSubsectionId === 'string' && subIds.has(raw.activeSubsectionId)
+        ? raw.activeSubsectionId
+        : null,
+    sortMode: ['custom', 'name-asc', 'name-desc', 'recent', 'source'].includes(
+      raw.sortMode as string
+    )
+      ? raw.sortMode
+      : 'custom',
+    display: validateDisplay(raw.display),
+    trim: validateTrim(raw.trim),
+    audio: validateAudio(raw.audio),
+  };
+  if (Object.keys(emulatorDefaults).length > 0) state.emulatorDefaults = emulatorDefaults;
+  const fullscreen = boolOrUndefined(raw.launchFullscreen);
+  if (fullscreen !== undefined) state.launchFullscreen = fullscreen;
+  const seeded = boolOrUndefined(raw.iptvSeeded);
+  if (seeded !== undefined) state.iptvSeeded = seeded;
+  const consent = boolOrUndefined(raw.iptvHealthConsent);
+  if (consent !== undefined) state.iptvHealthConsent = consent;
+  return state;
+}
+
+/** Validate the persisted IPTV health map (URL -> {ok, checkedAt}). */
+export function validateHealthMap(raw: unknown): Record<string, { ok: boolean; checkedAt: number }> {
+  const out: Record<string, { ok: boolean; checkedAt: number }> = {};
+  if (!isRecord(raw)) return out;
+  for (const [url, rec] of Object.entries(raw).slice(0, MAX_ITEMS)) {
+    if (!parseHttpUrl(url) || url.length > 8192) continue;
+    if (!isRecord(rec)) continue;
+    if (typeof rec.ok !== 'boolean') continue;
+    out[url] = { ok: rec.ok, checkedAt: finiteNumber(rec.checkedAt, 0, 0) };
+  }
+  return out;
+}

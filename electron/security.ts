@@ -1,0 +1,483 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+/**
+ * Security helpers for the main process: media-protocol allowlisting,
+ * bounded response reads, private-host detection, and private file writes.
+ * Kept free of Electron imports so the logic is unit-testable.
+ */
+
+/* --- Private / local host detection --- */
+
+function parseIpv4(host: string): number[] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const value = Number(part);
+    if (value > 255) return null;
+    octets.push(value);
+  }
+  return octets;
+}
+
+function isPrivateIpv4(octets: number[]): boolean {
+  const [a, b] = octets;
+  if (a === 0) return true; // "this network" / unspecified
+  if (a === 10) return true; // private
+  if (a === 127) return true; // loopback
+  if (a === 169 && b === 254) return true; // link-local
+  if (a === 172 && b >= 16 && b <= 31) return true; // private
+  if (a === 192 && b === 168) return true; // private
+  if (a === 192 && b === 0) return true; // 192.0.0.0/24 special-purpose
+  if (a === 192 && b === 88) return true; // 192.88.99.0/24 deprecated relay
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT shared space
+  if (a >= 240) return true; // reserved / broadcast
+  if (a === 198 && b === 51) return true; // TEST-NET-2
+  if (a === 203 && b === 0) return true; // TEST-NET-3
+  return false;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === '::1' || lower === '::') return true; // loopback / unspecified
+  // IPv4-mapped / compatible forms: check the embedded IPv4.
+  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
+  if (mapped) {
+    const octets = parseIpv4(mapped[1]);
+    return octets ? isPrivateIpv4(octets) : true;
+  }
+  const first = lower.split(':')[0];
+  const firstValue = Number.parseInt(first || '0', 16);
+  if (Number.isNaN(firstValue)) return false;
+  if ((firstValue & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((firstValue & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((firstValue & 0xff00) === 0xff00) return true; // multicast
+  if (lower.startsWith('2001:db8:') || lower === '2001:db8') return true; // documentation
+  return false;
+}
+
+/**
+ * True when a hostname is loopback, private, link-local, or otherwise not
+ * a public internet host. Hostnames that are not IP literals are treated
+ * as public (DNS rebinding is out of scope for a desktop media app), except
+ * `localhost` and `.local` (mDNS) names.
+ */
+export function isPrivateOrLocalHost(rawHost: string): boolean {
+  let host = rawHost.trim().toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  const ipv4 = parseIpv4(host);
+  if (ipv4) return isPrivateIpv4(ipv4);
+  if (host.includes(':')) return isPrivateIpv6(host);
+  return false;
+}
+
+/** True when an http(s) URL's host is private/local. Invalid URLs count as private. */
+export function urlHostIsPrivateOrLocal(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return isPrivateOrLocalHost(parsed.hostname);
+  } catch {
+    return true;
+  }
+}
+
+/** Parse a URL and require http/https. Returns null otherwise. */
+export function parseHttpUrl(rawUrl: unknown): URL | null {
+  if (typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/* --- Bounded response reads --- */
+
+export const MAX_TEXT_RESPONSE_BYTES = 32 * 1024 * 1024;
+export const MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+async function readBodyWithCap(
+  res: Response,
+  maxBytes: number,
+  label: string
+): Promise<Buffer> {
+  const declared = Number(res.headers.get('content-length') ?? NaN);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`${label} response is too large (${declared} bytes)`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`${label} response is too large (${buf.length} bytes)`);
+    }
+    return buf;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`${label} response exceeded the ${maxBytes}-byte limit`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function readTextWithCap(
+  res: Response,
+  maxBytes: number,
+  label: string
+): Promise<string> {
+  const buf = await readBodyWithCap(res, maxBytes, label);
+  return buf.toString('utf-8');
+}
+
+export async function readBufferWithCap(
+  res: Response,
+  maxBytes: number,
+  label: string
+): Promise<Buffer> {
+  return readBodyWithCap(res, maxBytes, label);
+}
+
+/* --- foldex-media:// allowlist --- */
+
+/** Canonicalize a path: resolve symlinks when the file exists. */
+export function canonicalPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function isPathWithinDir(filePath: string, dir: string): boolean {
+  const canonicalFile = canonicalPath(filePath);
+  const canonicalDir = canonicalPath(dir);
+  return (
+    canonicalFile === canonicalDir ||
+    canonicalFile.startsWith(canonicalDir + path.sep)
+  );
+}
+
+/**
+ * A local file may be served over foldex-media:// only when it lives in one
+ * of Foldex's own cache directories or was explicitly registered (picked by
+ * the user in a dialog, returned by a resolver, or present in the saved
+ * library state loaded from disk).
+ */
+export function isAllowedMediaPath(
+  filePath: string,
+  allowedDirs: string[],
+  registeredPaths: ReadonlySet<string>
+): boolean {
+  if (!path.isAbsolute(filePath)) return false;
+  const canonical = canonicalPath(filePath);
+  if (registeredPaths.has(canonical)) return true;
+  return allowedDirs.some((dir) => isPathWithinDir(canonical, dir));
+}
+
+/* --- Private file writes (0o600 files, 0o700 dirs) --- */
+
+export function ensurePrivateDir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    /* best effort */
+  }
+  return dir;
+}
+
+/** Write a file atomically (tmp + rename) with owner-only permissions. */
+export function writePrivateFileSync(filePath: string, data: string | Buffer): void {
+  ensurePrivateDir(path.dirname(filePath));
+  const tmpPath = `${filePath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+  try {
+    fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    /* best effort */
+  }
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Tighten permissions on an existing file (best effort). */
+export function chmodPrivateFile(filePath: string): void {
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    /* best effort */
+  }
+}
+
+/* --- Redirect-validating fetch (H1: CVE-2026-70605 class) --- */
+
+export interface RedirectFetchPolicy {
+  /** Allow private/loopback/link-local hosts (user-added LAN sources). */
+  allowPrivateHosts: boolean;
+  /** Require https at the initial URL and every redirect hop. */
+  requireHttps?: boolean;
+  maxRedirects?: number;
+  /**
+   * Check resolved addresses for DNS rebinding. Default true. The
+   * fixed iptv-org catalog host opts out: it is a hardcoded https URL
+   * whose TLS certificate authenticates the server, and some
+   * proxy/VPN setups legitimately resolve it to a local proxy address.
+   */
+  checkDns?: boolean;
+}
+
+export type HostResolver = (hostname: string) => Promise<string[]>;
+
+/**
+ * Whether a resolved address is a LAN/loopback target a rebinding
+ * attack could actually reach. Deliberately narrower than
+ * isPrivateOrLocalHost: benchmark (198.18/15) and CGNAT (100.64/10)
+ * addresses are how fake-IP proxies (Clash/Surge) represent public
+ * hosts, and they cannot route to a LAN service — blocking them
+ * would break playback for those users without stopping any attack.
+ * Literal URL hosts keep the strict check.
+ */
+export function isLanOrLoopbackAddress(rawAddr: string): boolean {
+  let addr = rawAddr.trim().toLowerCase();
+  if (addr.startsWith('[') && addr.endsWith(']')) addr = addr.slice(1, -1);
+  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(addr);
+  if (mapped) addr = mapped[1];
+  const ipv4 = parseIpv4(addr);
+  if (ipv4) {
+    const [a, b] = ipv4;
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    return false;
+  }
+  if (addr.includes(':')) {
+    if (addr === '::1' || addr === '::') return true;
+    const first = Number.parseInt(addr.split(':')[0] || '0', 16);
+    if (Number.isNaN(first)) return false;
+    if ((first & 0xffc0) === 0xfe80) return true;
+    if ((first & 0xfe00) === 0xfc00) return true;
+    return false;
+  }
+  return false;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Validate one fetch hop: http(s) only, https when required, and no
+ * private/local host unless the policy allows it. When a resolver is
+ * supplied, hostnames are also checked by their resolved addresses so a
+ * public name pointing at a LAN address (DNS rebinding) is rejected.
+ */
+export async function validateFetchHop(
+  rawUrl: string,
+  policy: RedirectFetchPolicy,
+  resolveHost?: HostResolver
+): Promise<URL> {
+  const parsed = parseHttpUrl(rawUrl);
+  if (!parsed) throw new Error('Only http(s) URLs can be fetched.');
+  if (policy.requireHttps && parsed.protocol !== 'https:') {
+    throw new Error('Only https URLs can be fetched here.');
+  }
+  if (!policy.allowPrivateHosts) {
+    if (isPrivateOrLocalHost(parsed.hostname)) {
+      throw new Error('That address points at a private or local network host.');
+    }
+    if (
+      policy.checkDns !== false &&
+      resolveHost &&
+      !parseIpv4(parsed.hostname) &&
+      !parsed.hostname.includes(':')
+    ) {
+      let addresses: string[] = [];
+      try {
+        addresses = await resolveHost(parsed.hostname);
+      } catch {
+        addresses = [];
+      }
+      if (addresses.some((addr) => isLanOrLoopbackAddress(addr))) {
+        throw new Error('That hostname resolves to a private or local network address.');
+      }
+    }
+  }
+  return parsed;
+}
+
+type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
+) => Promise<Response>;
+
+/**
+ * Fetch following redirects manually, validating every hop. Electron's
+ * net.fetch historically followed redirects into file:// and LAN targets
+ * (CVE-2026-70605); validating per hop closes that class regardless of
+ * the Electron version's own behavior.
+ */
+export async function fetchWithRedirectValidation(
+  fetchFn: FetchLike,
+  rawUrl: string,
+  init: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+  policy: RedirectFetchPolicy = { allowPrivateHosts: false },
+  resolveHost?: HostResolver
+): Promise<Response> {
+  const maxRedirects = policy.maxRedirects ?? 5;
+  let current = (await validateFetchHop(rawUrl, policy, resolveHost)).toString();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const res = await fetchFn(current, { ...init, redirect: 'manual' });
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+    const location = res.headers.get('location');
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    if (!location) return res;
+    if (hop === maxRedirects) throw new Error('Too many redirects.');
+    const next = new URL(location, current).toString();
+    current = (await validateFetchHop(next, policy, resolveHost)).toString();
+  }
+  throw new Error('Too many redirects.');
+}
+
+/* --- Command-string parsing (M10: escape-aware splitter) --- */
+
+/**
+ * Split a stored launch command into argv. POSIX-ish quoting: backslash
+ * escapes the next character outside quotes and inside double quotes
+ * (for " \ $ `), single quotes are literal. Returns null on an
+ * unterminated quote so callers can refuse instead of guessing.
+ */
+export function splitCommandArgs(input: string): string[] | null {
+  const args: string[] = [];
+  let current = '';
+  let hasCurrent = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === '\\' && i + 1 < input.length && '"\\$`'.includes(input[i + 1])) {
+        current += input[i + 1];
+        i++;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasCurrent = true;
+    } else if (ch === '\\' && i + 1 < input.length) {
+      current += input[i + 1];
+      hasCurrent = true;
+      i++;
+    } else if (/\s/.test(ch)) {
+      if (hasCurrent || current.length > 0) {
+        args.push(current);
+        current = '';
+        hasCurrent = false;
+      }
+    } else {
+      current += ch;
+      hasCurrent = true;
+    }
+  }
+  if (quote) return null;
+  if (hasCurrent || current.length > 0) args.push(current);
+  return args;
+}
+
+/** Quote one argv token for storage in a command string (round-trips via splitCommandArgs). */
+export function quoteCommandArg(arg: string): string {
+  if (arg.length > 0 && !/[\s"'\\$`]/.test(arg)) return arg;
+  return `"${arg.replace(/["\\$`]/g, '\\$&')}"`;
+}
+
+/* --- Text hygiene (L14: bidi controls + length caps) --- */
+
+const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+/** Strip bidi/format controls that can spoof names in dialogs and lists. */
+export function stripBidiControls(value: string): string {
+  return value.replace(BIDI_CONTROLS, '');
+}
+
+export function cleanDisplayText(value: unknown, maxLength = 200): string {
+  if (typeof value !== 'string') return '';
+  return stripBidiControls(value).slice(0, maxLength);
+}
+
+/* --- Steam / external-target validation (L2, M9) --- */
+
+const STEAM_RUN_RE = /^steam:\/\/rungameid\/(\d{1,12})$/;
+
+/** True only for steam://rungameid/<digits> — the one Steam URL Foldex opens. */
+export function isSafeSteamUrl(raw: string): boolean {
+  return STEAM_RUN_RE.test(raw.trim());
+}
+
+export function steamRunUrl(appId: string): string | null {
+  return /^\d{1,12}$/.test(appId.trim()) ? `steam://rungameid/${appId.trim()}` : null;
+}
+
+/** Extensions Foldex may hand to the OS default handler via openPath. */
+export const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
+  '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.wmv', '.mpg', '.mpeg',
+  '.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus', '.wma',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg',
+  '.pdf', '.txt', '.md',
+]);
+
+/**
+ * Whether a local path may be opened with the OS default handler:
+ * directories and plain media/document files only — never executables,
+ * scripts, .desktop files, or AppImages (those go through Foldex's own
+ * launch paths with their trust checks).
+ */
+export function isSafeOpenPathTarget(filePath: string, isDirectory: boolean): boolean {
+  if (!path.isAbsolute(filePath)) return false;
+  if (isDirectory) return true;
+  return OPEN_PATH_MEDIA_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}

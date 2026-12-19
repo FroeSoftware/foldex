@@ -2,20 +2,52 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { app, net } from 'electron';
+import {
+  ensurePrivateDir,
+  fetchWithRedirectValidation,
+  MAX_IMAGE_RESPONSE_BYTES,
+  MAX_JSON_RESPONSE_BYTES,
+  parseHttpUrl,
+  readBufferWithCap,
+  readTextWithCap,
+  urlHostIsPrivateOrLocal,
+  writePrivateFileSync,
+  type HostResolver,
+} from './security';
+
+function userAgent(): string {
+  // Wikimedia asks API clients for a descriptive UA with a contact
+  // point; the project page serves that without personal data (L6).
+  return `Foldex/${app.getVersion()} (+https://github.com/FroeSoftware/foldex)`;
+}
+
+/** DNS resolver injected by main so redirect hops can be checked for rebinding. */
+let hostResolver: HostResolver | undefined;
+export function setCoverHostResolver(resolver: HostResolver): void {
+  hostResolver = resolver;
+}
 
 function getCoverCacheDir(): string {
-  const dir = path.join(app.getPath('userData'), 'cover-cache');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+  return ensurePrivateDir(path.join(app.getPath('userData'), 'cover-cache'));
 }
+
+const FETCH_TIMEOUT_MS = 15000;
 
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
-    const res = await net.fetch(url, {
-      headers: { 'User-Agent': 'Foldex/0.1.0' },
-    });
+    const res = await fetchWithRedirectValidation(
+      (u, init) => net.fetch(u, init as Parameters<typeof net.fetch>[1]),
+      url,
+      {
+        headers: { 'User-Agent': userAgent() },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      { allowPrivateHosts: false, requireHttps: true },
+      hostResolver
+    );
     if (!res.ok) return null;
-    return (await res.json()) as T;
+    const text = await readTextWithCap(res, MAX_JSON_RESPONSE_BYTES, 'Cover lookup');
+    return JSON.parse(text) as T;
   } catch {
     return null;
   }
@@ -23,6 +55,12 @@ async function fetchJson<T>(url: string): Promise<T | null> {
 
 async function downloadToCache(imageUrl: string, key: string): Promise<string | null> {
   try {
+    // Cover URLs come from third-party API responses: only fetch public
+    // https images, never LAN/localhost targets.
+    const parsed = parseHttpUrl(imageUrl);
+    if (!parsed || parsed.protocol !== 'https:' || urlHostIsPrivateOrLocal(imageUrl)) {
+      return null;
+    }
     const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
     const extMatch = /\.(jpg|jpeg|png|webp)(\?|$)/i.exec(imageUrl);
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '.jpg';
@@ -32,14 +70,21 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
       return dest;
     }
 
-    const res = await net.fetch(imageUrl, {
-      headers: { 'User-Agent': 'Foldex/0.1.0' },
-    });
+    const res = await fetchWithRedirectValidation(
+      (u, init) => net.fetch(u, init as Parameters<typeof net.fetch>[1]),
+      imageUrl,
+      {
+        headers: { 'User-Agent': userAgent() },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      { allowPrivateHosts: false, requireHttps: true },
+      hostResolver
+    );
     if (!res.ok) return null;
 
-    const buf = Buffer.from(await res.arrayBuffer());
+    const buf = await readBufferWithCap(res, MAX_IMAGE_RESPONSE_BYTES, 'Cover image');
     if (buf.length < 512) return null;
-    fs.writeFileSync(dest, buf);
+    writePrivateFileSync(dest, buf);
     return dest;
   } catch {
     return null;
@@ -153,9 +198,47 @@ async function fetchWikipediaCover(
   return downloadToCache(imageUrl.split('?')[0], `wiki-${hint}-${normalizeTitle(query)}`);
 }
 
+/* --- Negative cache: titles with no cover are not re-asked every launch (M7) --- */
+
+const MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_MISS_ENTRIES = 5000;
+
+function missCachePath(): string {
+  return path.join(app.getPath('userData'), 'cover-misses.json');
+}
+
+function loadMisses(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(missCachePath(), 'utf-8')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+      }
+      return out;
+    }
+  } catch {
+    // no cache yet
+  }
+  return {};
+}
+
+function saveMisses(misses: Record<string, number>): void {
+  try {
+    const now = Date.now();
+    const entries = Object.entries(misses)
+      .filter(([, at]) => now - at < MISS_TTL_MS)
+      .slice(-MAX_MISS_ENTRIES);
+    writePrivateFileSync(missCachePath(), JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // cache is best-effort
+  }
+}
+
 export async function fetchCoverArt(
   title: string,
-  sourceType: string
+  sourceType: string,
+  force = false
 ): Promise<{ ok: boolean; coverPath?: string }> {
   const cleanTitle = title
     .replace(/\s*\([^)]*\)\s*/g, ' ')
@@ -163,6 +246,15 @@ export async function fetchCoverArt(
     .trim();
   if (cleanTitle.length < 2) {
     return { ok: false };
+  }
+
+  const missKey = `${sourceType}:${cleanTitle.toLowerCase()}`;
+  const misses = loadMisses();
+  if (!force) {
+    const missedAt = misses[missKey];
+    if (missedAt && Date.now() - missedAt < MISS_TTL_MS) {
+      return { ok: false };
+    }
   }
 
   let coverPath: string | null = null;
@@ -181,7 +273,13 @@ export async function fetchCoverArt(
   }
 
   if (coverPath) {
+    if (misses[missKey]) {
+      delete misses[missKey];
+      saveMisses(misses);
+    }
     return { ok: true, coverPath };
   }
+  misses[missKey] = Date.now();
+  saveMisses(misses);
   return { ok: false };
 }

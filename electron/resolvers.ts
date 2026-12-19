@@ -14,6 +14,7 @@ import {
   type ZipCompanion,
   type ZipEntryInfo,
 } from './zipRom';
+import { cleanDisplayText, quoteCommandArg } from './security';
 
 interface SteamGameInfo {
   appId: string;
@@ -47,10 +48,79 @@ interface DetectedEmulator {
   launchCommand?: string;
   source: 'path' | 'snap' | 'flatpak' | 'appimage' | 'desktop';
   website: string;
+  /** 'system' = system-wide install; 'user' = found in a home folder. */
+  trust: 'system' | 'user';
+  /** Resolved executable path/command shown to the user before adoption. */
+  commandPath: string;
 }
 
 interface LaunchOptions {
   fullscreen?: boolean;
+}
+
+/* --- Bounded decompression for disc sniffing ---
+ * Sniffing reads headers from user files that may be crafted. Every
+ * decompression path is output-capped so a bomb can't spike memory.
+ */
+export const MAX_SNIFF_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+
+export function inflateBounded(data: Buffer, maxOutputLength: number): Buffer | null {
+  try {
+    return zlib.inflateSync(data, { maxOutputLength });
+  } catch {
+    return null;
+  }
+}
+
+export function inflateRawBounded(data: Buffer, maxOutputLength: number): Buffer | null {
+  try {
+    return zlib.inflateRawSync(data, { maxOutputLength });
+  } catch {
+    return null;
+  }
+}
+
+export function gunzipBounded(data: Buffer, maxOutputLength: number): Buffer | null {
+  try {
+    return zlib.gunzipSync(data, { maxOutputLength });
+  } catch {
+    return null;
+  }
+}
+
+export interface CsoHeaderInfo {
+  headerSize: number;
+  totalBytes: number;
+  blockSize: number;
+  align: number;
+  blockCount: number;
+}
+
+/**
+ * Validate a CSO header before trusting its sizes for allocation. Real
+ * CSO files have a small header, power-of-two-ish block sizes, and an
+ * index that fits inside the file.
+ */
+export function validateCsoHeader(
+  header: Buffer,
+  fileSize: number
+): CsoHeaderInfo | null {
+  if (header.length < 0x18) return null;
+  if (header.toString('ascii', 0, 4) !== 'CISO') return null;
+  const headerSize = header.readUInt32LE(4);
+  const totalBytes = Number(header.readBigUInt64LE(8));
+  const blockSize = header.readUInt32LE(16);
+  const align = header[21];
+  if (headerSize < 0x18 || headerSize > 1024 * 1024) return null;
+  if (blockSize < 2048 || blockSize > 1024 * 1024) return null;
+  if (totalBytes <= 0 || totalBytes > 32 * 1024 * 1024 * 1024) return null;
+  if (align > 24) return null;
+  const blockCount = Math.ceil(totalBytes / blockSize);
+  if (blockCount > 4_000_000) return null;
+  const indexBytes = (blockCount + 1) * 4;
+  if (indexBytes > 16 * 1024 * 1024) return null;
+  if (headerSize + indexBytes > fileSize) return null;
+  return { headerSize, totalBytes, blockSize, align, blockCount };
 }
 
 interface MissingEmulatorPrompt {
@@ -110,6 +180,8 @@ interface EmulatorOption {
   command: string;
   /** command + launch-template flags for this option's system. */
   launchCommand: string;
+  trust: 'system' | 'user';
+  commandPath: string;
 }
 
 interface SystemEmulatorOptions {
@@ -158,6 +230,8 @@ interface RecheckProposal {
   proposedCommand: string;
   /** Same emulator as today — only the launch-template flags change. */
   templateOnly: boolean;
+  proposedTrust: 'system' | 'user';
+  proposedCommandPath: string;
 }
 
 const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
@@ -509,7 +583,7 @@ function cleanGameTitle(filePath: string): string {
 }
 
 function quoteIfNeeded(arg: string): string {
-  return /\s/.test(arg) ? `"${arg}"` : arg;
+  return quoteCommandArg(arg);
 }
 
 /* --- Launch templates: flag prefixes so a click boots straight into the game --- */
@@ -704,6 +778,20 @@ export function scanSteamGames(): SteamGameInfo[] {
         const name = kv['name'];
         const installDir = kv['installdir'];
         if (!appId || !name || !installDir) continue;
+        // Manifest fields are untrusted input (L2): the app id becomes
+        // a steam:// URL and installdir becomes a filesystem path.
+        if (!/^\d{1,12}$/.test(appId)) continue;
+        if (
+          installDir.includes('/') ||
+          installDir.includes('\\') ||
+          installDir === '.' ||
+          installDir === '..'
+        ) {
+          continue;
+        }
+        const commonDir = path.resolve(steamappsDir, 'common');
+        const installFullPath = path.resolve(commonDir, installDir);
+        if (!installFullPath.startsWith(commonDir + path.sep)) continue;
 
         // Skip Proton / Steamworks Redistributables / Steam Linux Runtime tools
         if (
@@ -715,8 +803,8 @@ export function scanSteamGames(): SteamGameInfo[] {
         if (!gamesById.has(appId)) {
           gamesById.set(appId, {
             appId,
-            name,
-            installFullPath: path.join(steamappsDir, 'common', installDir),
+            name: cleanDisplayText(name, 200),
+            installFullPath,
             coverImage: findSteamLibraryCover(steamRoots, appId),
           });
         }
@@ -804,37 +892,136 @@ function matchSteamGameForPath(
   return null;
 }
 
+interface PathCandidate {
+  fullPath: string;
+  trust: 'system' | 'user';
+}
+
+interface DesktopCandidate {
+  name: string;
+  /** Stored command string (argv, field codes stripped). */
+  command: string;
+  /** Executable token shown to the user. */
+  commandPath: string;
+  trust: 'system' | 'user';
+}
+
+function isUnderHome(dir: string, home: string): boolean {
+  const resolved = path.resolve(dir);
+  return resolved === home || resolved.startsWith(home + path.sep);
+}
+
+/**
+ * Parse a .desktop Exec line per the Desktop Entry specification:
+ * space-separated arguments, double-quoted arguments with backslash
+ * escapes for " ` $ \, and % field codes. Returns argv without field
+ * codes, or null when the line is unusable or smuggles shell syntax
+ * (Exec is never run through a shell, and Foldex won't store one that
+ * pretends otherwise).
+ */
+export function parseDesktopExec(execLine: string): string[] | null {
+  const argv: string[] = [];
+  let current = '';
+  let hasCurrent = false;
+  let inQuotes = false;
+  for (let i = 0; i < execLine.length; i++) {
+    const ch = execLine[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        inQuotes = false;
+      } else if (ch === '\\' && i + 1 < execLine.length && '"`$\\'.includes(execLine[i + 1])) {
+        current += execLine[i + 1];
+        i++;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      hasCurrent = true;
+    } else if (ch === '\\' && i + 1 < execLine.length) {
+      current += execLine[i + 1];
+      hasCurrent = true;
+      i++;
+    } else if (/\s/.test(ch)) {
+      if (hasCurrent || current.length > 0) {
+        argv.push(current);
+        current = '';
+        hasCurrent = false;
+      }
+    } else {
+      current += ch;
+      hasCurrent = true;
+    }
+  }
+  if (inQuotes) return null;
+  if (hasCurrent || current.length > 0) argv.push(current);
+
+  const cleaned: string[] = [];
+  for (const arg of argv) {
+    if (/^%[fFuUdDnNickvm]$/.test(arg)) continue;
+    cleaned.push(arg.replace(/%%/g, '%').replace(/%[fFuUdDnNickvm]/g, ''));
+  }
+  const result = cleaned.filter((a) => a.length > 0);
+  if (result.length === 0) return null;
+  // The executable token must not carry shell metacharacters.
+  if (/[;|&`$<>\n\r]/.test(result[0])) return null;
+  return result;
+}
+
+/** The real executable behind an argv that may start with `env VAR=...`. */
+function desktopExecutableToken(argv: string[]): string {
+  let i = 0;
+  if (path.basename(argv[0]) === 'env') {
+    i = 1;
+    while (i < argv.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i]) || argv[i].startsWith('-'))) {
+      i++;
+    }
+  }
+  return argv[i] ?? argv[0];
+}
+
 function collectExecutableCandidates(): {
-  pathEntries: Map<string, string>;
+  pathEntries: Map<string, PathCandidate>;
   snapBins: Map<string, string>;
   flatpakApps: Set<string>;
   appImages: { name: string; fullPath: string }[];
-  desktopEntries: { name: string; exec: string }[];
+  desktopEntries: DesktopCandidate[];
 } {
   const home = os.homedir();
-  const pathEntries = new Map<string, string>();
+  const pathEntries = new Map<string, PathCandidate>();
   const snapBins = new Map<string, string>();
   const flatpakApps = new Set<string>();
   const appImages: { name: string; fullPath: string }[] = [];
-  const desktopEntries: { name: string; exec: string }[] = [];
+  const desktopEntries: DesktopCandidate[] = [];
 
-  // 1. PATH binaries
-  const pathDirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
+  // 1. PATH binaries. System directories are scanned before home
+  // directories so a planted binary in a home folder can never shadow
+  // a system install of the same name (H2).
+  const rawPathDirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
     .split(':')
     .filter(Boolean);
-  pathDirs.push(path.join(home, '.local', 'bin'));
+  const systemPathDirs = rawPathDirs.filter((d) => !isUnderHome(d, home));
+  const userPathDirs = rawPathDirs.filter((d) => isUnderHome(d, home));
+  userPathDirs.push(path.join(home, '.local', 'bin'));
 
-  for (const dir of pathDirs) {
-    if (!fs.existsSync(dir)) continue;
-    try {
-      for (const entry of fs.readdirSync(dir)) {
-        const lower = entry.toLowerCase();
-        if (!pathEntries.has(lower)) {
-          pathEntries.set(lower, path.join(dir, entry));
+  for (const [dirs, trust] of [
+    [systemPathDirs, 'system'],
+    [userPathDirs, 'user'],
+  ] as const) {
+    for (const dir of dirs) {
+      if (!fs.existsSync(dir)) continue;
+      try {
+        for (const entry of fs.readdirSync(dir)) {
+          const lower = entry.toLowerCase();
+          if (!pathEntries.has(lower)) {
+            pathEntries.set(lower, { fullPath: path.join(dir, entry), trust });
+          }
         }
+      } catch {
+        // skip
       }
-    } catch {
-      // skip
     }
   }
 
@@ -865,7 +1052,9 @@ function collectExecutableCandidates(): {
     // flatpak may not be installed
   }
 
-  // 4. AppImages in common user folders
+  // 4. AppImages in common user folders. Only executable files count:
+  // a downloaded AppImage the user never made executable is not an
+  // installed emulator.
   const appImageDirs = [
     path.join(home, 'Applications'),
     path.join(home, 'Emulators'),
@@ -878,8 +1067,14 @@ function collectExecutableCandidates(): {
     try {
       for (const entry of fs.readdirSync(dir)) {
         const full = path.join(dir, entry);
-        if (entry.toLowerCase().endsWith('.appimage') && fs.statSync(full).isFile()) {
-          appImages.push({ name: entry.toLowerCase(), fullPath: full });
+        if (!entry.toLowerCase().endsWith('.appimage')) continue;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.isFile() && (stat.mode & 0o111) !== 0) {
+            appImages.push({ name: entry.toLowerCase(), fullPath: full });
+          }
+        } catch {
+          // skip
         }
       }
     } catch {
@@ -887,29 +1082,41 @@ function collectExecutableCandidates(): {
     }
   }
 
-  // 5. Desktop files (for custom AppImage / local emulator installs)
-  const desktopDirs = [
-    path.join(home, '.local', 'share', 'applications'),
-    '/usr/share/applications',
-    '/var/lib/snapd/desktop/applications',
+  // 5. Desktop files. System locations first; user entries are marked
+  // 'user' trust and only considered after system installs.
+  const desktopDirs: { dir: string; trust: 'system' | 'user' }[] = [
+    { dir: '/usr/share/applications', trust: 'system' },
+    { dir: '/var/lib/snapd/desktop/applications', trust: 'system' },
+    { dir: '/var/lib/flatpak/exports/share/applications', trust: 'system' },
+    { dir: path.join(home, '.local', 'share', 'applications'), trust: 'user' },
+    {
+      dir: path.join(home, '.local', 'share', 'flatpak', 'exports', 'share', 'applications'),
+      trust: 'user',
+    },
   ];
-  for (const dir of desktopDirs) {
+  for (const { dir, trust } of desktopDirs) {
     if (!fs.existsSync(dir)) continue;
     try {
       for (const entry of fs.readdirSync(dir)) {
         if (!entry.endsWith('.desktop')) continue;
-        const content = fs.readFileSync(path.join(dir, entry), 'utf-8');
+        const filePath = path.join(dir, entry);
+        try {
+          if (fs.statSync(filePath).size > 256 * 1024) continue;
+        } catch {
+          continue;
+        }
+        const content = fs.readFileSync(filePath, 'utf-8');
         const nameMatch = /^Name=(.+)$/m.exec(content);
         const execMatch = /^Exec=(.+)$/m.exec(content);
-        if (nameMatch && execMatch) {
-          const cleanedExec = execMatch[1]
-            .replace(/\s+%[fFuUdDnNickvm]/g, '')
-            .trim();
-          desktopEntries.push({
-            name: nameMatch[1].toLowerCase(),
-            exec: cleanedExec,
-          });
-        }
+        if (!nameMatch || !execMatch) continue;
+        const argv = parseDesktopExec(execMatch[1].trim());
+        if (!argv) continue;
+        desktopEntries.push({
+          name: nameMatch[1].toLowerCase(),
+          command: argv.map(quoteCommandArg).join(' '),
+          commandPath: desktopExecutableToken(argv),
+          trust,
+        });
       }
     } catch {
       // skip
@@ -928,7 +1135,12 @@ function detectEmulatorInstall(
   entry: EmulatorCatalogEntry,
   env: ReturnType<typeof collectExecutableCandidates>
 ): DetectedEmulator | null {
-  // 1. Check Snap bins (supports both exact binaryPatterns and <pattern>-kyu or <pattern>.* prefixes)
+  // Priority: system installs first (Snap, Flatpak, system PATH, system
+  // desktop entries), then user-folder installs (user PATH, user
+  // desktop entries, AppImages). A binary sitting in Downloads can
+  // never outrank a real install (H2).
+
+  // 1. Snap bins (supports both exact binaryPatterns and <pattern>-kyu or <pattern>.* prefixes)
   for (const [snapName, snapPath] of env.snapBins.entries()) {
     if (
       entry.binaryPatterns.some(
@@ -944,24 +1156,13 @@ function detectEmulatorInstall(
         command: quoteIfNeeded(snapPath),
         source: 'snap',
         website: entry.website,
+        trust: 'system',
+        commandPath: snapPath,
       };
     }
   }
 
-  // 2. Check AppImages
-  for (const ai of env.appImages) {
-    if (entry.binaryPatterns.some((pat) => matchesPattern(ai.name, pat))) {
-      return {
-        id: entry.id,
-        name: `${entry.name} (AppImage)`,
-        command: quoteIfNeeded(ai.fullPath),
-        source: 'appimage',
-        website: entry.website,
-      };
-    }
-  }
-
-  // 3. Check Flatpak
+  // 2. Flatpak
   for (const flatId of entry.flatpakIds) {
     if (env.flatpakApps.has(flatId)) {
       return {
@@ -970,37 +1171,64 @@ function detectEmulatorInstall(
         command: `flatpak run ${flatId}`,
         source: 'flatpak',
         website: entry.website,
+        trust: 'system',
+        commandPath: `flatpak run ${flatId}`,
       };
     }
   }
 
-  // 4. Check PATH binaries
-  for (const pat of entry.binaryPatterns) {
-    const found = env.pathEntries.get(pat);
-    if (found) {
-      return {
-        id: entry.id,
-        name: entry.name,
-        command: quoteIfNeeded(found),
-        source: 'path',
-        website: entry.website,
-      };
+  // 3. PATH binaries, system dirs before home dirs
+  for (const trust of ['system', 'user'] as const) {
+    for (const pat of entry.binaryPatterns) {
+      const found = env.pathEntries.get(pat);
+      if (found && found.trust === trust) {
+        return {
+          id: entry.id,
+          name: entry.name,
+          command: quoteIfNeeded(found.fullPath),
+          source: 'path',
+          website: entry.website,
+          trust,
+          commandPath: found.fullPath,
+        };
+      }
     }
   }
 
-  // 5. Check Desktop entries
-  for (const d of env.desktopEntries) {
-    if (
-      entry.binaryPatterns.some(
-        (pat) => matchesPattern(d.name, pat) || matchesPattern(d.exec, pat)
-      )
-    ) {
+  // 4. Desktop entries, system before user
+  for (const trust of ['system', 'user'] as const) {
+    for (const d of env.desktopEntries) {
+      if (d.trust !== trust) continue;
+      if (
+        entry.binaryPatterns.some(
+          (pat) => matchesPattern(d.name, pat) || matchesPattern(d.command, pat)
+        )
+      ) {
+        return {
+          id: entry.id,
+          name: entry.name,
+          command: d.command,
+          source: 'desktop',
+          website: entry.website,
+          trust,
+          commandPath: d.commandPath,
+        };
+      }
+    }
+  }
+
+  // 5. AppImages in home folders (lowest priority; Foldex asks before
+  // the first launch — see the main-process trust registry)
+  for (const ai of env.appImages) {
+    if (entry.binaryPatterns.some((pat) => matchesPattern(ai.name, pat))) {
       return {
         id: entry.id,
-        name: entry.name,
-        command: d.exec,
-        source: 'desktop',
+        name: `${entry.name} (AppImage)`,
+        command: quoteIfNeeded(ai.fullPath),
+        source: 'appimage',
         website: entry.website,
+        trust: 'user',
+        commandPath: ai.fullPath,
       };
     }
   }
@@ -1147,26 +1375,38 @@ function sniffRawDiscFile(filePath: string, preferRaw: boolean): string | null {
   }
 }
 
-function parseCueReferencedFile(cuePath: string): string | null {
+/** True when `resolved` stays inside `root` (both already absolute). */
+function isInsideDir(resolved: string, root: string): boolean {
+  const r = path.resolve(root);
+  return resolved === r || resolved.startsWith(r + path.sep);
+}
+
+function parseCueReferencedFile(cuePath: string, containmentRoot?: string): string | null {
   try {
     const text = fs.readFileSync(cuePath, 'utf-8');
     const match = /FILE\s+"([^"]+)"/i.exec(text) ?? /FILE\s+(\S+)/i.exec(text);
     if (!match) return null;
     const resolved = path.resolve(path.dirname(cuePath), match[1]);
+    // A cue sheet must not pull the sniffer (or a launch) outside the
+    // folder being scanned / the picked file's own folder (M8).
+    const root = containmentRoot ?? path.dirname(cuePath);
+    if (!isInsideDir(resolved, root)) return null;
     return fs.existsSync(resolved) ? resolved : null;
   } catch {
     return null;
   }
 }
 
-function parseM3uReferences(m3uPath: string): string[] {
+function parseM3uReferences(m3uPath: string, containmentRoot?: string): string[] {
   try {
     const text = fs.readFileSync(m3uPath, 'utf-8');
     const refs: string[] = [];
+    const root = containmentRoot ?? path.dirname(m3uPath);
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const resolved = path.resolve(path.dirname(m3uPath), trimmed);
+      if (!isInsideDir(resolved, root)) continue;
       if (fs.existsSync(resolved)) refs.push(resolved);
     }
     return refs;
@@ -1184,13 +1424,11 @@ function sniffCsoFile(filePath: string): string | null {
   }
   try {
     const header = readFileRange(fd, 0, 0x18);
-    if (!header || header.toString('ascii', 0, 4) !== 'CISO') return null;
-    const headerSize = header.readUInt32LE(4);
-    const totalBytes = Number(header.readBigUInt64LE(8));
-    const blockSize = header.readUInt32LE(16);
-    const align = header[21];
-    if (blockSize <= 0 || totalBytes <= 0) return null;
-    const blockCount = Math.ceil(totalBytes / blockSize);
+    if (!header) return null;
+    const fileSize = fs.fstatSync(fd).size;
+    const info = validateCsoHeader(header, fileSize);
+    if (!info) return null;
+    const { headerSize, blockSize, align, blockCount } = info;
     const index = readFileRange(fd, headerSize, (blockCount + 1) * 4);
     if (!index) return null;
 
@@ -1198,25 +1436,29 @@ function sniffCsoFile(filePath: string): string | null {
     const readBlock = (block: number): Buffer | null => {
       if (blockCache.has(block)) return blockCache.get(block) ?? null;
       let result: Buffer | null = null;
+      if (block < 0 || block >= blockCount) {
+        blockCache.set(block, null);
+        return null;
+      }
       const entry = index.readUInt32LE(block * 4);
       const nextEntry = index.readUInt32LE((block + 1) * 4);
       const offset = (entry & 0x7fffffff) * 2 ** align;
       const nextOffset = (nextEntry & 0x7fffffff) * 2 ** align;
       const compressed = (entry & 0x80000000) === 0;
-      const stored = readFileRange(fd, offset, nextOffset - offset);
+      const storedLength = nextOffset - offset;
+      // A stored block is never larger than the raw block (plus slack);
+      // anything else is a crafted header.
+      if (storedLength < 0 || storedLength > blockSize + 1024) {
+        blockCache.set(block, null);
+        return null;
+      }
+      const stored = readFileRange(fd, offset, storedLength);
       if (stored) {
         if (!compressed) {
           result = stored.subarray(0, blockSize);
         } else {
-          try {
-            result = zlib.inflateSync(stored);
-          } catch {
-            try {
-              result = zlib.inflateRawSync(stored);
-            } catch {
-              result = null;
-            }
-          }
+          result =
+            inflateBounded(stored, blockSize) ?? inflateRawBounded(stored, blockSize);
         }
       }
       blockCache.set(block, result);
@@ -1247,7 +1489,11 @@ function sniffGzFile(filePath: string): string | null {
   try {
     const stat = fs.statSync(filePath);
     if (stat.size > 128 * 1024 * 1024) return null;
-    const data = zlib.gunzipSync(fs.readFileSync(filePath));
+    const data = gunzipBounded(
+      fs.readFileSync(filePath),
+      MAX_SNIFF_DECOMPRESSED_BYTES
+    );
+    if (!data) return null;
     const readSector: SectorReader = (sector) => {
       const start = sector * 2048;
       if (start + 2048 > data.length) return null;
@@ -1296,23 +1542,29 @@ function sniffChdFile(filePath: string): string | null {
 }
 
 function sniffDiscSystem(filePath: string, ext: string): string | null {
-  switch (ext) {
-    case '.iso':
-      return sniffRawDiscFile(filePath, false);
-    case '.bin':
-      return sniffRawDiscFile(filePath, true);
-    case '.cue': {
-      const bin = parseCueReferencedFile(filePath);
-      return bin ? sniffRawDiscFile(bin, true) : null;
+  // A crafted disc image must never take down identification or a
+  // whole folder scan (M5): any sniffer failure means "unknown".
+  try {
+    switch (ext) {
+      case '.iso':
+        return sniffRawDiscFile(filePath, false);
+      case '.bin':
+        return sniffRawDiscFile(filePath, true);
+      case '.cue': {
+        const bin = parseCueReferencedFile(filePath);
+        return bin ? sniffRawDiscFile(bin, true) : null;
+      }
+      case '.cso':
+        return sniffCsoFile(filePath);
+      case '.gz':
+        return sniffGzFile(filePath);
+      case '.chd':
+        return sniffChdFile(filePath);
+      default:
+        return null;
     }
-    case '.cso':
-      return sniffCsoFile(filePath);
-    case '.gz':
-      return sniffGzFile(filePath);
-    case '.chd':
-      return sniffChdFile(filePath);
-    default:
-      return null;
+  } catch {
+    return null;
   }
 }
 
@@ -1893,6 +2145,8 @@ export function listEmulatorSystems(
       name: o.name,
       command: o.command,
       launchCommand: o.launchCommand ?? o.command,
+      trust: o.trust,
+      commandPath: o.commandPath,
     })),
   }));
 }
@@ -2315,13 +2569,13 @@ export async function scanFolder(
   for (const file of candidates) {
     const ext = path.extname(file).toLowerCase();
     if (ext === '.cue') {
-      const bin = parseCueReferencedFile(file);
+      const bin = parseCueReferencedFile(file, rootPath);
       if (bin) consumed.add(path.resolve(bin));
     } else if (ext === '.m3u') {
-      for (const ref of parseM3uReferences(file)) {
+      for (const ref of parseM3uReferences(file, rootPath)) {
         consumed.add(path.resolve(ref));
         if (path.extname(ref).toLowerCase() === '.cue') {
-          const bin = parseCueReferencedFile(ref);
+          const bin = parseCueReferencedFile(ref, rootPath);
           if (bin) consumed.add(path.resolve(bin));
         }
       }
@@ -2361,6 +2615,8 @@ export async function scanFolder(
         name: o.name,
         command: o.command,
         launchCommand: o.launchCommand ?? o.command,
+        trust: o.trust,
+        commandPath: o.commandPath,
       })),
       suggestedEmulatorId: chosen?.id ?? null,
       ext: '',
@@ -2368,6 +2624,8 @@ export async function scanFolder(
   }
 
   for (const file of candidates) {
+    // One hostile or unreadable file must not abort the whole scan (M5).
+    try {
     if (consumed.has(path.resolve(file))) continue;
     const fileExt = path.extname(file).toLowerCase();
     if (fileExt === '.pkg') {
@@ -2402,6 +2660,8 @@ export async function scanFolder(
             name: o.name,
             command: o.command,
             launchCommand: o.launchCommand ?? o.command,
+            trust: o.trust,
+            commandPath: o.commandPath,
           }));
           suggestedEmulatorId = chosen?.id ?? null;
           const systemName =
@@ -2414,6 +2674,8 @@ export async function scanFolder(
             name: o.name,
             command: o.command,
             launchCommand: o.launchCommand ?? o.command,
+            trust: o.trust,
+            commandPath: o.commandPath,
           }));
           suggestedEmulatorId = detected.length === 1 ? detected[0].id : null;
           subtitle = `Disc image • ${candidate.ext.slice(1).toUpperCase()}`;
@@ -2455,6 +2717,8 @@ export async function scanFolder(
       name: o.name,
       command: o.command,
       launchCommand: o.launchCommand ?? o.command,
+      trust: o.trust,
+      commandPath: o.commandPath,
     }));
     const suggested =
       emulatorOptions.find((o) => o.launchCommand === resolution.launchArgs) ?? null;
@@ -2474,6 +2738,9 @@ export async function scanFolder(
       ext: path.extname(file).toLowerCase(),
       coverImage: resolution.coverImage,
     });
+    } catch {
+      skippedCount++;
+    }
   }
 
   return {
@@ -2490,6 +2757,8 @@ export async function scanFolder(
         name: o.name,
         command: o.command,
         launchCommand: o.launchCommand ?? o.command,
+        trust: o.trust,
+        commandPath: o.commandPath,
       })),
     })),
   };
@@ -2566,7 +2835,104 @@ export function recheckEmulatorItems(
       currentCommand: current,
       proposedCommand: proposed,
       templateOnly: current.length > 0 && (knownByEmulator.get(chosen.id)?.has(current) ?? false),
+      proposedTrust: chosen.trust,
+      proposedCommandPath: chosen.commandPath,
     });
   }
   return proposals;
+}
+
+/* --- Main-authoritative launch resolution (H3) --- */
+
+export interface ResolvedEmulatorLaunch {
+  /** Full launch command (emulator + template flags), without the target. */
+  command: string;
+  emulatorName: string;
+  trust: 'system' | 'user';
+  commandPath: string;
+  systemId: string;
+}
+
+/**
+ * Resolve the emulator launch command for a target file entirely from
+ * main-side detection + the user's saved defaults. Returns null when
+ * the system can't be identified or no emulator is installed.
+ */
+export function resolveEmulatorLaunch(
+  targetPath: string,
+  defaults: Record<string, string> = {},
+  launchOptions: LaunchOptions = {}
+): ResolvedEmulatorLaunch | null {
+  const identification = identifySystem(targetPath);
+  if (!identification.systemId) return null;
+  const env = collectExecutableCandidates();
+  const { chosen } = chooseEmulatorForSystem(
+    identification.systemId,
+    env,
+    defaults,
+    launchOptions,
+    path.extname(targetPath).toLowerCase()
+  );
+  if (!chosen) return null;
+  return {
+    command: chosen.launchCommand ?? chosen.command,
+    emulatorName: chosen.name,
+    trust: chosen.trust,
+    commandPath: chosen.commandPath,
+    systemId: identification.systemId,
+  };
+}
+
+/**
+ * Classify a stored launch command against currently detected
+ * emulators. Returns the matching install's trust when the command is
+ * exactly one Foldex itself would have stored (base command or any
+ * launch-template variant); null for custom/unknown commands, which
+ * require explicit user confirmation before they run.
+ */
+export function classifyStoredCommand(
+  command: string
+): { trust: 'system' | 'user'; commandPath: string; emulatorName: string } | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  const env = collectExecutableCandidates();
+  for (const entry of EMULATOR_CATALOG) {
+    const found = detectEmulatorInstall(entry, env);
+    if (!found) continue;
+    if (knownCommandsForEmulator(found).has(trimmed)) {
+      return {
+        trust: found.trust,
+        commandPath: found.commandPath,
+        emulatorName: found.name,
+      };
+    }
+  }
+  return null;
+}
+
+/** Steam app id for a stored target (steam:// URL or install path), validated. */
+export function steamAppIdForTarget(targetPath: string): string | null {
+  const urlMatch = /^steam:\/\/rungameid\/(\d{1,12})$/.exec(targetPath.trim());
+  if (urlMatch) return urlMatch[1];
+  const game = matchSteamGameForPath(targetPath);
+  return game && /^\d{1,12}$/.test(game.appId) ? game.appId : null;
+}
+
+/** Resolve a bare program name against system PATH dirs only (never home dirs). */
+export function resolveSystemProgram(name: string): string | null {
+  if (name.includes('/')) return null;
+  const home = os.homedir();
+  const dirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
+    .split(':')
+    .filter((d) => d && !isUnderHome(d, home));
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile() && (stat.mode & 0o111) !== 0) return candidate;
+    } catch {
+      // keep looking
+    }
+  }
+  return null;
 }
