@@ -1,6 +1,6 @@
 {
   "name": "foldex",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Customizable folder-driven library and game/media hub for Ubuntu Linux",
   "main": "dist-electron/main.js",
   "scripts": {
