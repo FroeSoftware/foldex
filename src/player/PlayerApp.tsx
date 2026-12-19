@@ -76,7 +76,6 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     };
     // Volume/mute are applied live by their controls; re-attaching on every
     // slider move would restart the stream.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload.streamUrl, retryNonce]);
 
   const togglePlay = () => {

@@ -250,8 +250,6 @@ export const ja: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "チャンネルスナップショット",
   "settings.snapshotsDesc": "チャンネルカードはFoldex起動時に静止画を1枚取得します。カードにカーソルを合わせるとライブ再生されます。",
-  "settings.healthChecks": "チャンネルを自動で確認",
-  "settings.healthChecksDesc": "Foldex はチャンネルのサーバーに接続して、再生できないストリームを非表示にします。他のストリーミングアプリと同様、それらのサーバーにはあなたの IP アドレスが見えます。オフにすると「再確認」を押したときだけ確認します。",
   "settings.trimGroup": "トリムスタイルと要素",
   "settings.trimColor": "トリムカラー",
   "settings.trimColorDesc": "Chroma、Ubuntu アクセントカラー、または独自のカスタムカラーを選択",

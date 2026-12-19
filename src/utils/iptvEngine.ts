@@ -45,7 +45,7 @@ async function fetchWithPolicy(
  * fetch (so CORS-blocked streams count as unavailable, matching real
  * playback). Reads only the first chunk of the manifest/body.
  */
-export async function probeStream(
+async function probeStream(
   url: string,
   allowPrivateHosts = false,
   timeoutMs = 7000

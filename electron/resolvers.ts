@@ -62,7 +62,7 @@ interface LaunchOptions {
  * Sniffing reads headers from user files that may be crafted. Every
  * decompression path is output-capped so a bomb can't spike memory.
  */
-export const MAX_SNIFF_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+const MAX_SNIFF_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 
 export function inflateBounded(data: Buffer, maxOutputLength: number): Buffer | null {
   try {
@@ -72,7 +72,7 @@ export function inflateBounded(data: Buffer, maxOutputLength: number): Buffer | 
   }
 }
 
-export function inflateRawBounded(data: Buffer, maxOutputLength: number): Buffer | null {
+function inflateRawBounded(data: Buffer, maxOutputLength: number): Buffer | null {
   try {
     return zlib.inflateRawSync(data, { maxOutputLength });
   } catch {

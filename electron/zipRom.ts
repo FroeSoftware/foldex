@@ -37,17 +37,17 @@ export const MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_TOTAL_EXTRACTED_BYTES = 4 * 1024 * 1024 * 1024;
 
 /** Cap on central-directory entries; a ROM zip never has this many. */
-export const MAX_ZIP_ENTRIES = 4096;
+const MAX_ZIP_ENTRIES = 4096;
 
 /** Cap on the central directory itself (64 MiB of directory metadata). */
-export const MAX_ZIP_DIRECTORY_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_DIRECTORY_BYTES = 64 * 1024 * 1024;
 
 /**
  * Compression-ratio ceiling for entries larger than 1 MiB uncompressed.
  * Real ROMs compress well under this; zip bombs do not. The byte caps
  * above still apply on top.
  */
-export const MAX_COMPRESSION_RATIO = 100;
+const MAX_COMPRESSION_RATIO = 100;
 
 /** Cap on companion files (.bin tracks etc.) extracted with one ROM. */
 export const MAX_ZIP_COMPANIONS = 64;

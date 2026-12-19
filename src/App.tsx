@@ -1262,7 +1262,6 @@ export const App: React.FC = () => {
       setIptvHealthProgress(null);
     };
     // tabChannels identity changes on item edits; keyed on tab + count instead.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     loaded,
     isIptvTab,

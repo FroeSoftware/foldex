@@ -250,8 +250,6 @@ export const de: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "Kanal-Schnappschüsse",
   "settings.snapshotsDesc": "Senderkarten nehmen beim Öffnen von Foldex ein Standbild auf. Beim Darüberfahren spielt der Sender live.",
-  "settings.healthChecks": "Sender automatisch prüfen",
-  "settings.healthChecksDesc": "Foldex kontaktiert Senderserver, um tote Streams auszublenden. Diese Server können deine IP-Adresse sehen, wie bei jeder Streaming-App. Deaktiviere dies, um nur bei „Erneut prüfen“ zu prüfen.",
   "settings.trimGroup": "Rahmenstil & Elemente",
   "settings.trimColor": "Rahmenfarbe",
   "settings.trimColorDesc": "Wählen Sie Chroma, eine Ubuntu-Akzentfarbe oder Ihre eigene benutzerdefinierte Farbe",

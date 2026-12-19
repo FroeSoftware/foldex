@@ -61,9 +61,10 @@ function isPrivateIpv6(host: string): boolean {
 
 /**
  * True when a hostname is loopback, private, link-local, or otherwise not
- * a public internet host. Hostnames that are not IP literals are treated
- * as public (DNS rebinding is out of scope for a desktop media app), except
- * `localhost` and `.local` (mDNS) names.
+ * a public internet host. This checks the literal host only; DNS-rebinding
+ * (a public name resolving to a private address) is checked separately
+ * for main-process fetches via validateFetchHop's resolver, and for
+ * renderer streaming via the session webRequest guard.
  */
 export function isPrivateOrLocalHost(rawHost: string): boolean {
   let host = rawHost.trim().toLowerCase();
@@ -304,7 +305,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * supplied, hostnames are also checked by their resolved addresses so a
  * public name pointing at a LAN address (DNS rebinding) is rejected.
  */
-export async function validateFetchHop(
+async function validateFetchHop(
   rawUrl: string,
   policy: RedirectFetchPolicy,
   resolveHost?: HostResolver
@@ -463,7 +464,7 @@ export function steamRunUrl(appId: string): string | null {
 }
 
 /** Extensions Foldex may hand to the OS default handler via openPath. */
-export const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
+const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
   '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.wmv', '.mpg', '.mpeg',
   '.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus', '.wma',
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg',

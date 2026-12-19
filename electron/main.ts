@@ -588,7 +588,6 @@ function isPlayerSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEve
 
 type IpcHandler = (
   event: Electron.IpcMainInvokeEvent,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ...args: any[]
 ) => unknown;
 

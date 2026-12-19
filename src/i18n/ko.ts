@@ -250,8 +250,6 @@ export const ko: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "채널 스냅샷",
   "settings.snapshotsDesc": "채널 카드는 Foldex를 열 때 정지 화면을 한 번 캡처합니다. 카드에 마우스를 올리면 실시간으로 재생됩니다.",
-  "settings.healthChecks": "채널 자동 확인",
-  "settings.healthChecksDesc": "Foldex는 채널 서버에 연결해 재생할 수 없는 스트림을 숨깁니다. 다른 스트리밍 앱과 마찬가지로 해당 서버는 사용자의 IP 주소를 볼 수 있습니다. 끄면 다시 확인을 누를 때만 확인합니다.",
   "settings.trimGroup": "트림 스타일 및 요소",
   "settings.trimColor": "트림 색상",
   "settings.trimColorDesc": "Chroma, Ubuntu 강조 색상 또는 사용자 지정 색상 선택",

@@ -184,7 +184,7 @@ function countryCodeFromAttrs(attrs: Record<string, string>): string | undefined
 }
 
 /** Hard cap on parsed channels so a hostile playlist can't flood the library. */
-export const MAX_M3U_CHANNELS = 50_000;
+const MAX_M3U_CHANNELS = 50_000;
 
 export interface ParseM3uOptions {
   /**

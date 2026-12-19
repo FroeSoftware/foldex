@@ -250,8 +250,6 @@ export const pt: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "Capturas de canais",
   "settings.snapshotsDesc": "Os cartões de canais capturam uma imagem fixa ao abrir o Foldex. Passar o cursor sobre um cartão reproduz ao vivo.",
-  "settings.healthChecks": "Verificar canais automaticamente",
-  "settings.healthChecksDesc": "O Foldex contacta os servidores dos canais para ocultar transmissões mortas. Esses servidores podem ver o seu endereço IP, como qualquer app de streaming. Desative para verificar apenas quando premir Reverificar.",
   "settings.trimGroup": "Estilo e elementos de bordas",
   "settings.trimColor": "Cor das bordas",
   "settings.trimColorDesc": "Escolha Chroma, uma cor de destaque do Ubuntu ou sua própria cor personalizada",

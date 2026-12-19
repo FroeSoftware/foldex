@@ -269,8 +269,6 @@ export const en: Record<string, string> = {
   'settings.iptvGroup': 'IPTV',
   'settings.snapshots': 'Channel snapshots',
   'settings.snapshotsDesc': 'Channel cards grab one still frame when Foldex opens. Hovering a card plays it live.',
-  'settings.healthChecks': 'Check channels automatically',
-  'settings.healthChecksDesc': 'Foldex contacts channel servers to hide dead streams. Those servers can see your IP address, like any streaming app. Turn this off to check only when you press Recheck.',
   'settings.trimGroup': 'Trim Style & Elements',
   'settings.trimColor': 'Trim Color',
   'settings.trimColorDesc': 'Choose Chroma, an Ubuntu accent color, or your own custom color',

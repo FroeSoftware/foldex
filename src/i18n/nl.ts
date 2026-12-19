@@ -250,8 +250,6 @@ export const nl: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "Kanaalsnapshots",
   "settings.snapshotsDesc": "Zenderkaarten maken één stilstaand beeld bij het openen van Foldex. Als je over een kaart beweegt, speelt deze live.",
-  "settings.healthChecks": "Zenders automatisch controleren",
-  "settings.healthChecksDesc": "Foldex neemt contact op met zenderservers om dode streams te verbergen. Die servers kunnen je IP-adres zien, zoals bij elke streaming-app. Zet dit uit om alleen te controleren wanneer je op Opnieuw controleren drukt.",
   "settings.trimGroup": "Randstijl & elementen",
   "settings.trimColor": "Randkleur",
   "settings.trimColorDesc": "Kies Chroma, een Ubuntu-accentkleur of uw eigen aangepaste kleur",

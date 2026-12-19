@@ -153,7 +153,6 @@ export const IptvView: React.FC<IptvViewProps> = ({
       return;
     }
     setCountrySelection(defaultCountryForLanguage(language, countryCodesRef.current));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [countryOptions]);
 
   const pickCountry = (code: string) => {
@@ -388,7 +387,6 @@ export const IptvView: React.FC<IptvViewProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
     };
     // stopPreview only touches refs and setState, both stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /** Playback opens in its own window; this window stays browsable. */

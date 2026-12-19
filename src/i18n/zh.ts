@@ -250,8 +250,6 @@ export const zh: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "频道快照",
   "settings.snapshotsDesc": "频道卡片会在打开 Foldex 时抓取一帧静止画面。将鼠标悬停在卡片上即可实时播放。",
-  "settings.healthChecks": "自动检查频道",
-  "settings.healthChecksDesc": "Foldex 会联系频道服务器以隐藏失效的流。与任何流媒体应用一样，这些服务器可以看到你的 IP 地址。关闭后，仅在按下“重新检查”时才会检查。",
   "settings.trimGroup": "边框样式与元素",
   "settings.trimColor": "边框颜色",
   "settings.trimColorDesc": "选择 Chroma、Ubuntu 强调色或自己的自定义颜色",

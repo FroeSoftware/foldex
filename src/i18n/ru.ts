@@ -250,8 +250,6 @@ export const ru: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "Снимки каналов",
   "settings.snapshotsDesc": "Карточки каналов делают один кадр при открытии Foldex. При наведении курсора канал воспроизводится вживую.",
-  "settings.healthChecks": "Проверять каналы автоматически",
-  "settings.healthChecksDesc": "Foldex обращается к серверам каналов, чтобы скрывать мёртвые потоки. Эти серверы видят ваш IP-адрес, как в любом стриминговом приложении. Отключите, чтобы проверять только по кнопке «Проверить снова».",
   "settings.trimGroup": "Стиль и элементы рамок",
   "settings.trimColor": "Цвет рамок",
   "settings.trimColorDesc": "Выберите Chroma, акцентный цвет Ubuntu или свой пользовательский цвет",

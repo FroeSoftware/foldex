@@ -250,8 +250,6 @@ export const ar: Record<string, string> = {
   "settings.iptvGroup": "IPTV",
   "settings.snapshots": "لقطات القنوات",
   "settings.snapshotsDesc": "تلتقط بطاقات القنوات إطارًا ثابتًا واحدًا عند فتح Foldex. تمرير المؤشر فوق بطاقة يشغّلها مباشرة.",
-  "settings.healthChecks": "فحص القنوات تلقائيًا",
-  "settings.healthChecksDesc": "يتصل Foldex بخوادم القنوات لإخفاء البثوث الميتة. يمكن لتلك الخوادم رؤية عنوان IP الخاص بك، مثل أي تطبيق بث. أوقف هذا للفحص فقط عند الضغط على إعادة الفحص.",
   "settings.trimGroup": "أسلوب الحواف وعناصرها",
   "settings.trimColor": "لون الحواف",
   "settings.trimColorDesc": "اختر Chroma أو لون تمييز Ubuntu أو لونك المخصص",
