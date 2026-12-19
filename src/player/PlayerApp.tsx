@@ -26,7 +26,6 @@ const CONTROLS_HIDE_MS = 2500;
 export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => {
   const t = useT();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -92,26 +91,48 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     else video.pause();
   };
 
-  /* Fullscreen state stays in sync however fullscreen changes (button,
-     Esc, or the OS), so the toggle icon always matches reality. */
+  /* Fullscreen is the Electron window state, owned by the main
+     process: the button asks over IPC and enter/leave events keep
+     this UI in sync however fullscreen changes (button, Esc, or the
+     window manager), so the toggle icon always matches reality.
+     (HTML requestFullscreen is not used: the app's deny-all
+     permission handler blocked it with "Permissions check failed".) */
+  const isFullscreenRef = useRef(false);
   useEffect(() => {
-    const onChange = () => {
-      const fs = document.fullscreenElement === stageRef.current;
+    isFullscreenRef.current = isFullscreen;
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    let active = true;
+    const apply = (fs: boolean) => {
+      if (!active) return;
       setIsFullscreen(fs);
       setControlsVisible(true);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     };
-    document.addEventListener('fullscreenchange', onChange);
-    return () => document.removeEventListener('fullscreenchange', onChange);
+    const off = window.foldexPlayer?.onFullscreenChanged(apply);
+    window.foldexPlayer?.getFullscreen().then(apply).catch(() => {});
+    return () => {
+      active = false;
+      off?.();
+    };
   }, []);
 
   const toggleFullscreen = useCallback(() => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      stageRef.current?.requestFullscreen?.().catch(() => {});
-    }
+    window.foldexPlayer?.setFullscreen(!isFullscreenRef.current).catch(() => {});
+  }, []);
+
+  /* Window fullscreen doesn't exit on Esc by itself — handle it here
+     so Esc and the button stay in sync through the same IPC path. */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreenRef.current) {
+        window.foldexPlayer?.setFullscreen(false).catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   /* In fullscreen the controls (and cursor) hide after a short idle;
@@ -121,7 +142,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = null;
-    if (document.fullscreenElement === stageRef.current) {
+    if (isFullscreenRef.current) {
       hideTimerRef.current = window.setTimeout(
         () => setControlsVisible(false),
         CONTROLS_HIDE_MS
@@ -138,7 +159,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   }, [isFullscreen, wakeControls]);
 
   return (
-    <div className="player-window">
+    <div className={`player-window ${isFullscreen ? 'is-fullscreen' : ''}`}>
       <header className="player-window-header">
         <div className="player-window-titles">
           <span className="player-window-title">{payload.title}</span>
@@ -159,9 +180,8 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
 
       <div
         className={`iptv-player-stage player-window-stage ${
-          isFullscreen && !controlsVisible ? 'controls-hidden' : ''
-        }`}
-        ref={stageRef}
+          isFullscreen ? 'is-fullscreen' : ''
+        } ${isFullscreen && !controlsVisible ? 'controls-hidden' : ''}`}
         onPointerMove={wakeControls}
         onPointerDown={wakeControls}
       >

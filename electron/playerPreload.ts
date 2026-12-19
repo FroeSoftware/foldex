@@ -30,4 +30,12 @@ contextBridge.exposeInMainWorld('foldexPlayer', {
     return () => ipcRenderer.removeListener('foldex:player-language', listener);
   },
   closePlayer: () => ipcRenderer.send('foldex:close-player'),
+  setFullscreen: (on: boolean) => ipcRenderer.invoke('foldex:player-set-fullscreen', on),
+  getFullscreen: () => ipcRenderer.invoke('foldex:player-get-fullscreen'),
+  onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, isFullscreen: boolean) =>
+      cb(isFullscreen === true);
+    ipcRenderer.on('foldex:player-fullscreen-changed', listener);
+    return () => ipcRenderer.removeListener('foldex:player-fullscreen-changed', listener);
+  },
 });

@@ -2162,13 +2162,19 @@ select {
   z-index: 5;
 }
 
-/* Fullscreen: controls float over the video and fade out when idle. */
-.iptv-player-stage:fullscreen {
+/* Fullscreen (Electron window state, .is-fullscreen): the header
+   hides, the stage fills the window, and controls float over the
+   video and fade out when idle. */
+.player-window.is-fullscreen .player-window-header {
+  display: none;
+}
+
+.iptv-player-stage.is-fullscreen {
   margin: 0;
   border-radius: 0;
 }
 
-.iptv-player-stage:fullscreen .iptv-player-controls {
+.iptv-player-stage.is-fullscreen .iptv-player-controls {
   position: absolute;
   left: 0;
   right: 0;

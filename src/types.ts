@@ -434,6 +434,12 @@ declare global {
       onPlayerLanguage: (cb: (language: LanguageCode) => void) => () => void;
       /** Player window: close itself (stops playback). */
       closePlayer: () => void;
+      /** Player window: ask main to enter/leave window fullscreen. */
+      setFullscreen: (on: boolean) => Promise<boolean>;
+      /** Player window: read the current window fullscreen state. */
+      getFullscreen: () => Promise<boolean>;
+      /** Player window: subscribe to fullscreen state changes. */
+      onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => () => void;
     };
   }
 }
