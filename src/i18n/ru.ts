@@ -373,7 +373,6 @@ export const ru: Record<string, string> = {
   "iptv.playlistLoading": "Загрузка плейлиста…",
   "iptv.playlistFailed": "Не удалось загрузить этот плейлист. Проверьте URL и повторите.",
   "iptv.addPlaylistButton": "Добавить плейлист",
-  "iptv.playerClose": "Закрыть плеер",
   "iptv.healthConsentTitle": "Проверить, какие каналы работают?",
   "iptv.healthConsentMessage": "Foldex обратится к серверам каналов, чтобы проверить, какие потоки работают, и скрыть мёртвые. Эти серверы видят ваш IP-адрес, как в любом стриминговом приложении.",
   "iptv.healthConsentStart": "Начать проверки",

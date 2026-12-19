@@ -373,7 +373,6 @@ export const pt: Record<string, string> = {
   "iptv.playlistLoading": "Carregando playlist…",
   "iptv.playlistFailed": "Não foi possível carregar essa playlist. Verifique a URL e tente novamente.",
   "iptv.addPlaylistButton": "Adicionar playlist",
-  "iptv.playerClose": "Fechar reprodutor",
   "iptv.healthConsentTitle": "Verificar quais canais funcionam?",
   "iptv.healthConsentMessage": "O Foldex contactará os servidores dos canais para verificar quais transmissões funcionam e ocultar as mortas. Esses servidores podem ver o seu endereço IP, como qualquer app de streaming.",
   "iptv.healthConsentStart": "Iniciar verificações",

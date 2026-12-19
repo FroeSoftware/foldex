@@ -373,7 +373,6 @@ export const ar: Record<string, string> = {
   "iptv.playlistLoading": "جارٍ تحميل قائمة التشغيل…",
   "iptv.playlistFailed": "تعذّر تحميل قائمة التشغيل تلك. تحقق من الرابط وحاول مجددًا.",
   "iptv.addPlaylistButton": "إضافة قائمة تشغيل",
-  "iptv.playerClose": "إغلاق المشغّل",
   "iptv.healthConsentTitle": "فحص القنوات التي تعمل؟",
   "iptv.healthConsentMessage": "سيتصل Foldex بخوادم القنوات للتحقق من البثوث التي تعمل وإخفاء الميتة. يمكن لتلك الخوادم رؤية عنوان IP الخاص بك، مثل أي تطبيق بث.",
   "iptv.healthConsentStart": "بدء الفحوصات",

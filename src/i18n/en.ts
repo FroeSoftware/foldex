@@ -398,7 +398,6 @@ export const en: Record<string, string> = {
   'iptv.playlistLoading': 'Loading playlist…',
   'iptv.playlistFailed': 'Couldn\'t load that playlist. Check the URL and try again.',
   'iptv.addPlaylistButton': 'Add Playlist',
-  'iptv.playerClose': 'Close player',
   'iptv.healthConsentTitle': 'Check which channels work?',
   'iptv.healthConsentMessage': 'Foldex will contact channel servers to check which streams work and hide dead ones. Those servers can see your IP address, like any streaming app.',
   'iptv.healthConsentStart': 'Start checks',

@@ -9,7 +9,6 @@ import {
   RotateCcw,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { PlayerPayload } from '../types';
 import { attachStream } from '../utils/iptvEngine';
@@ -160,24 +159,6 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
 
   return (
     <div className={`player-window ${isFullscreen ? 'is-fullscreen' : ''}`}>
-      <header className="player-window-header">
-        <div className="player-window-titles">
-          <span className="player-window-title">{payload.title}</span>
-          {payload.subtitle && (
-            <span className="player-window-subtitle">{payload.subtitle}</span>
-          )}
-        </div>
-        <button
-          type="button"
-          className="player-ctrl-btn player-close-btn"
-          onClick={() => window.foldexPlayer?.closePlayer()}
-          title={t('iptv.playerClose')}
-          aria-label={t('iptv.playerClose')}
-        >
-          <X size={17} />
-        </button>
-      </header>
-
       <div
         className={`iptv-player-stage player-window-stage ${
           isFullscreen ? 'is-fullscreen' : ''
@@ -186,6 +167,15 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
         onPointerDown={wakeControls}
       >
         <video ref={videoRef} className="iptv-player-video" playsInline />
+        {/* Netflix-style title overlay: floats over the video and
+            fades with the controls (the stage's controls-hidden
+            class drives both). Closing is the window's own X. */}
+        <div className="player-title-overlay" aria-hidden="true">
+          <span className="player-title-overlay-title">{payload.title}</span>
+          {payload.subtitle && (
+            <span className="player-title-overlay-subtitle">{payload.subtitle}</span>
+          )}
+        </div>
         {connecting && !failed && (
           <div className="iptv-player-overlay">
             <RefreshCw size={26} className="spin-icon" />

@@ -373,7 +373,6 @@ export const nl: Record<string, string> = {
   "iptv.playlistLoading": "Playlist laden…",
   "iptv.playlistFailed": "Kon die playlist niet laden. Controleer de URL en probeer opnieuw.",
   "iptv.addPlaylistButton": "Playlist toevoegen",
-  "iptv.playerClose": "Speler sluiten",
   "iptv.healthConsentTitle": "Controleren welke zenders werken?",
   "iptv.healthConsentMessage": "Foldex neemt contact op met zenderservers om te controleren welke streams werken en dode streams te verbergen. Die servers kunnen je IP-adres zien, zoals bij elke streaming-app.",
   "iptv.healthConsentStart": "Controles starten",

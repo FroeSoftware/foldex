@@ -373,7 +373,6 @@ export const zh: Record<string, string> = {
   "iptv.playlistLoading": "正在加载播放列表…",
   "iptv.playlistFailed": "无法加载该播放列表。请检查 URL 后重试。",
   "iptv.addPlaylistButton": "添加播放列表",
-  "iptv.playerClose": "关闭播放器",
   "iptv.healthConsentTitle": "检查哪些频道可以播放？",
   "iptv.healthConsentMessage": "Foldex 将联系频道服务器，检查哪些流可以播放并隐藏失效的流。与任何流媒体应用一样，这些服务器可以看到你的 IP 地址。",
   "iptv.healthConsentStart": "开始检查",
