@@ -27,16 +27,22 @@ export function setCoverHostResolver(resolver: HostResolver): void {
   hostResolver = resolver;
 }
 
-function getCoverCacheDir(): string {
+export function getCoverCacheDir(): string {
   return ensurePrivateDir(path.join(app.getPath('userData'), 'cover-cache'));
 }
 
 const FETCH_TIMEOUT_MS = 15000;
 
+/** net.fetch adapted to the redirect-validating wrapper's fetch shape. */
+const netFetch = (
+  u: string,
+  init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
+) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
+
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      (u, init) => net.fetch(u, init as Parameters<typeof net.fetch>[1]),
+      netFetch,
       url,
       {
         headers: { 'User-Agent': userAgent() },
@@ -71,7 +77,7 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
     }
 
     const res = await fetchWithRedirectValidation(
-      (u, init) => net.fetch(u, init as Parameters<typeof net.fetch>[1]),
+      netFetch,
       imageUrl,
       {
         headers: { 'User-Agent': userAgent() },
@@ -203,13 +209,13 @@ async function fetchWikipediaCover(
 const MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_MISS_ENTRIES = 5000;
 
-function missCachePath(): string {
+export function getCoverMissesPath(): string {
   return path.join(app.getPath('userData'), 'cover-misses.json');
 }
 
 function loadMisses(): Record<string, number> {
   try {
-    const parsed = JSON.parse(fs.readFileSync(missCachePath(), 'utf-8')) as unknown;
+    const parsed = JSON.parse(fs.readFileSync(getCoverMissesPath(), 'utf-8')) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const out: Record<string, number> = {};
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -229,7 +235,7 @@ function saveMisses(misses: Record<string, number>): void {
     const entries = Object.entries(misses)
       .filter(([, at]) => now - at < MISS_TTL_MS)
       .slice(-MAX_MISS_ENTRIES);
-    writePrivateFileSync(missCachePath(), JSON.stringify(Object.fromEntries(entries)));
+    writePrivateFileSync(getCoverMissesPath(), JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // cache is best-effort
   }

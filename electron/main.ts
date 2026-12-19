@@ -18,7 +18,12 @@ import {
   scanSteamGames,
   steamAppIdForTarget,
 } from './resolvers';
-import { fetchCoverArt, setCoverHostResolver } from './coverFetcher';
+import {
+  fetchCoverArt,
+  getCoverCacheDir,
+  getCoverMissesPath,
+  setCoverHostResolver,
+} from './coverFetcher';
 import {
   canonicalPath,
   chmodPrivateFile,
@@ -94,10 +99,6 @@ function getExtractedRomsDir(): string {
   return ensurePrivateDir(path.join(app.getPath('userData'), 'extracted-roms'));
 }
 
-function getCoverCacheDirPath(): string {
-  return path.join(app.getPath('userData'), 'cover-cache');
-}
-
 /* --- foldex-media:// allowlist --- */
 
 /**
@@ -137,7 +138,7 @@ function registerMediaPathsFromValue(value: unknown, depth = 0): void {
 }
 
 function allowedMediaDirs(): string[] {
-  return [getCoverCacheDirPath(), getIptvSnapshotsDir(), getExtractedRomsDir()];
+  return [getCoverCacheDir(), getIptvSnapshotsDir(), getExtractedRomsDir()];
 }
 
 /* --- IPTV storage --- */
@@ -155,6 +156,10 @@ function getIptvCatalogMetaPath(): string {
 
 function getIptvSnapshotsDir(): string {
   return path.join(app.getPath('userData'), 'iptv-snapshots');
+}
+
+function getProtonPrefixesDir(): string {
+  return path.join(app.getPath('userData'), 'proton-prefixes');
 }
 
 function getIptvHealthPath(): string {
@@ -724,7 +729,7 @@ function cleanupCaches(payload: CleanupPayload): {
   }
 
   // Covers: drop cached art no library entry references anymore.
-  const coverDir = getCoverCacheDirPath();
+  const coverDir = getCoverCacheDir();
   const keepCovers = new Set(
     payload.coverPaths
       .filter((p) => typeof p === 'string' && path.isAbsolute(p))
@@ -1238,7 +1243,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 64);
     const prefixDir = ensurePrivateDir(
-      path.join(app.getPath('userData'), 'proton-prefixes', safePrefixName)
+      path.join(getProtonPrefixesDir(), safePrefixName)
     );
     argv = [protonScript, 'run', target, ...extraArgs];
     displayName = chosen.name;
@@ -1768,7 +1773,7 @@ function registerIpcHandlers(): void {
         if (!/^[a-f0-9]{16,64}$/.test(key)) continue;
         fs.rmSync(path.join(getIptvSnapshotsDir(), `${key}.jpg`), { force: true });
       }
-      const coverDir = getCoverCacheDirPath();
+      const coverDir = getCoverCacheDir();
       for (const coverPath of strings(raw.coverPaths)) {
         if (!path.isAbsolute(coverPath)) continue;
         const canonical = canonicalPath(coverPath);
@@ -1792,7 +1797,7 @@ function registerIpcHandlers(): void {
       for (const itemId of strings(raw.protonItemIds)) {
         const safe = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
         if (!safe) continue;
-        fs.rmSync(path.join(app.getPath('userData'), 'proton-prefixes', safe), {
+        fs.rmSync(path.join(getProtonPrefixesDir(), safe), {
           recursive: true,
           force: true,
         });
@@ -1827,11 +1832,11 @@ function registerIpcHandlers(): void {
           return { ok: true };
         }
         case 'covers': {
-          const dir = getCoverCacheDirPath();
+          const dir = getCoverCacheDir();
           for (const entry of fs.readdirSync(dir)) {
             fs.rmSync(path.join(dir, entry), { force: true });
           }
-          fs.rmSync(path.join(app.getPath('userData'), 'cover-misses.json'), {
+          fs.rmSync(getCoverMissesPath(), {
             force: true,
           });
           return { ok: true };
