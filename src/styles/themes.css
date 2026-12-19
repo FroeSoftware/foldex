@@ -21,7 +21,7 @@
 }
 
 /* Base Mode: Ubuntu Light */
-.foldex-root[data-mode='light'] {
+.nassau-root[data-mode='light'] {
   color-scheme: light;
   --bg-app: #f7f7f7;
   --bg-header: rgba(242, 242, 242, var(--panel-opacity));
@@ -44,7 +44,7 @@
 }
 
 /* Base Mode: Ubuntu Dark */
-.foldex-root[data-mode='dark'] {
+.nassau-root[data-mode='dark'] {
   color-scheme: dark;
   --bg-app: #1c1c1e;
   --bg-header: rgba(42, 42, 45, var(--panel-opacity));
@@ -67,7 +67,7 @@
 }
 
 /* Preset: Chroma */
-.foldex-root[data-style='chroma'][data-mode='dark'] {
+.nassau-root[data-style='chroma'][data-mode='dark'] {
   --bg-app: #101018;
   --bg-header: rgba(20, 20, 30, var(--panel-opacity));
   --bg-sidebar: rgba(16, 16, 25, var(--panel-opacity));
@@ -79,14 +79,14 @@
   --bg-pref-card: #1f1f2f;
 }
 
-.foldex-root[data-style='chroma'] .media-card {
+.nassau-root[data-style='chroma'] .media-card {
   position: relative;
   border: 1px solid rgba(160, 140, 255, 0.28);
   box-shadow: 0 6px 24px rgba(105, 65, 255, 0.15);
 }
 
-.foldex-root[data-style='chroma'] .media-card::after,
-.foldex-root[data-style='chroma'] .sidebar-row.active::after {
+.nassau-root[data-style='chroma'] .media-card::after,
+.nassau-root[data-style='chroma'] .sidebar-row.active::after {
   content: '';
   position: absolute;
   inset: -1px;
@@ -110,59 +110,59 @@
   animation: chroma-spin 7s linear infinite;
 }
 
-.foldex-root[data-style='chroma'] .media-card:hover::after,
-.foldex-root[data-style='chroma'] .sidebar-row.active::after {
+.nassau-root[data-style='chroma'] .media-card:hover::after,
+.nassau-root[data-style='chroma'] .sidebar-row.active::after {
   opacity: 1;
 }
 
-.foldex-root[data-style='chroma'] .media-card:hover {
+.nassau-root[data-style='chroma'] .media-card:hover {
   box-shadow:
     0 12px 30px rgba(139, 92, 246, 0.28),
     0 0 22px rgba(6, 182, 212, 0.2);
 }
 
 /* Trim Options: Window Shadow, Sidebar Spacer, Button Trim */
-.foldex-root[data-trim-shadow='true'][data-trim-mode='solid'] .app-shell {
+.nassau-root[data-trim-shadow='true'][data-trim-mode='solid'] .app-shell {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--trim-color) 55%, transparent),
     inset 0 0 28px color-mix(in srgb, var(--trim-color) 22%, transparent);
 }
 
-.foldex-root[data-trim-shadow='true'][data-trim-mode='solid'] .media-card,
-.foldex-root[data-trim-shadow='true'][data-trim-mode='solid'] .ubuntu-settings-window,
-.foldex-root[data-trim-shadow='true'][data-trim-mode='solid'] .dialog-card {
+.nassau-root[data-trim-shadow='true'][data-trim-mode='solid'] .media-card,
+.nassau-root[data-trim-shadow='true'][data-trim-mode='solid'] .ubuntu-settings-window,
+.nassau-root[data-trim-shadow='true'][data-trim-mode='solid'] .dialog-card {
   box-shadow:
     0 8px 26px color-mix(in srgb, var(--trim-color) 24%, rgba(0, 0, 0, 0.35)),
     var(--shadow-card);
 }
 
-.foldex-root[data-trim-shadow='true'][data-trim-mode='chroma'] .app-shell {
+.nassau-root[data-trim-shadow='true'][data-trim-mode='chroma'] .app-shell {
   box-shadow:
     inset 0 0 0 1.5px rgba(139, 92, 246, 0.55),
     inset 0 0 32px rgba(6, 182, 212, 0.2);
 }
 
-.foldex-root[data-trim-shadow='true'][data-trim-mode='chroma'] .media-card,
-.foldex-root[data-trim-shadow='true'][data-trim-mode='chroma'] .ubuntu-settings-window,
-.foldex-root[data-trim-shadow='true'][data-trim-mode='chroma'] .dialog-card {
+.nassau-root[data-trim-shadow='true'][data-trim-mode='chroma'] .media-card,
+.nassau-root[data-trim-shadow='true'][data-trim-mode='chroma'] .ubuntu-settings-window,
+.nassau-root[data-trim-shadow='true'][data-trim-mode='chroma'] .dialog-card {
   box-shadow:
     0 10px 28px rgba(139, 92, 246, 0.26),
     0 4px 18px rgba(6, 182, 212, 0.18);
 }
 
 /* Sidebar Spacer Trim */
-.foldex-root[data-trim-spacer='false'] .sidebar-spacer {
+.nassau-root[data-trim-spacer='false'] .sidebar-spacer {
   background: transparent;
   height: 10px;
 }
 
-.foldex-root[data-trim-spacer='true'][data-trim-mode='solid'] .sidebar-spacer {
+.nassau-root[data-trim-spacer='true'][data-trim-mode='solid'] .sidebar-spacer {
   height: 2px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--trim-color) 80%, transparent);
   box-shadow: 0 0 8px color-mix(in srgb, var(--trim-color) 45%, transparent);
 }
 
-.foldex-root[data-trim-spacer='true'][data-trim-mode='chroma'] .sidebar-spacer {
+.nassau-root[data-trim-spacer='true'][data-trim-mode='chroma'] .sidebar-spacer {
   height: 2px;
   border-radius: 999px;
   background: linear-gradient(90deg, #ff3b7f, #ffb800, #00e5a3, #00b7ff, #8b5cf6, #ff3b7f);
@@ -171,28 +171,28 @@
 }
 
 /* Button Trim */
-.foldex-root[data-trim-buttons='true'][data-trim-mode='solid'] .toolbar-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='solid'] .ubuntu-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='solid'] .menu-trigger,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='solid'] .mini-circle-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='solid'] .icon-pill-btn {
+.nassau-root[data-trim-buttons='true'][data-trim-mode='solid'] .toolbar-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='solid'] .ubuntu-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='solid'] .menu-trigger,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='solid'] .mini-circle-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='solid'] .icon-pill-btn {
   border-color: color-mix(in srgb, var(--trim-color) 72%, transparent);
 }
 
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .toolbar-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .ubuntu-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .menu-trigger,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .mini-circle-btn,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .icon-pill-btn {
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .toolbar-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .ubuntu-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .menu-trigger,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .mini-circle-btn,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .icon-pill-btn {
   position: relative;
   border-color: transparent;
 }
 
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .toolbar-btn::after,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .ubuntu-btn::after,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .menu-trigger::after,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .mini-circle-btn::after,
-.foldex-root[data-trim-buttons='true'][data-trim-mode='chroma'] .icon-pill-btn::after {
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .toolbar-btn::after,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .ubuntu-btn::after,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .menu-trigger::after,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .mini-circle-btn::after,
+.nassau-root[data-trim-buttons='true'][data-trim-mode='chroma'] .icon-pill-btn::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -215,14 +215,14 @@
 }
 
 /* Native Select Dropdown Contrast Fix (Light & Dark) */
-.foldex-root[data-mode='dark'] .ubuntu-select,
-.foldex-root[data-mode='dark'] .ubuntu-select option {
+.nassau-root[data-mode='dark'] .ubuntu-select,
+.nassau-root[data-mode='dark'] .ubuntu-select option {
   background-color: #2c2c30;
   color: #f3f3f5;
 }
 
-.foldex-root[data-mode='light'] .ubuntu-select,
-.foldex-root[data-mode='light'] .ubuntu-select option {
+.nassau-root[data-mode='light'] .ubuntu-select,
+.nassau-root[data-mode='light'] .ubuntu-select option {
   background-color: #ffffff;
   color: #1f1f23;
 }
@@ -240,23 +240,21 @@
   }
 }
 
-.foldex-root[data-accent-mode='chroma'] .toolbar-btn.primary,
-.foldex-root[data-accent-mode='chroma'] .ubuntu-btn.primary,
-.foldex-root[data-accent-mode='chroma'] .seg-option.active,
-.foldex-root[data-accent-mode='chroma'] .seg-btn.active,
-.foldex-root[data-accent-mode='chroma'] .check-circle.checked,
-.foldex-root[data-accent-mode='chroma'] .ubuntu-switch input:checked + .switch-track,
-.foldex-root[data-accent-mode='chroma'] .audio-ctrl-btn.primary,
-.foldex-root[data-accent-mode='chroma'] .brand-dot,
-.foldex-root[data-accent-mode='chroma'] .about-logo,
-.foldex-root[data-accent-mode='chroma'] .card-mini-btn.play {
+.nassau-root[data-accent-mode='chroma'] .toolbar-btn.primary,
+.nassau-root[data-accent-mode='chroma'] .ubuntu-btn.primary,
+.nassau-root[data-accent-mode='chroma'] .seg-option.active,
+.nassau-root[data-accent-mode='chroma'] .seg-btn.active,
+.nassau-root[data-accent-mode='chroma'] .check-circle.checked,
+.nassau-root[data-accent-mode='chroma'] .ubuntu-switch input:checked + .switch-track,
+.nassau-root[data-accent-mode='chroma'] .audio-ctrl-btn.primary,
+.nassau-root[data-accent-mode='chroma'] .card-mini-btn.play {
   background: linear-gradient(135deg, #ff3b7f, #ffb800, #00e5a3, #00b7ff, #8b5cf6, #ff3b7f);
   background-size: 260% 260%;
   animation: chroma-accent-shift 6s ease infinite;
   border-color: transparent;
 }
 
-.foldex-root[data-accent-mode='chroma'] .sidebar-row.active {
+.nassau-root[data-accent-mode='chroma'] .sidebar-row.active {
   background: linear-gradient(
     90deg,
     rgba(255, 59, 127, 0.16),
@@ -266,7 +264,7 @@
   border-color: rgba(167, 139, 250, 0.55);
 }
 
-.foldex-root[data-accent-mode='chroma'] .settings-nav-item.active {
+.nassau-root[data-accent-mode='chroma'] .settings-nav-item.active {
   background: linear-gradient(
     90deg,
     rgba(255, 59, 127, 0.18),
@@ -274,4 +272,9 @@
     rgba(139, 92, 246, 0.18)
   );
   color: var(--text-primary);
+}
+
+/* About palm is a black silhouette; invert it on dark themes. */
+.nassau-root[data-mode='dark'] .about-palm {
+  filter: invert(1);
 }

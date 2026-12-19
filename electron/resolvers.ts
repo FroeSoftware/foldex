@@ -88,7 +88,7 @@ export function gunzipBounded(data: Buffer, maxOutputLength: number): Buffer | n
   }
 }
 
-export interface CsoHeaderInfo {
+interface CsoHeaderInfo {
   headerSize: number;
   totalBytes: number;
   blockSize: number;
@@ -588,7 +588,7 @@ function quoteIfNeeded(arg: string): string {
 
 /* --- Launch templates: flag prefixes so a click boots straight into the game --- */
 
-/** ares `--system` names per Foldex system id (ares uses its own system names). */
+/** ares `--system` names per Nassau system id (ares uses its own system names). */
 function aresSystemName(systemId: string | null, ext?: string): string | null {
   switch (systemId) {
     case 'nes':
@@ -623,7 +623,7 @@ function commandBaseName(command: string): string {
 }
 
 /**
- * Flag prefix for an emulator launch. Foldex's launch code appends the ROM
+ * Flag prefix for an emulator launch. Nassau's launch code appends the ROM
  * path last, so templates are flags only. Fullscreen flags are included only
  * where the emulator's documented CLI supports one.
  */
@@ -916,7 +916,7 @@ function isUnderHome(dir: string, home: string): boolean {
  * space-separated arguments, double-quoted arguments with backslash
  * escapes for " ` $ \, and % field codes. Returns argv without field
  * codes, or null when the line is unusable or smuggles shell syntax
- * (Exec is never run through a shell, and Foldex won't store one that
+ * (Exec is never run through a shell, and Nassau won't store one that
  * pretends otherwise).
  */
 export function parseDesktopExec(execLine: string): string[] | null {
@@ -1217,7 +1217,7 @@ function detectEmulatorInstall(
     }
   }
 
-  // 5. AppImages in home folders (lowest priority; Foldex asks before
+  // 5. AppImages in home folders (lowest priority; Nassau asks before
   // the first launch — see the main-process trust registry)
   for (const ai of env.appImages) {
     if (entry.binaryPatterns.some((pat) => matchesPattern(ai.name, pat))) {
@@ -1758,7 +1758,7 @@ function identifySystem(filePath: string, depth = 0): SystemIdentification {
 
 /* --- Zipped ROMs: peek inside .zip files, extract silently to the cache --- */
 
-/** Extensions Foldex treats as playable ROMs inside a zip (never .pkg/.exe). */
+/** Extensions Nassau treats as playable ROMs inside a zip (never .pkg/.exe). */
 const ZIP_ROM_EXTENSIONS = new Set<string>(
   SYSTEM_DEFS.flatMap((s) => [...s.uniqueExtensions, ...s.sharedExtensions]).filter(
     (ext) => ext !== '.pkg'
@@ -2005,7 +2005,7 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
 }
 
 function defaultExtractedRomsDir(): string {
-  return path.join(os.homedir(), '.cache', 'foldex', 'extracted-roms');
+  return path.join(os.homedir(), '.cache', 'nassau', 'extracted-roms');
 }
 
 interface ZipExtractOutcome {
@@ -2019,7 +2019,7 @@ interface ZipExtractOutcome {
 }
 
 /**
- * Unzip one ROM from a zip into the Foldex cache (silently) and report
+ * Unzip one ROM from a zip into the Nassau cache (silently) and report
  * where it landed plus the launch command for it.
  */
 export async function extractZipRomByName(
@@ -2220,7 +2220,7 @@ async function resolveZipFile(
       detectedEmulators: [],
       missingEmulators: [],
       statusMessage:
-        "No playable ROM found inside this zip. Foldex looks for game files (like .sfc, .gba, or .iso) inside zips — this one doesn't contain any it recognizes.",
+        "No playable ROM found inside this zip. Nassau looks for game files (like .sfc, .gba, or .iso) inside zips — this one doesn't contain any it recognizes.",
       warning: true,
     };
   }
@@ -2331,7 +2331,7 @@ function resolveWithContext(filePath: string, ctx: ResolveContext): FileResoluti
       targetPath: filePath,
       detectedEmulators: [],
       missingEmulators: [],
-      statusMessage: 'Windows .EXE detected — Foldex will launch it with Wine.',
+      statusMessage: 'Windows .EXE detected — Nassau will launch it with Wine.',
     };
   }
 
@@ -2766,7 +2766,7 @@ export async function scanFolder(
 
 /* --- Re-check existing library connections --- */
 
-/** Every command Foldex itself could have stored for a detected emulator. */
+/** Every command Nassau itself could have stored for a detected emulator. */
 function knownCommandsForEmulator(
   found: DetectedEmulator
 ): Set<string> {
@@ -2844,7 +2844,7 @@ export function recheckEmulatorItems(
 
 /* --- Main-authoritative launch resolution (H3) --- */
 
-export interface ResolvedEmulatorLaunch {
+interface ResolvedEmulatorLaunch {
   /** Full launch command (emulator + template flags), without the target. */
   command: string;
   emulatorName: string;
@@ -2886,7 +2886,7 @@ export function resolveEmulatorLaunch(
 /**
  * Classify a stored launch command against currently detected
  * emulators. Returns the matching install's trust when the command is
- * exactly one Foldex itself would have stored (base command or any
+ * exactly one Nassau itself would have stored (base command or any
  * launch-template variant); null for custom/unknown commands, which
  * require explicit user confirmation before they run.
  */

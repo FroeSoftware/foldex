@@ -1,3 +1,4 @@
+import palmWhite from '../assets/palm-white.png';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -73,9 +74,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   return (
     <header className="top-menubar" ref={barRef}>
       <div className="menubar-left">
-        <div className="brand-pill" title="Foldex">
-          <span className="brand-dot" />
-          <span className="brand-name">Foldex</span>
+        <div className="brand-pill" title="Nassau">
+          <img className="brand-palm" src={palmWhite} alt="" aria-hidden="true" />
+          <span className="brand-name">nassau</span>
         </div>
 
         <nav className="menu-items" aria-label={t('menu.mainMenu')}>

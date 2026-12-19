@@ -60,13 +60,13 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
       onFatalError: () => {
         setFailed(true);
         setConnecting(false);
-        window.foldexPlayer?.reportPlayerResult(payload.streamUrl, false);
+        window.nassauPlayer?.reportPlayerResult(payload.streamUrl, false);
       },
     });
     const onPlaying = () => {
       setPlaying(true);
       setConnecting(false);
-      window.foldexPlayer?.reportPlayerResult(payload.streamUrl, true);
+      window.nassauPlayer?.reportPlayerResult(payload.streamUrl, true);
     };
     const onPause = () => setPlaying(false);
     video.addEventListener('playing', onPlaying);
@@ -110,8 +110,8 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     };
-    const off = window.foldexPlayer?.onFullscreenChanged(apply);
-    window.foldexPlayer?.getFullscreen().then(apply).catch(() => {});
+    const off = window.nassauPlayer?.onFullscreenChanged(apply);
+    window.nassauPlayer?.getFullscreen().then(apply).catch(() => {});
     return () => {
       active = false;
       off?.();
@@ -119,7 +119,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   }, []);
 
   const toggleFullscreen = useCallback(() => {
-    window.foldexPlayer?.setFullscreen(!isFullscreenRef.current).catch(() => {});
+    window.nassauPlayer?.setFullscreen(!isFullscreenRef.current).catch(() => {});
   }, []);
 
   /* Window fullscreen doesn't exit on Esc by itself — handle it here
@@ -127,7 +127,7 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullscreenRef.current) {
-        window.foldexPlayer?.setFullscreen(false).catch(() => {});
+        window.nassauPlayer?.setFullscreen(false).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKey);
@@ -158,11 +158,11 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   }, [isFullscreen, wakeControls]);
 
   return (
-    <div className={`player-window ${isFullscreen ? 'is-fullscreen' : ''}`}>
+    <div className="player-window">
       <div
         className={`iptv-player-stage player-window-stage ${
-          isFullscreen ? 'is-fullscreen' : ''
-        } ${isFullscreen && !controlsVisible ? 'controls-hidden' : ''}`}
+          isFullscreen && !controlsVisible ? 'controls-hidden' : ''
+        }`}
         onPointerMove={wakeControls}
         onPointerDown={wakeControls}
       >

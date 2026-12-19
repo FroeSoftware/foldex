@@ -431,7 +431,7 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                       )}
 
                       {showBadges && (
-                        <span className={`source-badge src-${item.sourceType}`}>
+                        <span className="source-badge">
                           {sourceLabel(item.sourceType)}
                         </span>
                       )}

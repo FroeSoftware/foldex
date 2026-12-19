@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import { cleanDisplayText, parseHttpUrl, stripBidiControls } from './security';
 
 /**
- * Schema validation for foldex-state.json (H3/L1).
+ * Schema validation for nassau-state.json (H3/L1).
  *
  * The state file is user-writable data: a planted or corrupted file must
  * not become a launch vector or white-screen the app. Validation runs
@@ -102,11 +102,16 @@ function recoverSteamTarget(id: string, subtitle: string | undefined): string | 
   return undefined;
 }
 
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.avif']);
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a']);
+
 function mediaRef(value: unknown): string | undefined {
   const s = str(value, 8192);
   if (!s) return undefined;
   if (s.startsWith('data:image/') && s.length <= 8 * 1024 * 1024) return s;
-  if (path.isAbsolute(s)) return s;
+  // F5: a local cover/background path must actually look like an
+  // image — a crafted state must not register arbitrary files.
+  if (path.isAbsolute(s) && IMAGE_EXTS.has(path.extname(s).toLowerCase())) return s;
   return undefined;
 }
 
@@ -214,7 +219,11 @@ function validateDisplay(raw: unknown): Json {
       ? d.backgroundType
       : 'none',
     backgroundColor: str(d.backgroundColor, 32) ?? '#1a1a1a',
-    backgroundPath: absPath(d.backgroundPath) ?? '',
+    backgroundPath:
+      typeof d.backgroundPath === 'string' &&
+      IMAGE_EXTS.has(path.extname(d.backgroundPath).toLowerCase())
+        ? (absPath(d.backgroundPath) ?? '')
+        : '',
     backgroundBlur: finiteNumber(d.backgroundBlur, 0, 0, 32),
     backgroundDim: finiteNumber(d.backgroundDim, 0, 0, 85),
     cardOpacity: finiteNumber(d.cardOpacity, 100, 35, 100),
@@ -255,6 +264,7 @@ function validateTrim(raw: unknown): Json {
 
 function validateAudio(raw: unknown): Json {
   const a = isRecord(raw) ? raw : {};
+  const playlistFolder = absPath(a.playlistFolder);
   const tracks: Json[] = [];
   if (Array.isArray(a.tracks)) {
     for (const t of a.tracks.slice(0, MAX_TRACKS)) {
@@ -262,6 +272,16 @@ function validateAudio(raw: unknown): Json {
       const id = idStr(t.id);
       const trackPath = absPath(t.path);
       if (!id || !trackPath) continue;
+      // F2: a track path must carry an audio extension, and when a
+      // playlist folder is set the track must live inside it (the
+      // folder scan is the pool's source; the startup rescan
+      // re-derives it). A crafted state can no longer point tracks
+      // at arbitrary media files elsewhere on disk.
+      if (!AUDIO_EXTS.has(path.extname(trackPath).toLowerCase())) continue;
+      if (playlistFolder) {
+        const rel = path.relative(path.resolve(playlistFolder), path.resolve(trackPath));
+        if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+      }
       tracks.push({ id, name: displayStr(t.name, 300) || 'Track', path: trackPath });
     }
   }
@@ -273,7 +293,6 @@ function validateAudio(raw: unknown): Json {
     tracks,
     currentTrackId: idStr(a.currentTrackId),
   };
-  const playlistFolder = absPath(a.playlistFolder);
   if (playlistFolder) audio.playlistFolder = playlistFolder;
   const shuffle = boolOrUndefined(a.shuffle);
   if (shuffle !== undefined) audio.shuffle = shuffle;

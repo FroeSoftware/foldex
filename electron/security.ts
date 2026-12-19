@@ -167,7 +167,7 @@ export async function readBufferWithCap(
   return readBodyWithCap(res, maxBytes, label);
 }
 
-/* --- foldex-media:// allowlist --- */
+/* --- nassau-media:// allowlist --- */
 
 /** Canonicalize a path: resolve symlinks when the file exists. */
 export function canonicalPath(filePath: string): string {
@@ -189,8 +189,8 @@ export function isPathWithinDir(filePath: string, dir: string): boolean {
 }
 
 /**
- * A local file may be served over foldex-media:// only when it lives in one
- * of Foldex's own cache directories or was explicitly registered (picked by
+ * A local file may be served over nassau-media:// only when it lives in one
+ * of Nassau's own cache directories or was explicitly registered (picked by
  * the user in a dialog, returned by a resolver, or present in the saved
  * library state loaded from disk).
  */
@@ -246,7 +246,7 @@ export function chmodPrivateFile(filePath: string): void {
 
 /* --- Redirect-validating fetch (H1: CVE-2026-70605 class) --- */
 
-export interface RedirectFetchPolicy {
+interface RedirectFetchPolicy {
   /** Allow private/loopback/link-local hosts (user-added LAN sources). */
   allowPrivateHosts: boolean;
   /** Require https at the initial URL and every redirect hop. */
@@ -454,7 +454,7 @@ export function cleanDisplayText(value: unknown, maxLength = 200): string {
 
 const STEAM_RUN_RE = /^steam:\/\/rungameid\/(\d{1,12})$/;
 
-/** True only for steam://rungameid/<digits> — the one Steam URL Foldex opens. */
+/** True only for steam://rungameid/<digits> — the one Steam URL Nassau opens. */
 export function isSafeSteamUrl(raw: string): boolean {
   return STEAM_RUN_RE.test(raw.trim());
 }
@@ -463,7 +463,7 @@ export function steamRunUrl(appId: string): string | null {
   return /^\d{1,12}$/.test(appId.trim()) ? `steam://rungameid/${appId.trim()}` : null;
 }
 
-/** Extensions Foldex may hand to the OS default handler via openPath. */
+/** Extensions Nassau may hand to the OS default handler via openPath. */
 const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
   '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.wmv', '.mpg', '.mpeg',
   '.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus', '.wma',
@@ -474,7 +474,7 @@ const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
 /**
  * Whether a local path may be opened with the OS default handler:
  * directories and plain media/document files only — never executables,
- * scripts, .desktop files, or AppImages (those go through Foldex's own
+ * scripts, .desktop files, or AppImages (those go through Nassau's own
  * launch paths with their trust checks).
  */
 export function isSafeOpenPathTarget(filePath: string, isDirectory: boolean): boolean {

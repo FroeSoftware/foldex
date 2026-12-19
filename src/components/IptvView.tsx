@@ -298,7 +298,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
         if (!ch?.streamUrl) continue;
         const key = snapshotKeyForUrl(ch.streamUrl);
         if (snapshotsRef.current[key]) continue;
-        const res = await window.foldex?.getSnapshot(key);
+        const res = await window.nassau?.getSnapshot(key);
         if (!cancelled && res?.ok && res.dataUrl) {
           setSnapshots((prev) =>
             prev[key] ? prev : { ...prev, [key]: { dataUrl: res.dataUrl as string, savedAt: res.savedAt ?? 0 } }
@@ -358,7 +358,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
           if (dataUrl) {
             // Done for this session — no periodic re-capture.
             snapshotAttemptsRef.current[key] = { count: SNAPSHOT_MAX_ATTEMPTS, last: Date.now() };
-            const res = await window.foldex?.saveSnapshot(key, dataUrl);
+            const res = await window.nassau?.saveSnapshot(key, dataUrl);
             setSnapshots((prev) => ({
               ...prev,
               [key]: { dataUrl, savedAt: res?.savedAt ?? Date.now() },
@@ -423,7 +423,7 @@ export const IptvView: React.FC<IptvViewProps> = ({
     stopPreview();
     onChannelPlayed(ch);
     if (!ch.streamUrl) return;
-    void window.foldex?.openPlayer({
+    void window.nassau?.openPlayer({
       streamUrl: ch.streamUrl,
       title: ch.title,
       subtitle: [ch.countryName, ch.category].filter(Boolean).join(' • ') || undefined,

@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 /**
  * Minimal ZIP reader for zipped ROMs: central-directory listing, prefix
  * reads (for disc-header sniffing), and safe streaming extraction into
- * Foldex's own cache. Supports stored and deflated entries, including
+ * Nassau's own cache. Supports stored and deflated entries, including
  * ZIP64 sizes/offsets. No third-party dependency.
  */
 
@@ -481,7 +481,7 @@ function safeRelativePath(relativePath: string): string | null {
 
 /**
  * Extract one ROM entry (plus companions like a .cue's .bin) into the
- * Foldex cache. Never writes outside `cacheRoot`.
+ * Nassau cache. Never writes outside `cacheRoot`.
  */
 export async function extractZipRomToCache(
   cacheRoot: string,

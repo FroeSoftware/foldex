@@ -4,11 +4,11 @@ export function toMediaUrl(pathOrUrl?: string): string {
     pathOrUrl.startsWith('data:') ||
     pathOrUrl.startsWith('http://') ||
     pathOrUrl.startsWith('https://') ||
-    pathOrUrl.startsWith('foldex-media://')
+    pathOrUrl.startsWith('nassau-media://')
   ) {
     return pathOrUrl;
   }
-  return `foldex-media://local/?path=${encodeURIComponent(pathOrUrl)}`;
+  return `nassau-media://local/?path=${encodeURIComponent(pathOrUrl)}`;
 }
 
 export function isVideoPath(pathOrUrl?: string): boolean {

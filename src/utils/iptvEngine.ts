@@ -1,7 +1,7 @@
 import Hls from 'hls.js';
 import { isStreamUrlAllowed, parseHttpUrl } from './urlSafety';
 
-export interface HealthCheckEntry {
+interface HealthCheckEntry {
   url: string;
   /** User-added channels may live on the LAN; catalog channels may not. */
   allowPrivateHosts: boolean;
@@ -191,7 +191,7 @@ export function attachStream(
       capLevelToPlayerSize: true,
       startLevel: options.lowestQuality ? 0 : -1,
       maxBufferLength: options.lowestQuality ? 10 : 30,
-      // Feature lockdown (H4): Foldex plays plain live streams. DRM,
+      // Feature lockdown (H4): Nassau plays plain live streams. DRM,
       // ad interstitials, content steering, subtitles/captions and
       // metadata tracks only widen the attack surface of untrusted
       // playlists, so they stay off.

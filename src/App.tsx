@@ -3,7 +3,7 @@ import { createInitialState } from './data/seedData';
 import {
   DisplaySettings,
   FileResolutionInfo,
-  FoldexState,
+  NassauState,
   IptvChannelInfo,
   IptvHealthMap,
   LibraryEntry,
@@ -127,7 +127,7 @@ const TRIM_COLOR_MAP: Record<Exclude<TrimColorOption, 'chroma' | 'custom'>, stri
 };
 
 export const App: React.FC = () => {
-  const [state, setState] = useState<FoldexState>(() => createInitialState());
+  const [state, setState] = useState<NassauState>(() => createInitialState());
   const language = state.display.language ?? 'en';
   const t = useMemo(() => makeTranslate(language), [language]);
 
@@ -168,7 +168,7 @@ export const App: React.FC = () => {
     let active = true;
     (async () => {
       try {
-        const saved = await window.foldex?.loadState();
+        const saved = await window.nassau?.loadState();
         if (active && saved && Array.isArray(saved.tabs) && saved.tabs.length > 0) {
           const rawStyle = String(saved.display?.visualStyle ?? 'ubuntu-default');
           const visualStyle =
@@ -235,7 +235,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!loaded) return;
     const timer = window.setTimeout(() => {
-      window.foldex?.saveState(state);
+      window.nassau?.saveState(state);
     }, 180);
     return () => window.clearTimeout(timer);
   }, [state, loaded]);
@@ -278,8 +278,8 @@ export const App: React.FC = () => {
     // user-initiated path.)
     if (!autoFetchCoversRef.current) return;
     if (!coverConsentRef.current) return;
-    if (!window.foldex?.fetchCover) return;
-    const res = await window.foldex.fetchCover(title, kind);
+    if (!window.nassau?.fetchCover) return;
+    const res = await window.nassau.fetchCover(title, kind);
     if (!autoFetchCoversRef.current) return;
     if (!res?.ok || !res.coverPath) return;
     const coverPath = res.coverPath;
@@ -589,9 +589,9 @@ export const App: React.FC = () => {
     steamRoot?: string;
     zipEntryName?: string;
   }) => {
-    // Zipped ROMs are unzipped silently into the Foldex cache on save.
-    if (data.targetPath.toLowerCase().endsWith('.zip') && window.foldex?.extractZipRom) {
-      const extracted = await window.foldex.extractZipRom(
+    // Zipped ROMs are unzipped silently into the Nassau cache on save.
+    if (data.targetPath.toLowerCase().endsWith('.zip') && window.nassau?.extractZipRom) {
+      const extracted = await window.nassau.extractZipRom(
         data.targetPath,
         data.zipEntryName,
         state.emulatorDefaults ?? {},
@@ -694,8 +694,8 @@ export const App: React.FC = () => {
 
     // Main resolves the launch from the saved state + its own
     // detection; flush the latest state first, then send identity only.
-    await window.foldex?.saveState(stateRef.current);
-    const result = await window.foldex?.launchItem({ itemId: item.id });
+    await window.nassau?.saveState(stateRef.current);
+    const result = await window.nassau?.launchItem({ itemId: item.id });
 
     // A zipped ROM was unzipped during launch — point the item at the ROM.
     if (result?.updatedTargetPath) {
@@ -727,8 +727,8 @@ export const App: React.FC = () => {
     title: string,
     sourceType: SourceType
   ): Promise<string | null> => {
-    if (!window.foldex?.fetchCover) return null;
-    const res = await window.foldex.fetchCover(
+    if (!window.nassau?.fetchCover) return null;
+    const res = await window.nassau.fetchCover(
       title,
       coverKindFor(activeTab.id, activeTab.name, sourceType),
       true
@@ -737,7 +737,7 @@ export const App: React.FC = () => {
   };
 
   const pickCoverFile = async (): Promise<string | null> => {
-    const files = await window.foldex?.pickFile({
+    const files = await window.nassau?.pickFile({
       title: t('picker.coverImage'),
       filters: [{ name: t('picker.images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
@@ -745,7 +745,7 @@ export const App: React.FC = () => {
   };
 
   const pickAndResolveTargetFile = async (): Promise<FileResolutionInfo | null> => {
-    const files = await window.foldex?.pickFile({
+    const files = await window.nassau?.pickFile({
       title: t('picker.targetFile'),
       filters: [{ name: t('picker.allFiles'), extensions: ['*'] }],
     });
@@ -755,8 +755,8 @@ export const App: React.FC = () => {
   };
 
   const resolveExistingPath = async (filePath: string): Promise<FileResolutionInfo | null> => {
-    if (!filePath || !window.foldex) return null;
-    return window.foldex.resolveFile(
+    if (!filePath || !window.nassau) return null;
+    return window.nassau.resolveFile(
       filePath,
       state.emulatorDefaults ?? {},
       state.launchFullscreen === true
@@ -776,8 +776,8 @@ export const App: React.FC = () => {
   };
 
   const handleScanFolder = async () => {
-    if (!window.foldex) return;
-    const result = await window.foldex.scanFolder(
+    if (!window.nassau) return;
+    const result = await window.nassau.scanFolder(
       state.emulatorDefaults ?? {},
       state.launchFullscreen === true
     );
@@ -802,12 +802,12 @@ export const App: React.FC = () => {
   const handleImportScan = async (choices: ScanImportChoice[], mirrorFolders: boolean) => {
     if (choices.length === 0) return;
 
-    // Zipped ROMs are unzipped silently into the Foldex cache during import.
+    // Zipped ROMs are unzipped silently into the Nassau cache during import.
     const prepared: { choice: ScanImportChoice; targetPath: string }[] = [];
     let unzipFailures = 0;
     for (const choice of choices) {
-      if (choice.entry.zipEntryName && window.foldex?.extractZipRom) {
-        const extracted = await window.foldex.extractZipRom(
+      if (choice.entry.zipEntryName && window.nassau?.extractZipRom) {
+        const extracted = await window.nassau.extractZipRom(
           choice.entry.path,
           choice.entry.zipEntryName,
           state.emulatorDefaults ?? {},
@@ -944,11 +944,11 @@ export const App: React.FC = () => {
   };
 
   const handleRecheckEmulators = async () => {
-    if (!window.foldex) return;
+    if (!window.nassau) return;
     const emulatorItems = state.items
       .filter((i) => i.sourceType === 'emulator')
       .map((i) => ({ id: i.id, targetPath: i.targetPath, launchArgs: i.launchArgs }));
-    const proposals = await window.foldex.recheckEmulators(
+    const proposals = await window.nassau.recheckEmulators(
       emulatorItems,
       state.emulatorDefaults ?? {},
       state.launchFullscreen === true
@@ -978,9 +978,9 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!settingsOpen || !window.foldex) return;
+    if (!settingsOpen || !window.nassau) return;
     let active = true;
-    window.foldex.listEmulatorSystems(state.launchFullscreen === true).then((systems) => {
+    window.nassau.listEmulatorSystems(state.launchFullscreen === true).then((systems) => {
       if (active) setEmulatorSystems(systems ?? []);
     });
     return () => {
@@ -989,8 +989,8 @@ export const App: React.FC = () => {
   }, [settingsOpen]);
 
   const handleScanSteam = async () => {
-    if (!window.foldex) return;
-    const found = await window.foldex.scanSteam();
+    if (!window.nassau) return;
+    const found = await window.nassau.scanSteam();
     if (!found || found.length === 0) {
       showToast(t('toast.noSteamGames'));
       return;
@@ -1049,7 +1049,7 @@ export const App: React.FC = () => {
   };
 
   const handlePickBackgroundFile = async (kind: 'image' | 'live') => {
-    const files = await window.foldex?.pickFile({
+    const files = await window.nassau?.pickFile({
       title: kind === 'image' ? t('picker.backgroundImage') : t('picker.backgroundLive'),
       filters:
         kind === 'image'
@@ -1062,7 +1062,7 @@ export const App: React.FC = () => {
   };
 
   const handleAddAudioTracks = async () => {
-    const files = await window.foldex?.pickFile({
+    const files = await window.nassau?.pickFile({
       title: t('picker.menuMusic'),
       multi: true,
       filters: [{ name: t('picker.audioFiles'), extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a'] }],
@@ -1088,25 +1088,33 @@ export const App: React.FC = () => {
 
 
   const handlePickPlaylistFolder = async () => {
-    const res = await window.foldex?.pickAudioFolder();
+    const res = await window.nassau?.pickAudioFolder();
     if (!res) return;
-    const tracks = res.tracks.map((track, idx) => ({
-      id: `pl-${Date.now()}-${idx}`,
-      name: track.name,
-      path: track.path,
-    }));
-    setState((prev) => ({
-      ...prev,
-      audio: {
-        ...prev.audio,
-        playlistFolder: res.folder,
-        tracks,
-        currentTrackId:
-          tracks.find((track) => track.id === prev.audio.currentTrackId)?.id ??
-          tracks[0]?.id ??
-          null,
-      },
-    }));
+    setState((prev) => {
+      // Keep ids stable by path (same as the startup rescan) so the
+      // current track survives a re-pick of the same folder (O1).
+      const byPath = new Map(prev.audio.tracks.map((tr) => [tr.path, tr]));
+      const tracks = res.tracks.map((track, idx) => ({
+        id: byPath.get(track.path)?.id ?? `pl-${Date.now()}-${idx}`,
+        name: track.name,
+        path: track.path,
+      }));
+      const currentPath = prev.audio.tracks.find(
+        (tr) => tr.id === prev.audio.currentTrackId
+      )?.path;
+      return {
+        ...prev,
+        audio: {
+          ...prev.audio,
+          playlistFolder: res.folder,
+          tracks,
+          currentTrackId:
+            tracks.find((track) => track.path === currentPath)?.id ??
+            tracks[0]?.id ??
+            null,
+        },
+      };
+    });
   };
 
   // Refresh the playlist pool from its folder once per app start, so
@@ -1123,7 +1131,7 @@ export const App: React.FC = () => {
     playlistRescanDoneRef.current = true;
     let active = true;
     (async () => {
-      const res = await window.foldex?.scanAudioFolder(folder);
+      const res = await window.nassau?.scanAudioFolder();
       if (!active || !res) return;
       setState((prev) => {
         if (prev.audio.playlistFolder !== folder) return prev;
@@ -1169,7 +1177,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    window.foldex?.loadIptvHealth().then((map) => {
+    window.nassau?.loadIptvHealth().then((map) => {
       if (active && map) {
         healthRef.current = map;
         setIptvHealth(map);
@@ -1183,7 +1191,7 @@ export const App: React.FC = () => {
   const persistHealth = useCallback(() => {
     if (healthSaveTimerRef.current) window.clearTimeout(healthSaveTimerRef.current);
     healthSaveTimerRef.current = window.setTimeout(() => {
-      window.foldex?.saveIptvHealth(healthRef.current);
+      window.nassau?.saveIptvHealth(healthRef.current);
     }, 1500);
   }, []);
 
@@ -1234,7 +1242,7 @@ export const App: React.FC = () => {
         setIptvHealth(next);
         persistHealth();
       }
-      void window.foldex?.deleteCachedData({
+      void window.nassau?.deleteCachedData({
         snapshotKeys,
         coverPaths,
         extractedPaths,
@@ -1247,7 +1255,7 @@ export const App: React.FC = () => {
 
   /* Playback outcomes from the standalone player window feed the health filter. */
   useEffect(() => {
-    const off = window.foldex?.onPlaybackResult((url, ok) => recordHealth(url, ok));
+    const off = window.nassau?.onPlaybackResult((url, ok) => recordHealth(url, ok));
     return () => off?.();
   }, [recordHealth]);
 
@@ -1255,13 +1263,13 @@ export const App: React.FC = () => {
      paused for the stream. Only the launch-pause flag clears: if the
      user paused the music by hand (audio disabled), it stays paused. */
   useEffect(() => {
-    const off = window.foldex?.onPlayerClosed(() => setPausedByLaunch(false));
+    const off = window.nassau?.onPlayerClosed(() => setPausedByLaunch(false));
     return () => off?.();
   }, []);
 
   /* Keep the player window's UI language in sync with the main window. */
   useEffect(() => {
-    window.foldex?.updatePlayerLanguage(language);
+    window.nassau?.updatePlayerLanguage(language);
   }, [language]);
 
   const tabChannels = useMemo(
@@ -1376,11 +1384,11 @@ export const App: React.FC = () => {
   const ensureCatalog = useCallback(
     async (force = false): Promise<IptvChannelInfo[] | null> => {
       if (!force && catalogCacheRef.current) return catalogCacheRef.current;
-      if (!window.foldex?.fetchIptvCatalog) return null;
+      if (!window.nassau?.fetchIptvCatalog) return null;
       setCatalogLoading(true);
       setCatalogError(false);
       try {
-        const res = await window.foldex.fetchIptvCatalog(force);
+        const res = await window.nassau.fetchIptvCatalog(force);
         if (!res?.ok || !res.text) {
           setCatalogError(true);
           return null;
@@ -1490,8 +1498,8 @@ export const App: React.FC = () => {
   };
 
   const handleAddPlaylist = async (url: string): Promise<boolean> => {
-    if (!window.foldex?.fetchPlaylist) return false;
-    const res = await window.foldex.fetchPlaylist(url);
+    if (!window.nassau?.fetchPlaylist) return false;
+    const res = await window.nassau.fetchPlaylist(url);
     if (!res?.ok || !res.text) return false;
     const parsed = parseM3u(res.text, { allowPrivateHosts: true });
     if (parsed.length === 0) return false;
@@ -1559,7 +1567,7 @@ export const App: React.FC = () => {
       const extractedPaths = state.items
         .map((i) => i.targetPath)
         .filter((p): p is string => Boolean(p && p.startsWith('/')));
-      void window.foldex?.cleanupCaches({ snapshotKeys, coverPaths, extractedPaths });
+      void window.nassau?.cleanupCaches({ snapshotKeys, coverPaths, extractedPaths });
     }, 2000);
     return () => window.clearTimeout(timer);
   }, [loaded, state.items, state.subsections]);
@@ -1598,7 +1606,7 @@ export const App: React.FC = () => {
   return (
     <LocaleProvider language={language}>
     <div
-      className="foldex-root"
+      className="nassau-root"
       data-mode={state.display.baseMode}
       data-style={state.display.visualStyle}
       data-accent-mode={state.display.accentColor === 'chroma' ? 'chroma' : 'solid'}
@@ -1910,8 +1918,8 @@ export const App: React.FC = () => {
         onPickCover={pickCoverFile}
         onPickTarget={pickAndResolveTargetFile}
         onResolvePath={resolveExistingPath}
-        onListProtons={async () => (await window.foldex?.listProtons()) ?? []}
-        onOpenExternal={(url) => window.foldex?.openExternal(url)}
+        onListProtons={async () => (await window.nassau?.listProtons()) ?? []}
+        onOpenExternal={(url) => window.nassau?.openExternal(url)}
         onFetchCover={handleFetchCover}
         onSave={handleSaveItem}
       />

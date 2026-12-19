@@ -90,7 +90,7 @@ const MAX_DATA_LOGO_CHARS = 1_000_000;
 
 /**
  * A logo URL may be http(s) or an inline data:image. Everything else
- * (file:, foldex-media:, javascript:, …) is rejected so a crafted
+ * (file:, nassau-media:, javascript:, …) is rejected so a crafted
  * playlist can't make the renderer attempt local-file loads.
  */
 export function isSafeLogoUrl(rawUrl: string | undefined): boolean {

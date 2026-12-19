@@ -110,7 +110,7 @@ interface CountryGroup<T> {
 }
 
 /**
- * Group channels by country in Foldex's fixed order: United States first,
+ * Group channels by country in Nassau's fixed order: United States first,
  * then EU countries (alphabetical), then the rest (alphabetical), with
  * unknown-country channels last. Channels within a country are alphabetical.
  */
@@ -190,7 +190,7 @@ function countryCodeFromAttrs(attrs: Record<string, string>): string | undefined
 /** Hard cap on parsed channels so a hostile playlist can't flood the library. */
 const MAX_M3U_CHANNELS = 50_000;
 
-export interface ParseM3uOptions {
+interface ParseM3uOptions {
   /**
    * Allow stream/logo URLs on private or local hosts. True for playlists
    * and channels the user added explicitly (home tuners are legitimate);

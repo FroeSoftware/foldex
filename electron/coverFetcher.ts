@@ -18,7 +18,7 @@ import {
 function userAgent(): string {
   // Wikimedia asks API clients for a descriptive UA with a contact
   // point; the project page serves that without personal data (L6).
-  return `Foldex/${app.getVersion()} (+https://github.com/FroeSoftware/foldex)`;
+  return `Nassau/${app.getVersion()} (+https://github.com/FroeSoftware/nassau)`;
 }
 
 /** DNS resolver injected by main so redirect hops can be checked for rebinding. */
