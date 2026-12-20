@@ -2399,7 +2399,10 @@ function activeWebContents(): Electron.WebContents | null {
  * Route pointer input to whichever surface is under the pointer:
  * the embedded web view (local coords) or the window renderer.
  */
-function sendPointerInput(type: 'mouseMove' | 'mouseDown' | 'mouseUp'): void {
+function sendPointerInput(
+  type: 'mouseMove' | 'mouseDown' | 'mouseUp',
+  button: 'left' | 'right' = 'left'
+): void {
   const webContents = activeWebContents();
   if (
     webContents &&
@@ -2412,7 +2415,7 @@ function sendPointerInput(type: 'mouseMove' | 'mouseDown' | 'mouseUp'): void {
       type,
       x: pointerPos.x - webViewBounds.x,
       y: pointerPos.y - webViewBounds.y,
-      ...(type === 'mouseMove' ? {} : { button: 'left' as const, clickCount: 1 }),
+      ...(type === 'mouseMove' ? {} : { button, clickCount: 1 }),
     });
     return;
   }
@@ -2422,7 +2425,35 @@ function sendPointerInput(type: 'mouseMove' | 'mouseDown' | 'mouseUp'): void {
     type,
     x: pointerPos.x,
     y: pointerPos.y,
-    ...(type === 'mouseMove' ? {} : { button: 'left' as const, clickCount: 1 }),
+    ...(type === 'mouseMove' ? {} : { button, clickCount: 1 }),
+  });
+}
+
+/** In-app pointer fallback for trackpad scroll (system input off). */
+function sendPointerWheel(deltaY: number): void {
+  const webContents = activeWebContents();
+  if (
+    webContents &&
+    pointerPos.x >= webViewBounds.x &&
+    pointerPos.x < webViewBounds.x + webViewBounds.width &&
+    pointerPos.y >= webViewBounds.y &&
+    pointerPos.y < webViewBounds.y + webViewBounds.height
+  ) {
+    webContents.sendInputEvent({
+      type: 'mouseWheel',
+      x: pointerPos.x - webViewBounds.x,
+      y: pointerPos.y - webViewBounds.y,
+      deltaY: -deltaY,
+    });
+    return;
+  }
+  const target = remoteTargetWindow();
+  if (!target) return;
+  target.webContents.sendInputEvent({
+    type: 'mouseWheel',
+    x: pointerPos.x,
+    y: pointerPos.y,
+    deltaY: -deltaY,
   });
 }
 
@@ -2726,16 +2757,18 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'pointer-click': {
+      const button = command.button === 'right' ? 'right' : 'left';
       if (sysInputActive()) {
-        systemInput.pointerClick(command.button === 'right' ? 'right' : 'left');
+        systemInput.pointerClick(button);
         return;
       }
-      sendPointerInput('mouseDown');
-      sendPointerInput('mouseUp');
+      sendPointerInput('mouseDown', button);
+      sendPointerInput('mouseUp', button);
       return;
     }
     case 'pointer-scroll': {
       if (sysInputActive()) systemInput.pointerScroll(command.dy);
+      else sendPointerWheel(command.dy);
       return;
     }
   }
