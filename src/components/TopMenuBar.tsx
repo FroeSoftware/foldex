@@ -1,5 +1,5 @@
-import palmWhite from '../assets/palm-white.png';
 import React, { useEffect, useRef, useState } from 'react';
+import { PalmGlyph } from './PalmGlyph';
 import {
   ChevronDown,
   FolderPlus,
@@ -12,7 +12,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { CardSize, SortMode } from '../types';
+import { CardSize, IconVariant, SortMode } from '../types';
 import { useT } from '../i18n';
 
 interface TopMenuBarProps {
@@ -32,6 +32,8 @@ interface TopMenuBarProps {
   onScanFolder: () => void;
   /** True when the active tab is an IPTV section (Library menu adapts). */
   isIptvTab?: boolean;
+  /** Selected app-icon variant; the wordmark palm follows it. */
+  iconVariant: IconVariant;
 }
 
 type OpenMenu = 'library' | 'settings' | 'view' | null;
@@ -52,6 +54,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onScanSteam,
   onScanFolder,
   isIptvTab = false,
+  iconVariant,
 }) => {
   const t = useT();
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -74,8 +77,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   return (
     <header className="top-menubar" ref={barRef}>
       <div className="menubar-left">
-        <div className="brand-pill" title="Nassau">
-          <img className="brand-palm" src={palmWhite} alt="" aria-hidden="true" />
+        <div className="brand-pill" title="Nassau" data-icon-variant={iconVariant}>
+          <PalmGlyph className="brand-palm" variant={iconVariant} />
           <span className="brand-name">nassau</span>
         </div>
 

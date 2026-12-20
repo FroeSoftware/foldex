@@ -1,5 +1,9 @@
-import palmBlack from '../assets/palm.png';
 import React, { useState } from 'react';
+import iconChrome from '../assets/icons/icon-chrome.png';
+import iconClassic from '../assets/icons/icon-classic.png';
+import iconGold from '../assets/icons/icon-gold.png';
+import iconSunset from '../assets/icons/icon-sunset.png';
+import iconWhiteDark from '../assets/icons/icon-white-dark.png';
 import {
   Check,
   Info,
@@ -17,13 +21,24 @@ import {
   BackgroundType,
   BaseMode,
   CardSize,
+  DEFAULT_ICON_VARIANT,
   DisplaySettings,
+  ICON_VARIANTS,
+  IconVariant,
   LanguageCode,
   SystemEmulatorOptionsInfo,
   TrimColorOption,
   TrimSettings,
   VisualStyle,
 } from '../types';
+
+const ICON_VARIANT_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
+  chrome: { thumb: iconChrome, labelKey: 'settings.iconChrome' },
+  classic: { thumb: iconClassic, labelKey: 'settings.iconClassic' },
+  'white-dark': { thumb: iconWhiteDark, labelKey: 'settings.iconWhiteDark' },
+  sunset: { thumb: iconSunset, labelKey: 'settings.iconSunset' },
+  gold: { thumb: iconGold, labelKey: 'settings.iconGold' },
+};
 import { LANGUAGES, useT } from '../i18n';
 import { fileBaseName } from '../utils/mediaUrl';
 
@@ -271,6 +286,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+
+                <div className="pref-group-label">{t('settings.appIcon')}</div>
+                <div className="pref-card">
+                  <div className="pref-row icon-picker-row-wrap">
+                    <div>
+                      <div className="pref-title">{t('settings.appIcon')}</div>
+                      <div className="pref-desc">{t('settings.appIconDesc')}</div>
+                    </div>
+                  </div>
+                  <div
+                    className="icon-picker-row"
+                    role="radiogroup"
+                    aria-label={t('settings.appIcon')}
+                  >
+                    {ICON_VARIANTS.map((variant) => {
+                      const selected =
+                        (display.iconVariant ?? DEFAULT_ICON_VARIANT) === variant;
+                      return (
+                        <button
+                          key={variant}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={`icon-variant-${variant}`}
+                          className={`icon-variant-btn ${selected ? 'selected' : ''}`}
+                          onClick={() => onUpdateDisplay({ iconVariant: variant })}
+                        >
+                          <img
+                            className="icon-variant-thumb"
+                            src={ICON_VARIANT_ART[variant].thumb}
+                            alt=""
+                            aria-hidden="true"
+                          />
+                          <span className="icon-variant-name">
+                            {t(ICON_VARIANT_ART[variant].labelKey)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="pref-group-label">{t('settings.trimGroup')}</div>
                 <div className="pref-card">
@@ -887,7 +943,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {section === 'about' && (
               <div className="pref-card about-card">
                 <div className="about-wordmark">
-                  <img className="about-palm" src={palmBlack} alt="" aria-hidden="true" />
+                  <img
+                    className="about-palm"
+                    src={ICON_VARIANT_ART[display.iconVariant ?? DEFAULT_ICON_VARIANT].thumb}
+                    alt=""
+                    aria-hidden="true"
+                  />
                   <span className="about-name">nassau</span>
                 </div>
                 <p className="about-sub">{t('settings.aboutVersion', { version: '0.4.0' })}</p>
