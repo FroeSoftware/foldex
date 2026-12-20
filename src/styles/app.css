@@ -2835,6 +2835,15 @@ select {
   box-sizing: border-box;
 }
 
+/* --- Web bookmark cover art (TV mode) --- */
+/* Site cover art fills the wide card art area edge to edge, unlike
+   channel logos above which letterbox with padding. */
+.tv-card .tv-card-art img.tv-bookmark-cover {
+  object-fit: cover;
+  padding: 0;
+}
+/* --- end web bookmark cover art --- */
+
 .tv-card-wide .tv-card,
 .tv-card.tv-channel-card {
   width: 308px;

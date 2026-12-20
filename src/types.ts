@@ -98,6 +98,14 @@ export interface WebBookmark {
   url: string;
   order: number;
   createdAt: number;
+  /**
+   * Auto-fetched site cover art (og:image etc.) in the cover cache,
+   * shown on TV-mode bookmark cards. Set only by the main-process
+   * fetcher; validated to live inside the cover-cache dir.
+   */
+  coverPath?: string;
+  /** Last cover-fetch attempt (ms epoch); a miss is not retried for 30 days. */
+  coverCheckedAt?: number;
 }
 
 export interface SubsectionItem {
@@ -640,6 +648,10 @@ declare global {
       onWebNavState: (cb: (state: WebNavState) => void) => () => void;
       /** Subscribe to web-download completion/failure notices from main. */
       onWebDownload: (cb: (event: WebDownloadEvent) => void) => () => void;
+      /** Ask main to backfill missing web-bookmark covers (consent-gated there). */
+      requestWebCoversBackfill: () => Promise<{ ok: boolean; queued: number }>;
+      /** Subscribe to web-bookmark cover results pushed by main. */
+      onWebCoversUpdated: (cb: (updates: WebCoverUpdate[]) => void) => () => void;
       /** TV Remote: read server/pairing status. */
       tvRemoteGetStatus: () => Promise<TvRemoteStatus>;
       /** TV Remote: turn the LAN remote server on/off (persisted). */
@@ -711,6 +723,14 @@ export interface WebNavState {
   overlayHidden: boolean;
   /** Views destroyed since launch — unload evidence for tests. */
   destroyedCount: number;
+}
+
+/** One web-bookmark cover result from main (apply only when the URL still matches). */
+export interface WebCoverUpdate {
+  id: string;
+  url: string;
+  coverPath?: string;
+  coverCheckedAt: number;
 }
 
 /** A download from an embedded web site finished (saved or failed). */

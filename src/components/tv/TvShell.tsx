@@ -187,6 +187,21 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     return () => window.clearTimeout(timer);
   }, [justPaired]);
 
+  /* Bookmark covers whose file failed to load (evicted cache):
+     fall back to the globe placeholder instead of a broken image. */
+  const [brokenBookmarkCovers, setBrokenBookmarkCovers] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  /* Opening a web section grid asks main to backfill missing
+     bookmark covers; results stream back into state and the cards
+     re-render with real art. */
+  useEffect(() => {
+    if (screen.kind !== 'section') return;
+    const tab = state.tabs.find((tb) => tb.id === screen.tabId);
+    if (tab?.kind === 'web') void window.nassau?.requestWebCoversBackfill();
+  }, [screen, state.tabs]);
+
   /* Main is authoritative for pairing: it accepts codes only while
      this popup is actually open. Report every visibility change and
      close pairing if TV mode unmounts with the popup up. */
@@ -651,6 +666,10 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
 
   const bookmarkCard = (bookmark: WebBookmark, first = false) => {
     const id = `bm-${bookmark.id}`;
+    const coverUrl =
+      bookmark.coverPath && !brokenBookmarkCovers.has(bookmark.id)
+        ? toMediaUrl(bookmark.coverPath)
+        : '';
     return (
       <div className="tv-card-wrap tv-card-wide" key={id}>
         <button
@@ -665,7 +684,18 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           }}
         >
           <span className="tv-card-art">
-            <Globe size={64} />
+            {coverUrl ? (
+              <img
+                className="tv-bookmark-cover"
+                src={coverUrl}
+                alt=""
+                onError={() =>
+                  setBrokenBookmarkCovers((prev) => new Set(prev).add(bookmark.id))
+                }
+              />
+            ) : (
+              <Globe size={64} />
+            )}
           </span>
           <span className="tv-card-title">{bookmark.title}</span>
           <span className="tv-card-sub">{hostOf(bookmark.url)}</span>

@@ -20,11 +20,20 @@ import {
   steamAppIdForTarget,
 } from './resolvers';
 import {
+  downloadImageBytes,
   fetchCoverArt,
+  fetchPageHtml,
   getCoverCacheDir,
   getCoverMissesPath,
   setCoverHostResolver,
+  storeCoverBytes,
 } from './coverFetcher';
+import {
+  coverAutoFetchAllowed,
+  fetchWebCover,
+  webCoverExtension,
+  webCoverNeedsFetch,
+} from './webCover';
 import {
   canonicalPath,
   chmodPrivateFile,
@@ -122,6 +131,7 @@ const MIME_MAP: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
@@ -166,6 +176,7 @@ function registerMediaPath(candidate: unknown): void {
 
 const MEDIA_PATH_KEYS = new Set([
   'coverImage',
+  'coverPath',
   'targetPath',
   'backgroundPath',
   'extractedPath',
@@ -1387,7 +1398,7 @@ function loadStateFromDisk(): StateRecord | null {
     if (!fs.existsSync(statePath)) return null;
     const parsed: unknown = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
     decryptStateSecrets(parsed);
-    const validated = validateState(parsed);
+    const validated = validateState(parsed, getCoverCacheDir());
     if (!validated) {
       // Structurally broken or hostile state: keep a copy for the user
       // to inspect, then start fresh instead of white-screening (L1).
@@ -1415,9 +1426,46 @@ function loadStateFromDisk(): StateRecord | null {
 }
 
 function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
-  const validated = validateState(incoming);
+  const validated = validateState(incoming, getCoverCacheDir());
   if (!validated) {
     return { ok: false, error: 'State failed validation; keeping the last good save.' };
+  }
+  // Web-cover triggers ride the save path (bookmark add/edit are
+  // renderer state changes): diff against the previous validated
+  // state. A URL change invalidates the old cover here in main too,
+  // so a stale renderer save cannot resurrect it.
+  const prevBookmarks = new Map<string, StateRecord>();
+  const prevList = Array.isArray(lastValidatedState?.webBookmarks)
+    ? (lastValidatedState.webBookmarks as StateRecord[])
+    : [];
+  for (const b of prevList) {
+    if (typeof b.id === 'string') prevBookmarks.set(b.id, b);
+  }
+  const webCoverTriggers: { id: string; url: string }[] = [];
+  const nextList = Array.isArray(validated.webBookmarks)
+    ? (validated.webBookmarks as StateRecord[])
+    : [];
+  for (const b of nextList) {
+    if (typeof b.id !== 'string' || typeof b.url !== 'string') continue;
+    const prev = prevBookmarks.get(b.id);
+    if (!prev) {
+      webCoverTriggers.push({ id: b.id, url: b.url });
+    } else if (prev.url !== b.url) {
+      delete b.coverPath;
+      delete b.coverCheckedAt;
+      webCoverTriggers.push({ id: b.id, url: b.url });
+    } else {
+      // Cover fields are main-authoritative (like TV Remote pairings):
+      // a renderer save racing a just-finished fetch must not drop a
+      // cover main already stored. Same-URL saves never legitimately
+      // clear them — clearing happens only on URL change, above.
+      if (typeof prev.coverPath === 'string' && typeof b.coverPath !== 'string') {
+        b.coverPath = prev.coverPath;
+      }
+      if (typeof prev.coverCheckedAt === 'number' && typeof b.coverCheckedAt !== 'number') {
+        b.coverCheckedAt = prev.coverCheckedAt;
+      }
+    }
   }
   // TV Remote pairings are main-authoritative: a renderer save must
   // never resurrect a revoked device or drop a fresh pairing.
@@ -1440,6 +1488,11 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
     if (normalizeIconVariant(savedVariant) !== currentIconVariant) {
       applyIconVariant(savedVariant);
     }
+    // Fire-and-forget: cover fetches for added/URL-changed bookmarks
+    // (consent + negative-cache checks happen in the queue runner).
+    for (const trigger of webCoverTriggers) {
+      queueWebCoverFetch(trigger.id, trigger.url);
+    }
     return { ok: true };
   } catch (error) {
     console.error('Failed to save Nassau state:', error);
@@ -1449,6 +1502,111 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
 
 function currentState(): StateRecord | null {
   return lastValidatedState ?? loadStateFromDisk();
+}
+
+/* --- Web-bookmark cover fetching (TV-mode card art) --- */
+
+/**
+ * Bounded-concurrency queue: bookmark add/edit saves and renderer
+ * backfill requests enqueue jobs; at most two fetches run at once.
+ * A job re-reads state before fetching (bookmark may have been
+ * edited/removed meanwhile) and again before applying its result.
+ * The consent gate is checked per job with library semantics; a
+ * closed gate drops the job WITHOUT stamping coverCheckedAt, so
+ * enabling consent later backfills. A no-cover outcome stamps
+ * coverCheckedAt (30-day negative cache).
+ */
+const WEB_COVER_CONCURRENCY = 2;
+const webCoverQueue: { id: string; url: string }[] = [];
+const webCoverQueuedIds = new Set<string>();
+let webCoverActive = 0;
+
+function queueWebCoverFetch(id: string, url: string): void {
+  if (webCoverQueuedIds.has(id)) return;
+  webCoverQueuedIds.add(id);
+  webCoverQueue.push({ id, url });
+  pumpWebCoverQueue();
+}
+
+function pumpWebCoverQueue(): void {
+  while (webCoverActive < WEB_COVER_CONCURRENCY && webCoverQueue.length > 0) {
+    const job = webCoverQueue.shift() as { id: string; url: string };
+    webCoverActive += 1;
+    void runWebCoverJob(job).finally(() => {
+      webCoverActive -= 1;
+      webCoverQueuedIds.delete(job.id);
+      pumpWebCoverQueue();
+    });
+  }
+}
+
+function stateBookmarks(state: StateRecord | null): StateRecord[] {
+  return Array.isArray(state?.webBookmarks) ? (state.webBookmarks as StateRecord[]) : [];
+}
+
+async function runWebCoverJob(job: { id: string; url: string }): Promise<void> {
+  try {
+    const state = currentState();
+    if (!state) return;
+    if (!coverAutoFetchAllowed(state.display as StateRecord | undefined)) return;
+    const bookmark = stateBookmarks(state).find((b) => b.id === job.id);
+    if (!bookmark || bookmark.url !== job.url) return;
+    if (!webCoverNeedsFetch(bookmark, Date.now())) return;
+
+    const result = await fetchWebCover(job.url, {
+      fetchHtml: fetchPageHtml,
+      fetchImageBytes: downloadImageBytes,
+      storeCover: (bytes, type) =>
+        storeCoverBytes(bytes, `webcover:${job.url}`, webCoverExtension(type)),
+    });
+
+    // Apply only if the bookmark still points at the fetched URL.
+    const fresh = currentState();
+    if (!fresh) return;
+    const target = stateBookmarks(fresh).find((b) => b.id === job.id);
+    if (!target || target.url !== job.url) return;
+    const now = Date.now();
+    const updatedBookmarks = stateBookmarks(fresh).map((b) => {
+      if (b.id !== job.id) return b;
+      if ('coverPath' in result) {
+        return { ...b, coverPath: result.coverPath, coverCheckedAt: now };
+      }
+      const next: StateRecord = { ...b, coverCheckedAt: now };
+      delete next.coverPath;
+      return next;
+    });
+    const saved = saveStateToDisk({ ...fresh, webBookmarks: updatedBookmarks });
+    if (!saved.ok) return;
+    if ('coverPath' in result) registerMediaPath(result.coverPath);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('nassau:web-covers-updated', [
+        {
+          id: job.id,
+          url: job.url,
+          ...('coverPath' in result ? { coverPath: result.coverPath } : {}),
+          coverCheckedAt: now,
+        },
+      ]);
+    }
+  } catch (error) {
+    console.error('Web cover fetch failed:', error);
+  }
+}
+
+/** Enqueue fetches for every bookmark lacking a fresh cover check. */
+function backfillWebCovers(): number {
+  const state = currentState();
+  if (!state) return 0;
+  if (!coverAutoFetchAllowed(state.display as StateRecord | undefined)) return 0;
+  const now = Date.now();
+  let queued = 0;
+  for (const b of stateBookmarks(state)) {
+    if (typeof b.id !== 'string' || typeof b.url !== 'string') continue;
+    if (!webCoverNeedsFetch(b, now)) continue;
+    queueWebCoverFetch(b.id, b.url);
+    queued += 1;
+  }
+  return queued;
 }
 
 /* --- Health map storage (validated; encrypted when a keyring exists) --- */
@@ -2626,6 +2784,13 @@ function registerIpcHandlers(): void {
   handleMain('nassau:web-close', { ok: false }, async () => {
     destroyWebView();
     return { ok: true };
+  });
+
+  // TV-mode bookmark cover art: renderer asks for a backfill when a
+  // web grid/dropdown opens; main queues bounded fetches and pushes
+  // per-bookmark results back over nassau:web-covers-updated.
+  handleMain('nassau:web-covers-backfill', { ok: false, queued: 0 }, async () => {
+    return { ok: true, queued: backfillWebCovers() };
   });
 
   handleMain(
