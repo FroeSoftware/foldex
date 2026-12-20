@@ -33,14 +33,14 @@ Download the latest release from the [Releases page](https://github.com/FroeSoft
 ### .deb (Ubuntu / Debian)
 
 ```bash
-sudo apt install ./nassau_0.4.1_amd64.deb
+sudo apt install ./nassau_0.5.1_amd64.deb
 ```
 
 ### AppImage (any Linux)
 
 ```bash
-chmod +x Nassau-0.4.1.AppImage
-./Nassau-0.4.1.AppImage
+chmod +x Nassau-0.5.1.AppImage
+./Nassau-0.5.1.AppImage
 ```
 
 ## Privacy
