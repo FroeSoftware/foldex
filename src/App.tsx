@@ -22,6 +22,8 @@ import {
   TabKind,
   TrimColorOption,
   TrimSettings,
+  TvRemoteCommand,
+  TvRemoteStatus,
   WebBookmark,
   WebNavState,
 } from './types';
@@ -39,6 +41,7 @@ import {
   ScanPreviewModal,
 } from './components/ScanPreviewModal';
 import { IptvView } from './components/IptvView';
+import { TvShell } from './components/tv/TvShell';
 import { WebView } from './components/WebView';
 import { WebBookmarkModal } from './components/WebBookmarkModal';
 import { ChannelFormData, ChannelModal, PlaylistModal } from './components/IptvModals';
@@ -55,6 +58,7 @@ import { sanitizeLogoUrl } from './utils/urlSafety';
 import { DropPosition, moveTabBy, moveTabRelative } from './utils/tabOrder';
 import { isOverlayOpen } from './utils/overlay';
 import { runHealthChecks } from './utils/iptvEngine';
+import { useGamepadCommands } from './hooks/useGamepad';
 
 function reorderByIds<T extends { id: string; order: number }>(
   list: T[],
@@ -136,6 +140,119 @@ const TRIM_COLOR_MAP: Record<Exclude<TrimColorOption, 'chroma' | 'custom'>, stri
   rose: '#f43f5e',
   'amber-gold': '#f59e0b',
 };
+
+/* --- TV Remote focus navigation ---
+ * D-pad movement over the existing UI: collect visible interactive
+ * elements, move a visible focus highlight geometrically, and
+ * activate with click(). Cards are divs, so they are included by
+ * class; real focus is also set so keyboard text lands in inputs. */
+const REMOTE_FOCUS_SELECTOR = [
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'a[href]',
+  '.media-card',
+  '.sidebar-row',
+  '.web-bookmark-row',
+  '.settings-nav-item',
+].join(', ');
+
+function remoteFocusables(): HTMLElement[] {
+  const all = Array.from(document.querySelectorAll<HTMLElement>(REMOTE_FOCUS_SELECTOR));
+  return all.filter((el) => {
+    // Card/row hover tools live inside the card itself; the card is
+    // the focus target, not its tiny inner buttons.
+    const cardAncestor = el.closest('.media-card, .sidebar-row, .web-bookmark-row');
+    if (cardAncestor && cardAncestor !== el) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return false;
+    const style = window.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  });
+}
+
+function setRemoteFocus(el: HTMLElement | null): void {
+  document
+    .querySelectorAll('.remote-focus')
+    .forEach((node) => node.classList.remove('remote-focus'));
+  if (!el) return;
+  el.classList.add('remote-focus');
+  if (!el.hasAttribute('tabindex') && !/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(el.tagName)) {
+    el.setAttribute('tabindex', '-1');
+  }
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function currentRemoteFocus(list: HTMLElement[]): HTMLElement | null {
+  const marked = document.querySelector<HTMLElement>('.remote-focus');
+  if (marked && list.includes(marked)) return marked;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && list.includes(active)) return active;
+  return null;
+}
+
+function remoteMoveFocus(dir: 'up' | 'down' | 'left' | 'right'): void {
+  const list = remoteFocusables();
+  if (list.length === 0) return;
+  const current = currentRemoteFocus(list);
+  if (!current) {
+    // Prefer the first library/channel card, else the first element.
+    const firstCard = list.find((el) => el.classList.contains('media-card'));
+    setRemoteFocus(firstCard ?? list[0]);
+    return;
+  }
+  const from = current.getBoundingClientRect();
+  const cx = from.left + from.width / 2;
+  const cy = from.top + from.height / 2;
+  let best: HTMLElement | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const el of list) {
+    if (el === current) continue;
+    const r = el.getBoundingClientRect();
+    const dx = r.left + r.width / 2 - cx;
+    const dy = r.top + r.height / 2 - cy;
+    const primary = dir === 'left' ? -dx : dir === 'right' ? dx : dir === 'up' ? -dy : dy;
+    if (primary <= 4) continue;
+    const perpendicular = dir === 'left' || dir === 'right' ? Math.abs(dy) : Math.abs(dx);
+    const score = primary + perpendicular * 2.5;
+    if (score < bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (best) setRemoteFocus(best);
+}
+
+function remoteActivateFocus(): void {
+  const list = remoteFocusables();
+  const current = currentRemoteFocus(list);
+  if (!current) {
+    remoteMoveFocus('down');
+    return;
+  }
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(current.tagName)) {
+    current.focus();
+    return;
+  }
+  current.click();
+}
+
+/** Desktop Options command: open the focused element's context menu. */
+function remoteOptionsFocus(): void {
+  const current = currentRemoteFocus(remoteFocusables());
+  if (!current) return;
+  const rect = current.getBoundingClientRect();
+  current.dispatchEvent(
+    new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+    })
+  );
+}
 
 export const App: React.FC = () => {
   const [state, setState] = useState<NassauState>(() => createInitialState());
@@ -1724,6 +1841,8 @@ export const App: React.FC = () => {
   };
 
   const updateDisplay = (patch: Partial<DisplaySettings>) => {
+    // TV-mode entry/exit also starts/stops the remote server (see the
+    // tvMode effect below); route it through the same state write.
     setState((prev) => ({
       ...prev,
       display: { ...prev.display, ...patch },
@@ -1805,6 +1924,277 @@ export const App: React.FC = () => {
     void window.nassau?.webSetOverlayHidden(overlayOpen);
   }, [overlayOpen, activeWebBookmarkId]);
 
+  /* --- TV Remote (phone web remote) --- */
+  const [tvRemoteStatus, setTvRemoteStatus] = useState<TvRemoteStatus | null>(null);
+  const [remotePointer, setRemotePointer] = useState<{ x: number; y: number; visible: boolean }>({
+    x: 0.5,
+    y: 0.5,
+    visible: false,
+  });
+  const preMuteVolumeRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void window.nassau?.tvRemoteGetStatus().then((status) => {
+      if (active && status) setTvRemoteStatus(status);
+    });
+    const offStatus = window.nassau?.onTvRemoteStatus((status) => setTvRemoteStatus(status));
+    const offPointer = window.nassau?.onTvRemotePointer((pos) => setRemotePointer(pos));
+    return () => {
+      active = false;
+      offStatus?.();
+      offPointer?.();
+    };
+  }, []);
+
+  /* Report menu-music/view state for the phone's now-playing display. */
+  useEffect(() => {
+    if (!loaded) return;
+    const track = state.audio.tracks.find((tr) => tr.id === state.audio.currentTrackId);
+    window.nassau?.tvRemoteReportState({
+      musicPlaying: state.audio.enabled && !pausedByLaunch && state.audio.tracks.length > 0,
+      musicTitle: track?.name ?? null,
+      musicVolume: state.audio.volume,
+      view: settingsOpen ? 'settings' : (activeTab.kind ?? 'library'),
+    });
+  }, [loaded, state.audio, pausedByLaunch, settingsOpen, activeTab.kind]);
+
+  const remoteBack = useCallback(() => {
+    if (confirmState) return setConfirmState(null);
+    if (settingsOpen) return setSettingsOpen(false);
+    if (tabModalOpen || editingTab) {
+      setTabModalOpen(false);
+      return setEditingTab(null);
+    }
+    if (subModalOpen) return setSubModalOpen(false);
+    if (itemModalOpen) return setItemModalOpen(false);
+    if (channelModalOpen) return setChannelModalOpen(false);
+    if (playlistModalOpen) return setPlaylistModalOpen(false);
+    if (bookmarkModal) return setBookmarkModal(null);
+    if (scanOpen) return setScanOpen(false);
+    if (recheckOpen) return setRecheckOpen(false);
+    if (activeWebBookmarkId) return closeWebView();
+    if (searchQuery) return setSearchQuery('');
+    const sub = activeSubsection;
+    if (sub) {
+      setState((prev) => ({ ...prev, activeSubsectionId: sub.parentId ?? null }));
+    }
+  }, [
+    confirmState, settingsOpen, tabModalOpen, editingTab, subModalOpen, itemModalOpen,
+    channelModalOpen, playlistModalOpen, bookmarkModal, scanOpen, recheckOpen,
+    activeWebBookmarkId, searchQuery, activeSubsection, closeWebView,
+  ]);
+
+  const remoteHome = useCallback(() => {
+    setSettingsOpen(false);
+    setTabModalOpen(false);
+    setEditingTab(null);
+    setSubModalOpen(false);
+    setItemModalOpen(false);
+    setChannelModalOpen(false);
+    setPlaylistModalOpen(false);
+    setBookmarkModal(null);
+    setScanOpen(false);
+    setRecheckOpen(false);
+    setConfirmState(null);
+    setSearchQuery('');
+    if (activeWebBookmarkId) closeWebView();
+    const first = stateRef.current.tabs[0];
+    if (first) {
+      setState((prev) => ({ ...prev, activeTabId: first.id, activeSubsectionId: null }));
+    }
+  }, [activeWebBookmarkId, closeWebView]);
+
+  const tvMode = state.display.tvMode === true;
+  const tvNavRef = useRef<((command: TvRemoteCommand) => void) | null>(null);
+
+  /* TV mode takes the window fullscreen; leaving it restores the
+     windowed desktop exactly as it was. */
+  useEffect(() => {
+    if (!loaded) return;
+    void window.nassau?.setTvFullscreen(tvMode);
+  }, [loaded, tvMode]);
+
+  /* Entering TV mode auto-starts the TV Remote server so the phone
+     can pair from the connect screen. Exiting stops it again — but
+     only when TV mode started it. A server the user enabled
+     independently in Settings keeps running. tvRemoteAutoStarted
+     records which case applies (persisted, so a restart into TV
+     mode behaves the same). */
+  const prevTvModeRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!loaded) return;
+    const prev = prevTvModeRef.current;
+    prevTvModeRef.current = tvMode;
+    if (tvMode && prev !== true) {
+      void (async () => {
+        const status =
+          tvRemoteStatus ?? (await window.nassau?.tvRemoteGetStatus()) ?? null;
+        if (status && !status.enabled) {
+          setState((p) => ({
+            ...p,
+            display: { ...p.display, tvRemoteAutoStarted: true },
+          }));
+          const next = await window.nassau?.tvRemoteSetEnabled(true);
+          if (next) setTvRemoteStatus(next);
+        }
+      })();
+    }
+    if (!tvMode && prev === true && stateRef.current.display.tvRemoteAutoStarted) {
+      setState((p) => ({
+        ...p,
+        display: { ...p.display, tvRemoteAutoStarted: false },
+      }));
+      void window.nassau
+        ?.tvRemoteSetEnabled(false)
+        .then((s) => s && setTvRemoteStatus(s));
+    }
+    // Runs on TV-mode transitions only; tvRemoteStatus is read fresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, tvMode]);
+
+  /* Manual remote toggles (desktop Settings or TV settings) are the
+     user's own choice: they clear the auto-started flag so exiting
+     TV mode never stops a server the user turned on themselves. */
+  const handleTvRemoteSetEnabled = useCallback((enabled: boolean) => {
+    setState((p) => ({
+      ...p,
+      display: { ...p.display, tvRemoteAutoStarted: false },
+    }));
+    void window.nassau?.tvRemoteSetEnabled(enabled).then((s) => s && setTvRemoteStatus(s));
+  }, []);
+
+  const handleTvPlayChannel = useCallback(
+    (item: LibraryEntry) => {
+      handleChannelPlayed(item);
+      if (!item.streamUrl) return;
+      void window.nassau?.openPlayer({
+        streamUrl: item.streamUrl,
+        title: item.title,
+        subtitle:
+          [item.countryName, item.category].filter(Boolean).join(' • ') || undefined,
+        language,
+        allowPrivateHosts: item.channelOrigin === 'user',
+      });
+    },
+    // handleChannelPlayed is stable enough for this call path.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [language]
+  );
+
+  const handleTvAdd = useCallback(
+    (tab: TabItem) => {
+      setState((prev) => ({ ...prev, activeTabId: tab.id, activeSubsectionId: null }));
+      if (tab.kind === 'iptv') setChannelModalOpen(true);
+      else if (tab.kind === 'web') setBookmarkModal({ tabId: tab.id, editing: null });
+      else {
+        setEditingItem(null);
+        setItemModalOpen(true);
+      }
+    },
+    []
+  );
+
+  const handleRemoteCommand = useCallback(
+    (command: TvRemoteCommand) => {
+      // TV mode: the 10-foot shell owns D-pad focus, except while a
+      // desktop modal is open on top of it (edit/delete dialogs),
+      // where the prototype's geometric manager drives the modal.
+      if (tvMode && !overlayOpen && tvNavRef.current) {
+        if (
+          command.type === 'nav' ||
+          command.type === 'home' ||
+          command.type === 'options' ||
+          command.type === 'section'
+        ) {
+          setRemotePointer((p) => ({ ...p, visible: false }));
+          tvNavRef.current(command);
+          return;
+        }
+      }
+      switch (command.type) {
+        case 'nav': {
+          setRemotePointer((p) => ({ ...p, visible: false }));
+          if (command.key === 'back') return remoteBack();
+          if (command.key === 'select') return remoteActivateFocus();
+          return remoteMoveFocus(command.key);
+        }
+        case 'home':
+          return remoteHome();
+        case 'options':
+          return remoteOptionsFocus();
+        case 'section': {
+          if (overlayOpen) return;
+          const tabs = stateRef.current.tabs;
+          if (tabs.length === 0) return;
+          const currentIndex = tabs.findIndex((tab) => tab.id === stateRef.current.activeTabId);
+          const next =
+            currentIndex >= 0
+              ? tabs[(currentIndex + command.delta + tabs.length) % tabs.length]
+              : command.delta > 0
+                ? tabs[0]
+                : tabs[tabs.length - 1];
+          setSearchQuery('');
+          return setState((prev) => ({
+            ...prev,
+            activeTabId: next.id,
+            activeSubsectionId: null,
+          }));
+        }
+        case 'playpause':
+          setPausedByLaunch(false);
+          return setState((prev) => ({
+            ...prev,
+            audio: { ...prev.audio, enabled: !prev.audio.enabled },
+          }));
+        case 'volume':
+          return setState((prev) => ({
+            ...prev,
+            audio: {
+              ...prev.audio,
+              volume: Math.max(0, Math.min(1, prev.audio.volume + command.delta)),
+            },
+          }));
+        case 'mute':
+          return setState((prev) => {
+            if (prev.audio.volume > 0) {
+              preMuteVolumeRef.current = prev.audio.volume;
+              return { ...prev, audio: { ...prev.audio, volume: 0 } };
+            }
+            return {
+              ...prev,
+              audio: { ...prev.audio, volume: preMuteVolumeRef.current ?? 0.5 },
+            };
+          });
+        default:
+          return;
+      }
+    },
+    [remoteBack, remoteHome, tvMode, overlayOpen]
+  );
+
+  useEffect(() => {
+    const off = window.nassau?.onTvRemoteCommand(handleRemoteCommand);
+    return () => off?.();
+  }, [handleRemoteCommand]);
+
+  /* Gamepad input uses the same main dispatch path as the phone
+     remote. Polling is active whenever this window is focused
+     (desktop included); the hook resets held state on blur. */
+  const gamepads = useGamepadCommands(
+    useCallback(
+      (command: TvRemoteCommand) => {
+        if (window.nassau?.gamepadCommand) {
+          void window.nassau.gamepadCommand(command);
+        } else {
+          handleRemoteCommand(command);
+        }
+      },
+      [handleRemoteCommand]
+    ),
+    loaded
+  );
+
   const bgMediaUrl = toMediaUrl(state.display.backgroundPath);
   const hasCustomBg =
     state.display.backgroundType === 'solid' ||
@@ -1822,6 +2212,7 @@ export const App: React.FC = () => {
       data-trim-shadow={String(state.trim.windowShadow)}
       data-trim-spacer={String(state.trim.sidebarSpacer)}
       data-trim-buttons={String(state.trim.buttonTrim)}
+      data-tv-mode={String(tvMode)}
       style={rootStyle}
     >
       {/* Background Stage */}
@@ -1859,6 +2250,70 @@ export const App: React.FC = () => {
         {hasCustomBg && <div className="bg-dim-overlay" />}
       </div>
 
+      {tvMode ? (
+        <TvShell
+          state={state}
+          gamepads={gamepads}
+          tvRemoteStatus={tvRemoteStatus}
+          activeWebBookmark={activeWebBookmark}
+          webNav={webNav}
+          navRef={tvNavRef}
+          onUpdateDisplay={updateDisplay}
+          onLaunchItem={handleLaunchItem}
+          onPlayChannel={handleTvPlayChannel}
+          onToggleFavorite={(item) =>
+            setState((prev) => ({
+              ...prev,
+              items: prev.items.map((i) =>
+                i.id === item.id ? { ...i, favorite: i.favorite !== true } : i
+              ),
+            }))
+          }
+          onDeleteChannel={handleDeleteChannel}
+          onEditItem={(item) => {
+            setEditingItem(item);
+            setItemModalOpen(true);
+          }}
+          onDeleteItem={(item) =>
+            setConfirmState({
+              title: t('confirm.removeItemTitle', { name: item.title }),
+              message: t('confirm.removeItemMessage'),
+              confirmLabel: t('confirm.removeItem'),
+              onConfirm: () => {
+                cascadeDeleteItems(
+                  [item],
+                  state.items.filter((i) => i.id !== item.id)
+                );
+                setState((prev) => ({
+                  ...prev,
+                  items: prev.items.filter((i) => i.id !== item.id),
+                }));
+                setConfirmState(null);
+              },
+            })
+          }
+          onOpenSubsection={handleOpenSubsection}
+          onEditSubsection={(sub) => {
+            setEditingSub(sub);
+            setSubModalOpen(true);
+          }}
+          onDeleteSubsection={handleRequestDeleteSubsection}
+          onOpenBookmark={(bookmark) => void openWebBookmark(bookmark)}
+          onCloseWebView={closeWebView}
+          onRenameBookmark={(bookmark) =>
+            setBookmarkModal({ tabId: bookmark.tabId, editing: bookmark })
+          }
+          onRemoveBookmark={handleRemoveBookmark}
+          onTvAdd={handleTvAdd}
+          onTvRemoteSetEnabled={handleTvRemoteSetEnabled}
+          onTvRemoteRefreshPairing={() => {
+            void window.nassau?.tvRemoteRefreshPairing().then((st) => st && setTvRemoteStatus(st));
+          }}
+          onTvRemoteRevoke={(deviceId) => {
+            void window.nassau?.tvRemoteRevoke(deviceId).then((st) => st && setTvRemoteStatus(st));
+          }}
+        />
+      ) : (
       <div className="app-shell">
         <TopMenuBar
           searchQuery={searchQuery}
@@ -1875,6 +2330,7 @@ export const App: React.FC = () => {
             setSettingsTab(tab);
             setSettingsOpen(true);
           }}
+          onEnterTvMode={() => updateDisplay({ tvMode: true })}
           onAddItem={() => {
             if (isIptvTab) {
               setChannelModalOpen(true);
@@ -2090,6 +2546,7 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+      )}
 
       {/* Modals */}
       <SettingsModal
@@ -2119,6 +2576,14 @@ export const App: React.FC = () => {
           setState((prev) => ({ ...prev, launchFullscreen: fullscreen }))
         }
         onRecheckEmulators={handleRecheckEmulators}
+        tvRemoteStatus={tvRemoteStatus}
+        onTvRemoteSetEnabled={handleTvRemoteSetEnabled}
+        onTvRemoteRefreshPairing={() => {
+          void window.nassau?.tvRemoteRefreshPairing().then((s) => s && setTvRemoteStatus(s));
+        }}
+        onTvRemoteRevoke={(deviceId) => {
+          void window.nassau?.tvRemoteRevoke(deviceId).then((s) => s && setTvRemoteStatus(s));
+        }}
       />
 
       <TabModal
@@ -2229,6 +2694,28 @@ export const App: React.FC = () => {
           role="status"
         >
           {toast}
+        </div>
+      )}
+
+      {/* TV Remote trackpad pointer (position driven by main). */}
+      {remotePointer.visible && (
+        <div
+          className="remote-pointer"
+          style={{
+            left: `${remotePointer.x * 100}%`,
+            top: `${remotePointer.y * 100}%`,
+          }}
+          aria-hidden="true"
+        >
+          <svg width="26" height="26" viewBox="0 0 24 24">
+            <path
+              d="M5 3l14 7-6.5 1.5L9 18z"
+              fill="#ffffff"
+              stroke="#141414"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+          </svg>
         </div>
       )}
     </div>

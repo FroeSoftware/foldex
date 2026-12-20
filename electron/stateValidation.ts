@@ -283,6 +283,10 @@ function validateDisplay(raw: unknown): Json {
   }
   const coverConsent = boolOrUndefined(d.coverFetchConsent);
   if (coverConsent !== undefined) out.coverFetchConsent = coverConsent;
+  const tvMode = boolOrUndefined(d.tvMode);
+  if (tvMode !== undefined) out.tvMode = tvMode;
+  const tvRemoteAutoStarted = boolOrUndefined(d.tvRemoteAutoStarted);
+  if (tvRemoteAutoStarted !== undefined) out.tvRemoteAutoStarted = tvRemoteAutoStarted;
   return out;
 }
 
@@ -450,9 +454,42 @@ export function validateState(raw: unknown): Json | null {
   if (fullscreen !== undefined) state.launchFullscreen = fullscreen;
   const seeded = boolOrUndefined(raw.iptvSeeded);
   if (seeded !== undefined) state.iptvSeeded = seeded;
+  const tvRemote = validateTvRemote(raw.tvRemote);
+  if (tvRemote) state.tvRemote = tvRemote;
   const consent = boolOrUndefined(raw.iptvHealthConsent);
   if (consent !== undefined) state.iptvHealthConsent = consent;
   return state;
+}
+
+const MAX_REMOTE_DEVICES = 16;
+const TOKEN_HASH_RE = /^[a-f0-9]{64}$/;
+
+/**
+ * TV Remote settings: an opt-in flag plus paired devices. Only
+ * SHA-256 token hashes persist — a crafted state cannot plant a
+ * usable raw token, and malformed records are dropped.
+ */
+function validateTvRemote(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const devices: Json[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(raw.devices)) {
+    for (const d of raw.devices.slice(0, MAX_REMOTE_DEVICES)) {
+      if (!isRecord(d)) continue;
+      const id = idStr(d.id);
+      const tokenHash = typeof d.tokenHash === 'string' ? d.tokenHash : '';
+      if (!id || seen.has(id) || !TOKEN_HASH_RE.test(tokenHash)) continue;
+      seen.add(id);
+      devices.push({
+        id,
+        name: displayStr(d.name, 60) || 'Phone',
+        tokenHash,
+        createdAt: finiteNumber(d.createdAt, 0, 0),
+        lastSeenAt: finiteNumber(d.lastSeenAt, 0, 0),
+      });
+    }
+  }
+  return { enabled: raw.enabled === true, devices };
 }
 
 /** Validate the persisted IPTV health map (URL -> {ok, checkedAt}). */

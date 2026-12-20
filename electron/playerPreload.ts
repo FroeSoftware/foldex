@@ -38,4 +38,12 @@ contextBridge.exposeInMainWorld('nassauPlayer', {
     ipcRenderer.on('nassau:player-fullscreen-changed', listener);
     return () => ipcRenderer.removeListener('nassau:player-fullscreen-changed', listener);
   },
+  onRemoteControl: (cb: (control: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, control: unknown) => cb(control);
+    ipcRenderer.on('nassau:player-remote-control', listener);
+    return () => ipcRenderer.removeListener('nassau:player-remote-control', listener);
+  },
+  gamepadCommand: (command: unknown) =>
+    ipcRenderer.invoke('nassau:player-gamepad-command', command),
+  reportRemoteState: (state: unknown) => ipcRenderer.send('nassau:player-remote-state', state),
 });
