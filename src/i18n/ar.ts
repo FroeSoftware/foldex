@@ -514,14 +514,34 @@ export const ar: Record<string, string> = {
   'tv.settingsDesktopNote': "المزيد من الإعدادات (الخلفية، الصوت، المحاكيات) موجودة في وضع سطح المكتب. اخرج من وضع التلفاز لتغييرها.",
   'tv.webPage': "الصفحة",
   'tv.webHint': "لوحة الاتجاهات تمرر الصفحة. لوحة لمس الهاتف تحرك المؤشر.",
-  'tv.optionsFor': "خيارات {name}",
   'tv.playChannel': "تشغيل القناة",
   'tv.openFolder': "فتح المجلد",
   'tv.openSite': "فتح الموقع",
   'tv.hintNav': "الاتجاهات: تحرك",
   'tv.hintSelect': "اختيار: فتح",
   'tv.hintBack': "رجوع: عودة",
-  'tv.hintOptions': "•••: خيارات",
+  'tv.hintOptions': "••• (الريموت)، Y أو O: خيارات",
+
+  'tv.systemControl': "التحكم في النظام",
+
+  'tv.systemMouse': "فأرة النظام",
+
+  'tv.systemVolume': "صوت النظام",
+
+  'tv.externalPlayer': "مشغل خارجي",
+
+  'tv.systemUnavailable': "غير متاح",
+
+  'tv.systemNoneDetected': "لم يتم اكتشاف أي",
+
+  'tv.systemMouseInApp': "مؤشر داخل التطبيق فقط",
+
+  'tv.systemChecking': "جارٍ التحقق…",
+  'tv.systemBackendPortal': "بوابة Wayland",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "وضع التلفاز فقط · يترك التحكم للألعاب",
+  'tv.systemHandedOff': "التحكم للعبة — الهاتف صامت عدا الرئيسية",
   'tv.remoteConnected': "الهاتف متصل",
   'tv.remoteReady': "التحكم جاهز",
   'tv.connectTitle': "صل هاتفك",

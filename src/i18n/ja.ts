@@ -514,14 +514,34 @@ export const ja: Record<string, string> = {
   'tv.settingsDesktopNote': "その他の設定（背景、音声、エミュレータ）はデスクトップモードにあります。変更するにはTVモードを終了してください。",
   'tv.webPage': "ページ",
   'tv.webHint': "Dパッドでページをスクロールします。スマホのトラックパッドでポインターを動かせます。",
-  'tv.optionsFor': "{name} のオプション",
   'tv.playChannel': "チャンネルを再生",
   'tv.openFolder': "フォルダーを開く",
   'tv.openSite': "サイトを開く",
   'tv.hintNav': "Dパッド：移動",
   'tv.hintSelect': "選択：開く",
   'tv.hintBack': "戻る：戻る",
-  'tv.hintOptions': "•••：オプション",
+  'tv.hintOptions': "•••（リモコン）、Y／O：オプション",
+
+  'tv.systemControl': "システム制御",
+
+  'tv.systemMouse': "システムマウス",
+
+  'tv.systemVolume': "システム音量",
+
+  'tv.externalPlayer': "外部プレーヤー",
+
+  'tv.systemUnavailable': "利用不可",
+
+  'tv.systemNoneDetected': "検出なし",
+
+  'tv.systemMouseInApp': "アプリ内ポインターのみ",
+
+  'tv.systemChecking': "確認中…",
+  'tv.systemBackendPortal': "Wayland ポータル",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "TVモードのみ · ゲームに譲ります",
+  'tv.systemHandedOff': "ゲームに譲渡中 — ホーム以外は静止",
   'tv.remoteConnected': "スマホ接続済み",
   'tv.remoteReady': "リモート準備完了",
   'tv.connectTitle': "スマホを接続",

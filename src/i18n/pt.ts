@@ -514,14 +514,34 @@ export const pt: Record<string, string> = {
   'tv.settingsDesktopNote': "Mais definições (fundo, áudio, emuladores) estão no modo de secretária. Saia do Modo TV para as alterar.",
   'tv.webPage': "Página",
   'tv.webHint': "O D-pad desloca a página. O trackpad do telemóvel move o ponteiro.",
-  'tv.optionsFor': "Opções de {name}",
   'tv.playChannel': "Reproduzir canal",
   'tv.openFolder': "Abrir pasta",
   'tv.openSite': "Abrir site",
   'tv.hintNav': "D-pad: mover",
   'tv.hintSelect': "Selecionar: abrir",
   'tv.hintBack': "Voltar: retroceder",
-  'tv.hintOptions': "•••: opções",
+  'tv.hintOptions': "••• (controle), Y ou O: opções",
+
+  'tv.systemControl': "Controle do sistema",
+
+  'tv.systemMouse': "Mouse do sistema",
+
+  'tv.systemVolume': "Volume do sistema",
+
+  'tv.externalPlayer': "Player externo",
+
+  'tv.systemUnavailable': "Indisponível",
+
+  'tv.systemNoneDetected': "Nenhum detectado",
+
+  'tv.systemMouseInApp': "Apenas ponteiro no app",
+
+  'tv.systemChecking': "Verificando…",
+  'tv.systemBackendPortal': "Portal Wayland",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Só no modo TV · entrega o controlo aos jogos",
+  'tv.systemHandedOff': "Controlo entregue ao jogo — telemóvel silencioso exceto Início",
   'tv.remoteConnected': "Telemóvel ligado",
   'tv.remoteReady': "Controlo pronto",
   'tv.connectTitle': "Ligue o telemóvel",

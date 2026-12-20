@@ -514,14 +514,34 @@ export const nl: Record<string, string> = {
   'tv.settingsDesktopNote': "Meer instellingen (achtergrond, audio, emulators) staan in desktopmodus. Sluit TV-modus af om ze te wijzigen.",
   'tv.webPage': "Pagina",
   'tv.webHint': "De D-pad scrolt de pagina. Het trackpad van de telefoon beweegt de aanwijzer.",
-  'tv.optionsFor': "Opties voor {name}",
   'tv.playChannel': "Kanaal afspelen",
   'tv.openFolder': "Map openen",
   'tv.openSite': "Site openen",
   'tv.hintNav': "D-pad: bewegen",
   'tv.hintSelect': "Selecteren: openen",
   'tv.hintBack': "Terug: teruggaan",
-  'tv.hintOptions': "•••: opties",
+  'tv.hintOptions': "••• (afstandsbediening), Y of O: opties",
+
+  'tv.systemControl': "Systeemregeling",
+
+  'tv.systemMouse': "Systeemmuis",
+
+  'tv.systemVolume': "Systeemvolume",
+
+  'tv.externalPlayer': "Externe speler",
+
+  'tv.systemUnavailable': "Niet beschikbaar",
+
+  'tv.systemNoneDetected': "Geen gedetecteerd",
+
+  'tv.systemMouseInApp': "Alleen aanwijzer in app",
+
+  'tv.systemChecking': "Controleren…",
+  'tv.systemBackendPortal': "Wayland-portaal",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Alleen in tv-modus · geeft games de controle",
+  'tv.systemHandedOff': "Controle aan game gegeven — telefoon stil behalve Home",
   'tv.remoteConnected': "Telefoon verbonden",
   'tv.remoteReady': "Afstandsbediening klaar",
   'tv.connectTitle': "Verbind je telefoon",

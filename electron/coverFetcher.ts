@@ -14,6 +14,7 @@ import {
   writePrivateFileSync,
   type HostResolver,
 } from './security';
+import { MAX_WEB_COVER_HTML_BYTES } from './webCover';
 
 function userAgent(): string {
   // Wikimedia asks API clients for a descriptive UA with a contact
@@ -95,6 +96,113 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
   } catch {
     return null;
   }
+}
+
+/* --- Web-bookmark covers (deps for electron/webCover.ts) --- */
+
+/**
+ * Read a response body as text, stopping at maxBytes instead of
+ * failing: cover metadata lives in <head>, so a truncated page is
+ * still useful. Returns the partial text.
+ */
+async function readTextTruncated(res: Response, maxBytes: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.subarray(0, maxBytes).toString('utf-8');
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      chunks.push(Buffer.from(value).subarray(0, value.byteLength - (total - maxBytes)));
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+      break;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf-8');
+}
+
+/**
+ * Fetch a bookmarked page's HTML for cover-candidate parsing. Public
+ * https only (the caller upgrades http and skips private hosts);
+ * redirects are validated per hop. The content-type must look like
+ * HTML/text when present — a PDF or image response is not a page.
+ */
+export async function fetchPageHtml(
+  url: string
+): Promise<{ html: string; finalUrl: string } | null> {
+  try {
+    const res = await fetchWithRedirectValidation(
+      netFetch,
+      url,
+      {
+        headers: { 'User-Agent': userAgent(), Accept: 'text/html,application/xhtml+xml' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      { allowPrivateHosts: false, requireHttps: true },
+      hostResolver
+    );
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType && !contentType.includes('html') && !contentType.includes('text')) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    const html = await readTextTruncated(res, MAX_WEB_COVER_HTML_BYTES);
+    return { html, finalUrl: res.url || url };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Download candidate cover bytes for a web bookmark. Same public-
+ * https, redirect-validated, size-capped path as library covers;
+ * the caller sniffs the magic bytes before anything is stored.
+ */
+export async function downloadImageBytes(imageUrl: string): Promise<Buffer | null> {
+  try {
+    const parsed = parseHttpUrl(imageUrl);
+    if (!parsed || parsed.protocol !== 'https:' || urlHostIsPrivateOrLocal(imageUrl)) {
+      return null;
+    }
+    const res = await fetchWithRedirectValidation(
+      netFetch,
+      imageUrl,
+      {
+        headers: { 'User-Agent': userAgent() },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      { allowPrivateHosts: false, requireHttps: true },
+      hostResolver
+    );
+    if (!res.ok) return null;
+    return await readBufferWithCap(res, MAX_IMAGE_RESPONSE_BYTES, 'Web cover image');
+  } catch {
+    return null;
+  }
+}
+
+/** Store verified cover bytes in the cover cache under a stable key. */
+export function storeCoverBytes(bytes: Uint8Array, key: string, ext: string): string {
+  const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
+  const dest = path.join(getCoverCacheDir(), `${hash}${ext}`);
+  writePrivateFileSync(dest, Buffer.from(bytes));
+  return dest;
 }
 
 function normalizeTitle(value: string): string {

@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { cleanDisplayText, parseHttpUrl, stripBidiControls } from './security';
+import { cleanDisplayText, isPathWithinDir, parseHttpUrl, stripBidiControls } from './security';
 import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 
 /**
@@ -227,7 +227,27 @@ function validateItem(raw: unknown): Json | null {
   return item;
 }
 
-function validateWebBookmark(raw: unknown): Json | null {
+const WEB_COVER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.ico']);
+
+/**
+ * A web-bookmark cover is written only by the main-process fetcher
+ * into the cover-cache dir, so a stored coverPath is kept only when
+ * it resolves inside that dir (canonical/symlink-aware containment,
+ * the same isPathWithinDir the media allowlist uses) and carries an
+ * image extension the fetcher writes. A crafted state pointing a
+ * bookmark cover at an arbitrary file — or through a symlink out of
+ * the cache — loses the field. Without a known cache dir (callers
+ * that cannot name one), the field is dropped rather than trusted.
+ */
+function webCoverRef(value: unknown, coverCacheDir: string | undefined): string | undefined {
+  const s = str(value, 4096);
+  if (!s || !coverCacheDir) return undefined;
+  if (!path.isAbsolute(s)) return undefined;
+  if (!WEB_COVER_EXTS.has(path.extname(s).toLowerCase())) return undefined;
+  return isPathWithinDir(s, coverCacheDir) ? s : undefined;
+}
+
+function validateWebBookmark(raw: unknown, coverCacheDir?: string): Json | null {
   if (!isRecord(raw)) return null;
   const id = idStr(raw.id);
   const tabId = idStr(raw.tabId);
@@ -236,7 +256,7 @@ function validateWebBookmark(raw: unknown): Json | null {
   // a file:// or javascript: navigation in the embedded web view.
   const url = validateWebUrl(raw.url);
   if (!url) return null;
-  return {
+  const bookmark: Json = {
     id,
     tabId,
     title: displayStr(raw.title, 200) || 'Site',
@@ -244,6 +264,17 @@ function validateWebBookmark(raw: unknown): Json | null {
     order: finiteNumber(raw.order, 0),
     createdAt: finiteNumber(raw.createdAt, 0, 0),
   };
+  const coverPath = webCoverRef(raw.coverPath, coverCacheDir);
+  if (coverPath) bookmark.coverPath = coverPath;
+  const coverCheckedAt = raw.coverCheckedAt;
+  if (
+    typeof coverCheckedAt === 'number' &&
+    Number.isFinite(coverCheckedAt) &&
+    coverCheckedAt >= 0
+  ) {
+    bookmark.coverCheckedAt = coverCheckedAt;
+  }
+  return bookmark;
 }
 
 function validateDisplay(raw: unknown): Json {
@@ -346,7 +377,7 @@ function validateAudio(raw: unknown): Json {
  * Validate + sanitize a parsed state object. Returns null when the
  * structure is unusable (caller backs up the file and starts fresh).
  */
-export function validateState(raw: unknown): Json | null {
+export function validateState(raw: unknown, coverCacheDir?: string): Json | null {
   if (!isRecord(raw)) return null;
   if (!Array.isArray(raw.tabs) || !Array.isArray(raw.items)) return null;
 
@@ -408,7 +439,7 @@ export function validateState(raw: unknown): Json | null {
   const webBookmarkIds = new Set<string>();
   if (Array.isArray(raw.webBookmarks)) {
     for (const b of raw.webBookmarks.slice(0, MAX_WEB_BOOKMARKS)) {
-      const bookmark = validateWebBookmark(b);
+      const bookmark = validateWebBookmark(b, coverCacheDir);
       if (!bookmark || webBookmarkIds.has(bookmark.id as string)) continue;
       // Bookmarks belong to web tabs only; orphans are dropped.
       const owner = tabs.find((t) => t.id === bookmark.tabId);
@@ -456,6 +487,8 @@ export function validateState(raw: unknown): Json | null {
   if (seeded !== undefined) state.iptvSeeded = seeded;
   const tvRemote = validateTvRemote(raw.tvRemote);
   if (tvRemote) state.tvRemote = tvRemote;
+  const tvRemoteSystem = validateTvRemoteSystem(raw.tvRemoteSystem);
+  if (tvRemoteSystem) state.tvRemoteSystem = tvRemoteSystem;
   const consent = boolOrUndefined(raw.iptvHealthConsent);
   if (consent !== undefined) state.iptvHealthConsent = consent;
   return state;
@@ -490,6 +523,40 @@ function validateTvRemote(raw: unknown): Json | null {
     }
   }
   return { enabled: raw.enabled === true, devices };
+}
+
+const MAX_RESTORE_TOKEN_LEN = 512;
+/** Encrypted restore-token blob cap (base64 of a ≤512-char token + overhead). */
+const MAX_RESTORE_TOKEN_ENC_LEN = 4096;
+
+/**
+ * TV Remote system-input state: the xdg-desktop-portal RemoteDesktop
+ * restore token, so repeat sessions skip the consent dialog. The
+ * token is opaque portal data — accept only a bounded printable
+ * string, drop anything else.
+ */
+function validateTvRemoteSystem(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  // Encrypted form wins when present and well-shaped; a malformed
+  // blob is dropped here, an undecryptable one at load (main) —
+  // either way the result is "no token", never a crash.
+  const enc = raw.portalRestoreTokenEnc;
+  if (typeof enc === 'string') {
+    if (
+      enc.startsWith('enc:v1:') &&
+      enc.length > 'enc:v1:'.length &&
+      enc.length <= MAX_RESTORE_TOKEN_ENC_LEN &&
+      /^[A-Za-z0-9+/=]+$/.test(enc.slice('enc:v1:'.length))
+    ) {
+      return { portalRestoreTokenEnc: enc };
+    }
+    return {};
+  }
+  const token = raw.portalRestoreToken;
+  if (typeof token !== 'string') return {};
+  if (token.length === 0 || token.length > MAX_RESTORE_TOKEN_LEN) return {};
+  if (/[\u0000-\u001f\u007f]/.test(token)) return {};
+  return { portalRestoreToken: token };
 }
 
 /** Validate the persisted IPTV health map (URL -> {ok, checkedAt}). */

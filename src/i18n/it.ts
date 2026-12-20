@@ -514,14 +514,34 @@ export const it: Record<string, string> = {
   'tv.settingsDesktopNote': "Altre impostazioni (sfondo, audio, emulatori) sono in modalità desktop. Esci dalla Modalità TV per modificarle.",
   'tv.webPage': "Pagina",
   'tv.webHint': "Il D-pad scorre la pagina. Il trackpad del telefono muove il puntatore.",
-  'tv.optionsFor': "Opzioni per {name}",
   'tv.playChannel': "Riproduci canale",
   'tv.openFolder': "Apri cartella",
   'tv.openSite': "Apri sito",
   'tv.hintNav': "D-pad: sposta",
   'tv.hintSelect': "Seleziona: apri",
   'tv.hintBack': "Indietro: torna",
-  'tv.hintOptions': "•••: opzioni",
+  'tv.hintOptions': "••• (telecomando), Y o O: opzioni",
+
+  'tv.systemControl': "Controllo di sistema",
+
+  'tv.systemMouse': "Mouse di sistema",
+
+  'tv.systemVolume': "Volume di sistema",
+
+  'tv.externalPlayer': "Lettore esterno",
+
+  'tv.systemUnavailable': "Non disponibile",
+
+  'tv.systemNoneDetected': "Nessuno rilevato",
+
+  'tv.systemMouseInApp': "Solo puntatore nell'app",
+
+  'tv.systemChecking': "Verifica…",
+  'tv.systemBackendPortal': "Portale Wayland",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Solo in modalità TV · lascia il controllo ai giochi",
+  'tv.systemHandedOff': "Controllo lasciato al gioco — telefono silenzioso tranne Home",
   'tv.remoteConnected': "Telefono connesso",
   'tv.remoteReady': "Telecomando pronto",
   'tv.connectTitle': "Collega il telefono",

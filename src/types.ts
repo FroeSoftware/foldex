@@ -98,6 +98,14 @@ export interface WebBookmark {
   url: string;
   order: number;
   createdAt: number;
+  /**
+   * Auto-fetched site cover art (og:image etc.) in the cover cache,
+   * shown on TV-mode bookmark cards. Set only by the main-process
+   * fetcher; validated to live inside the cover-cache dir.
+   */
+  coverPath?: string;
+  /** Last cover-fetch attempt (ms epoch); a miss is not retried for 30 days. */
+  coverCheckedAt?: number;
 }
 
 export interface SubsectionItem {
@@ -286,6 +294,12 @@ export interface NassauState {
   iptvHealthConsent?: boolean;
   /** TV Remote (phone web remote) settings; off unless enabled. */
   tvRemote?: TvRemoteSettings;
+  /**
+   * TV Remote system-input state (main-authoritative): the
+   * xdg-desktop-portal RemoteDesktop restore token, so repeat
+   * sessions skip the consent dialog.
+   */
+  tvRemoteSystem?: { portalRestoreToken?: string; portalRestoreTokenEnc?: string };
 }
 
 /** One paired phone for the TV Remote. Only the token hash persists. */
@@ -334,8 +348,22 @@ export type TvRemoteCommand =
   | { type: 'text'; text: string }
   | { type: 'key'; key: 'backspace' | 'enter' }
   | { type: 'pointer-move'; dx: number; dy: number }
-  | { type: 'pointer-click' }
+  | { type: 'pointer-click'; button?: 'left' | 'right' }
+  | { type: 'pointer-scroll'; dy: number }
   | { type: 'pointer-show' };
+
+/** System-input/volume/MPRIS backend status reported by main. */
+export interface TvSystemStatus {
+  input: {
+    backend: 'portal' | 'x11' | 'ydotool' | 'fallback';
+    available: boolean;
+    reason: string;
+  };
+  volume: { available: boolean; tool: 'wpctl' | 'pactl' | null };
+  mpris: { available: boolean; player: string | null };
+  /** Scope state: system control is TV-mode only and hands off to games. */
+  routing: { tvMode: boolean; gameActive: boolean; quiet: boolean };
+}
 
 /** Playback state the main window reports for the remote's display. */
 export interface TvRemotePlaybackReport {
@@ -622,6 +650,10 @@ declare global {
       onWebNavState: (cb: (state: WebNavState) => void) => () => void;
       /** Subscribe to web-download completion/failure notices from main. */
       onWebDownload: (cb: (event: WebDownloadEvent) => void) => () => void;
+      /** Ask main to backfill missing web-bookmark covers (consent-gated there). */
+      requestWebCoversBackfill: () => Promise<{ ok: boolean; queued: number }>;
+      /** Subscribe to web-bookmark cover results pushed by main. */
+      onWebCoversUpdated: (cb: (updates: WebCoverUpdate[]) => void) => () => void;
       /** TV Remote: read server/pairing status. */
       tvRemoteGetStatus: () => Promise<TvRemoteStatus>;
       /** TV Remote: turn the LAN remote server on/off (persisted). */
@@ -642,6 +674,8 @@ declare global {
       onTvRemotePointer: (cb: (pos: { x: number; y: number; visible: boolean }) => void) => () => void;
       /** TV mode: put the main window in/out of fullscreen. */
       setTvFullscreen: (on: boolean) => Promise<boolean>;
+      /** TV Remote: system input/volume/MPRIS backend status. */
+      getTvSystemStatus: () => Promise<TvSystemStatus>;
       /** Gamepad: send one mapped controller command through main. */
       gamepadCommand: (command: TvRemoteCommand) => Promise<{ ok: boolean }>;
     };
@@ -691,6 +725,14 @@ export interface WebNavState {
   overlayHidden: boolean;
   /** Views destroyed since launch — unload evidence for tests. */
   destroyedCount: number;
+}
+
+/** One web-bookmark cover result from main (apply only when the URL still matches). */
+export interface WebCoverUpdate {
+  id: string;
+  url: string;
+  coverPath?: string;
+  coverCheckedAt: number;
 }
 
 /** A download from an embedded web site finished (saved or failed). */

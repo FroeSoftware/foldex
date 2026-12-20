@@ -514,14 +514,34 @@ export const zh: Record<string, string> = {
   'tv.settingsDesktopNote': "更多设置（背景、音频、模拟器）在桌面模式中。退出 TV 模式即可更改。",
   'tv.webPage': "页面",
   'tv.webHint': "方向键滚动页面。手机触控板移动指针。",
-  'tv.optionsFor': "{name} 的选项",
   'tv.playChannel': "播放频道",
   'tv.openFolder': "打开文件夹",
   'tv.openSite': "打开网站",
   'tv.hintNav': "方向键：移动",
   'tv.hintSelect': "选择：打开",
   'tv.hintBack': "返回：后退",
-  'tv.hintOptions': "•••：选项",
+  'tv.hintOptions': "•••（遥控器）、Y 或 O：选项",
+
+  'tv.systemControl': "系统控制",
+
+  'tv.systemMouse': "系统鼠标",
+
+  'tv.systemVolume': "系统音量",
+
+  'tv.externalPlayer': "外部播放器",
+
+  'tv.systemUnavailable': "不可用",
+
+  'tv.systemNoneDetected': "未检测到",
+
+  'tv.systemMouseInApp': "仅应用内指针",
+
+  'tv.systemChecking': "检查中…",
+  'tv.systemBackendPortal': "Wayland 门户",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "仅电视模式 · 让位于游戏",
+  'tv.systemHandedOff': "已让位于游戏 — 除主页外手机静默",
   'tv.remoteConnected': "手机已连接",
   'tv.remoteReady': "遥控器就绪",
   'tv.connectTitle': "连接手机",

@@ -98,6 +98,12 @@ contextBridge.exposeInMainWorld('nassau', {
     ipcRenderer.on('nassau:web-download', listener);
     return () => ipcRenderer.removeListener('nassau:web-download', listener);
   },
+  requestWebCoversBackfill: () => ipcRenderer.invoke('nassau:web-covers-backfill'),
+  onWebCoversUpdated: (cb: (updates: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, updates: unknown) => cb(updates);
+    ipcRenderer.on('nassau:web-covers-updated', listener);
+    return () => ipcRenderer.removeListener('nassau:web-covers-updated', listener);
+  },
   tvRemoteGetStatus: () => ipcRenderer.invoke('nassau:tv-remote-get-status'),
   tvRemoteSetEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('nassau:tv-remote-set-enabled', enabled),
@@ -122,5 +128,6 @@ contextBridge.exposeInMainWorld('nassau', {
     return () => ipcRenderer.removeListener('nassau:tv-remote-pointer', listener);
   },
   setTvFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:set-tv-fullscreen', on),
+  getTvSystemStatus: () => ipcRenderer.invoke('nassau:get-tv-system-status'),
   gamepadCommand: (command: unknown) => ipcRenderer.invoke('nassau:gamepad-command', command),
 });

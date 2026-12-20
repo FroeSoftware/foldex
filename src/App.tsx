@@ -578,11 +578,34 @@ export const App: React.FC = () => {
           : t('web.downloadFailed', { name: event.filename })
       );
     });
+    const offCovers = window.nassau?.onWebCoversUpdated((updates) => {
+      if (!Array.isArray(updates) || updates.length === 0) return;
+      setState((prev) => ({
+        ...prev,
+        webBookmarks: (prev.webBookmarks ?? []).map((b) => {
+          const update = updates.find((u) => u.id === b.id && u.url === b.url);
+          if (!update) return b;
+          const next: WebBookmark = { ...b, coverCheckedAt: update.coverCheckedAt };
+          if (update.coverPath) next.coverPath = update.coverPath;
+          else delete next.coverPath;
+          return next;
+        }),
+      }));
+    });
     return () => {
       off?.();
       offDownload?.();
+      offCovers?.();
     };
   }, [t]);
+
+  // Opening a web tab's bookmark dropdown asks main to backfill any
+  // missing bookmark covers (TV-mode card art). Main applies the
+  // cover consent gate and the 30-day negative cache.
+  useEffect(() => {
+    if (!expandedWebTabId) return;
+    void window.nassau?.requestWebCoversBackfill();
+  }, [expandedWebTabId]);
 
   const webBookmarks = state.webBookmarks ?? [];
   const activeWebBookmark =
@@ -639,9 +662,17 @@ export const App: React.FC = () => {
       const urlChanged = editing.url !== data.url;
       setState((prev) => ({
         ...prev,
-        webBookmarks: (prev.webBookmarks ?? []).map((b) =>
-          b.id === editing.id ? { ...b, title: data.title, url: data.url } : b
-        ),
+        webBookmarks: (prev.webBookmarks ?? []).map((b) => {
+          if (b.id !== editing.id) return b;
+          const next: WebBookmark = { ...b, title: data.title, url: data.url };
+          // A new address invalidates the old site's cover art; main
+          // refetches on save (and clears again there as a backstop).
+          if (urlChanged) {
+            delete next.coverPath;
+            delete next.coverCheckedAt;
+          }
+          return next;
+        }),
       }));
       if (urlChanged && activeWebBookmarkId === editing.id) {
         // Reload the open site at its new address.
@@ -1864,6 +1895,8 @@ export const App: React.FC = () => {
       const coverPaths = [
         ...state.items.map((i) => i.coverImage),
         ...state.subsections.map((s) => s.coverImage),
+        // Web-bookmark covers live in the same cache; keep referenced ones.
+        ...(state.webBookmarks ?? []).map((b) => b.coverPath),
       ].filter((p): p is string => Boolean(p && p.startsWith('/')));
       const extractedPaths = state.items
         .map((i) => i.targetPath)
@@ -1871,7 +1904,7 @@ export const App: React.FC = () => {
       void window.nassau?.cleanupCaches({ snapshotKeys, coverPaths, extractedPaths });
     }, 2000);
     return () => window.clearTimeout(timer);
-  }, [loaded, state.items, state.subsections]);
+  }, [loaded, state.items, state.subsections, state.webBookmarks]);
 
   const updateTrim = (patch: Partial<TrimSettings>) => {
     setState((prev) => ({

@@ -2,6 +2,7 @@
 import assert from 'node:assert';
 import {
   PairingManager,
+  REMOTE_PAGE_HTML,
   TvRemoteServer,
   hashToken,
   parseRemoteCommand,
@@ -151,6 +152,45 @@ check('parseRemoteCommand accepts the command set and clamps values', () => {
   assert.equal(text.text.length, 500);
   const move = parseRemoteCommand({ type: 'pointer-move', dx: 99999, dy: -99999 });
   assert.deepEqual(move, { type: 'pointer-move', dx: 2000, dy: -2000 });
+});
+
+check('pointer-click button: absent defaults left, right kept, invalid rejected', () => {
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-click' }), { type: 'pointer-click' });
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-click', button: 'left' }), { type: 'pointer-click', button: 'left' });
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-click', button: 'right' }), { type: 'pointer-click', button: 'right' });
+  assert.equal(parseRemoteCommand({ type: 'pointer-click', button: 'middle' }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-click', button: 1 }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-click', button: null }), null);
+});
+
+check('pointer-scroll clamps dy and rejects non-finite or zero', () => {
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-scroll', dy: 120 }), { type: 'pointer-scroll', dy: 120 });
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-scroll', dy: 99999 }), { type: 'pointer-scroll', dy: 2000 });
+  assert.deepEqual(parseRemoteCommand({ type: 'pointer-scroll', dy: -99999 }), { type: 'pointer-scroll', dy: -2000 });
+  assert.equal(parseRemoteCommand({ type: 'pointer-scroll', dy: 0 }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-scroll', dy: 'down' }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-scroll', dy: Infinity }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-scroll', dy: NaN }), null);
+  assert.equal(parseRemoteCommand({ type: 'pointer-scroll' }), null);
+});
+
+check('remote page: SVG icons, options button, no emoji-prone glyphs', () => {
+  // Every icon is inline SVG; the glyphs iOS can render as emoji
+  // (pause/play triangles, d-pad arrows, etc.) must not reappear.
+  for (const glyph of ['⏸', '⏯', '▶', '▲', '▼', '◀', '⌂', '⛶', '⌨', '⌫', '←']) {
+    assert.ok(!REMOTE_PAGE_HTML.includes(glyph), `glyph ${glyph} still in page`);
+  }
+  assert.match(REMOTE_PAGE_HTML, /data-cmd="options"/);
+  assert.match(REMOTE_PAGE_HTML, /options: \{ type: 'options' \}/);
+  assert.match(REMOTE_PAGE_HTML, /id="playIcon"/);
+  assert.match(REMOTE_PAGE_HTML, /id="pauseIcon"/);
+  assert.match(REMOTE_PAGE_HTML, /state\.playing \? 'Pause' : 'Play'/);
+  assert.ok((REMOTE_PAGE_HTML.match(/<svg/g) || []).length >= 10, 'expected inline SVG icons');
+  // Trackpad gestures + hint.
+  assert.match(REMOTE_PAGE_HTML, /Swipe to move the mouse · tap to click · hold for right-click · two fingers to scroll/);
+  assert.match(REMOTE_PAGE_HTML, /type: 'pointer-scroll'/);
+  assert.match(REMOTE_PAGE_HTML, /button: 'right'/);
+  assert.match(REMOTE_PAGE_HTML, /button: 'left'/);
 });
 
 check('state validation keeps hashed devices and drops malformed ones', () => {

@@ -56,13 +56,15 @@ check('pairing codes are 4 digits', () => {
 
 /* --- Focus coverage ---
  * Rect layouts mirror the real TV screens at 1920x1080: a left rail
- * (248px), then content. Each layout must be fully D-pad reachable
- * from the screen's first-focus element. */
+ * (196px), then the card section starting at x≈219. Cards carry no
+ * ••• stop of their own — options come from the remote/gamepad/key
+ * command — so each layout is cards only. Each layout must be fully
+ * D-pad reachable from the screen's first-focus element. */
 
 const rect = (left, top, width, height) => ({ left, top, width, height });
 
 function railRects(count) {
-  return Array.from({ length: count }, (_, i) => rect(30, 120 + i * 74, 204, 62));
+  return Array.from({ length: count }, (_, i) => rect(30, 120 + i * 74, 160, 62));
 }
 
 function homeLayout() {
@@ -70,9 +72,7 @@ function homeLayout() {
   // 5 rows x 6 cards (poster cards 232 wide, 22 gap, rows 430 apart)
   for (let row = 0; row < 5; row += 1) {
     for (let col = 0; col < 6; col += 1) {
-      rects.push(rect(300 + col * 254, 150 + row * 430, 232, 380));
-      // options stop bottom-right of each card
-      rects.push(rect(300 + col * 254 + 170, 150 + row * 430 + 164, 52, 52));
+      rects.push(rect(219 + col * 254, 224 + row * 430, 232, 380));
     }
   }
   return rects;
@@ -80,31 +80,28 @@ function homeLayout() {
 
 function sectionGridLayout() {
   const rects = [...railRects(8)];
-  rects.push(rect(300, 120, 160, 48)); // breadcrumb root
-  rects.push(rect(490, 120, 200, 48)); // breadcrumb subsection
+  rects.push(rect(219, 190, 160, 48)); // breadcrumb root
+  rects.push(rect(409, 190, 200, 48)); // breadcrumb subsection
   for (let row = 0; row < 3; row += 1) {
     for (let col = 0; col < 5; col += 1) {
-      rects.push(rect(300 + col * 254, 220 + row * 430, 232, 380));
-      rects.push(rect(300 + col * 254 + 170, 220 + row * 430 + 164, 52, 52));
+      rects.push(rect(219 + col * 254, 290 + row * 430, 232, 380));
     }
   }
-  rects.push(rect(300 + 5 * 254, 220 + 2 * 430, 232, 380)); // add card
+  rects.push(rect(219 + 5 * 254, 290 + 2 * 430, 232, 380)); // add card
   return rects;
 }
 
 function iptvLayout() {
   const rects = [...railRects(8)];
-  rects.push(rect(300, 120, 160, 48)); // breadcrumb
+  rects.push(rect(219, 190, 160, 48)); // breadcrumb
   // favorites row: wide channel cards 308 wide
   for (let col = 0; col < 4; col += 1) {
-    rects.push(rect(300 + col * 330, 220, 308, 240));
-    rects.push(rect(300 + col * 330 + 246, 220 + 94, 52, 52));
+    rects.push(rect(219 + col * 330, 290, 308, 240));
   }
   // all-channels grid
   for (let row = 0; row < 2; row += 1) {
     for (let col = 0; col < 4; col += 1) {
-      rects.push(rect(300 + col * 330, 540 + row * 270, 308, 240));
-      rects.push(rect(300 + col * 330 + 246, 540 + row * 270 + 94, 52, 52));
+      rects.push(rect(219 + col * 330, 610 + row * 270, 308, 240));
     }
   }
   return rects;
@@ -116,29 +113,28 @@ function searchLayout() {
   const rows = [10, 10, 9, 7];
   rows.forEach((count, row) => {
     for (let col = 0; col < count; col += 1) {
-      rects.push(rect(300 + col * 96, 260 + row * 84, 84, 72));
+      rects.push(rect(219 + col * 96, 330 + row * 84, 84, 72));
     }
   });
   for (let col = 0; col < 4; col += 1) {
-    rects.push(rect(300 + col * 240, 260 + 4 * 84, 228, 72));
+    rects.push(rect(219 + col * 240, 330 + 4 * 84, 228, 72));
   }
   // results grid below
   for (let col = 0; col < 5; col += 1) {
-    rects.push(rect(300 + col * 254, 680, 232, 380));
-    rects.push(rect(300 + col * 254 + 170, 680 + 164, 52, 52));
+    rects.push(rect(219 + col * 254, 750, 232, 380));
   }
   return rects;
 }
 
 function settingsLayout() {
   const rects = [...railRects(8)];
-  for (let i = 0; i < 5; i += 1) rects.push(rect(300 + i * 160, 200, 144, 150)); // icons
-  for (let i = 0; i < 12; i += 1) rects.push(rect(300 + (i % 6) * 190, 420 + Math.floor(i / 6) * 84, 174, 68)); // languages
-  rects.push(rect(1050, 640, 200, 60)); // connect show-code
-  rects.push(rect(1050, 720, 150, 60)); // remote toggle
-  rects.push(rect(560, 860, 240, 60)); // refresh code
-  rects.push(rect(1050, 940, 180, 60)); // revoke device
-  rects.push(rect(300, 1040, 280, 68)); // exit TV mode
+  for (let i = 0; i < 5; i += 1) rects.push(rect(219 + i * 160, 260, 144, 150)); // icons
+  for (let i = 0; i < 12; i += 1) rects.push(rect(219 + (i % 6) * 190, 480 + Math.floor(i / 6) * 84, 174, 68)); // languages
+  rects.push(rect(969, 700, 200, 60)); // connect show-code
+  rects.push(rect(969, 780, 150, 60)); // remote toggle
+  rects.push(rect(479, 920, 240, 60)); // refresh code
+  rects.push(rect(969, 1000, 180, 60)); // revoke device
+  rects.push(rect(219, 1100, 280, 68)); // exit TV mode
   return rects;
 }
 
@@ -149,9 +145,9 @@ function connectLayout() {
 
 function webLayout() {
   const rects = [...railRects(8)];
-  rects.push(rect(300, 120, 64, 60)); // back
-  rects.push(rect(380, 120, 64, 60)); // forward
-  rects.push(rect(460, 120, 140, 60)); // page stop
+  rects.push(rect(219, 180, 64, 60)); // back
+  rects.push(rect(299, 180, 64, 60)); // forward
+  rects.push(rect(379, 180, 140, 60)); // page stop
   return rects;
 }
 
@@ -164,7 +160,14 @@ function assertFullyReachable(name, rects, start) {
   );
 }
 
-check('focus coverage: TV home (rail + rows + options stops)', () => {
+check('focusable counts: no per-card options stops remain', () => {
+  assert.equal(homeLayout().length, 9 + 30);
+  assert.equal(sectionGridLayout().length, 8 + 2 + 15 + 1);
+  assert.equal(iptvLayout().length, 8 + 1 + 4 + 8);
+  assert.equal(searchLayout().length, 8 + 36 + 4 + 5);
+});
+
+check('focus coverage: TV home (rail + rows, cards only)', () => {
   const rects = homeLayout();
   assertFullyReachable('home', rects, 9); // first card of first row
 });
