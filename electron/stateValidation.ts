@@ -21,7 +21,13 @@ const MAX_ITEMS = 100000;
 const MAX_RECENT = 100;
 const MAX_TRACKS = 1000;
 
-const TAB_ICONS = new Set(['gamepad', 'film', 'tv', 'music', 'folder', 'sparkles', 'antenna', 'globe']);
+// Keep in sync with TAB_ICONS in src/types.ts (the picker's allowlist).
+const TAB_ICONS = new Set([
+  'gamepad', 'film', 'tv', 'music', 'folder', 'sparkles', 'antenna', 'globe',
+  'play', 'clapperboard', 'radio', 'podcast', 'book', 'newspaper', 'trophy',
+  'star', 'heart', 'headphones', 'disc', 'camera', 'mic', 'joystick',
+  'rocket', 'library',
+]);
 const SOURCE_TYPES = new Set([
   'steam', 'emulator', 'exe', 'native', 'movie', 'show', 'music', 'channel', 'custom',
 ]);
@@ -121,12 +127,22 @@ function validateTab(raw: unknown): Json | null {
   if (!isRecord(raw)) return null;
   const id = idStr(raw.id);
   if (!id) return null;
+  const kind =
+    raw.kind === 'iptv' || raw.kind === 'library' || raw.kind === 'web' ? raw.kind : undefined;
   const tab: Json = {
     id,
     name: displayStr(raw.name, 120) || 'Tab',
-    icon: TAB_ICONS.has(raw.icon as string) ? raw.icon : 'folder',
+    // Unknown icons fall back to the tab kind's default, never to a
+    // renderer-chosen string.
+    icon: TAB_ICONS.has(raw.icon as string)
+      ? raw.icon
+      : kind === 'web'
+        ? 'globe'
+        : kind === 'iptv'
+          ? 'antenna'
+          : 'folder',
   };
-  if (raw.kind === 'iptv' || raw.kind === 'library' || raw.kind === 'web') tab.kind = raw.kind;
+  if (kind) tab.kind = kind;
   const defaultsLoaded = boolOrUndefined(raw.defaultsLoaded);
   if (defaultsLoaded !== undefined) tab.defaultsLoaded = defaultsLoaded;
   return tab;

@@ -16,9 +16,12 @@ import {
   ProtonVersionInfo,
   SourceType,
   SubsectionItem,
+  TAB_ICONS,
+  TabIcon,
   TabItem,
   TabKind,
 } from '../types';
+import { TAB_ICON_COMPONENTS } from './TabIcon';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useT } from '../i18n';
 
@@ -76,26 +79,59 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   );
 };
 
-/* --- Add Tab Dialog --- */
+/* --- Add / Edit Tab Dialog --- */
 interface TabModalProps {
   open: boolean;
+  /** When set, the dialog edits this tab's name/icon (kind is fixed). */
+  editing?: TabItem | null;
+  /** Which field the edit dialog focuses first (Rename vs Change icon). */
+  initialFocus?: 'name' | 'icon';
   onClose: () => void;
-  onSave: (name: string, icon: TabItem['icon'], kind: TabKind) => void;
+  onSave: (name: string, icon: TabIcon, kind: TabKind) => void;
+  onSaveEdit?: (name: string, icon: TabIcon) => void;
 }
 
-export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => {
+/** Locale key per tab icon, for picker labels/tooltips. */
+const TAB_ICON_LABEL_KEYS: Record<TabIcon, string> = {
+  gamepad: 'tabModal.iconGames',
+  film: 'tabModal.iconMovies',
+  tv: 'tabModal.iconShows',
+  music: 'tabModal.iconMusic',
+  folder: 'tabModal.iconFolder',
+  sparkles: 'tabModal.iconSpecial',
+  antenna: 'tabModal.iconIptv',
+  globe: 'tabModal.iconWeb',
+  play: 'tabModal.iconPlay',
+  clapperboard: 'tabModal.iconClapperboard',
+  radio: 'tabModal.iconRadio',
+  podcast: 'tabModal.iconPodcast',
+  book: 'tabModal.iconBook',
+  newspaper: 'tabModal.iconNews',
+  trophy: 'tabModal.iconTrophy',
+  star: 'tabModal.iconStar',
+  heart: 'tabModal.iconHeart',
+  headphones: 'tabModal.iconHeadphones',
+  disc: 'tabModal.iconDisc',
+  camera: 'tabModal.iconCamera',
+  mic: 'tabModal.iconMic',
+  joystick: 'tabModal.iconJoystick',
+  rocket: 'tabModal.iconRocket',
+  library: 'tabModal.iconLibrary',
+};
+
+export const TabModal: React.FC<TabModalProps> = ({ open, editing, initialFocus = 'name', onClose, onSave, onSaveEdit }) => {
   const t = useT();
   const [name, setName] = useState('');
-  const [icon, setIcon] = useState<TabItem['icon']>('folder');
+  const [icon, setIcon] = useState<TabIcon>('folder');
   const [kind, setKind] = useState<TabKind>('library');
 
   useEffect(() => {
     if (open) {
-      setName('');
-      setIcon('folder');
-      setKind('library');
+      setName(editing?.name ?? '');
+      setIcon(editing?.icon ?? 'folder');
+      setKind(editing?.kind ?? 'library');
     }
-  }, [open]);
+  }, [open, editing]);
 
   if (!open) return null;
 
@@ -103,7 +139,7 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="dialog-card small" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="dialog-header">
-          <h3>{t('tabModal.title')}</h3>
+          <h3>{editing ? t('tabModal.editTitle') : t('tabModal.title')}</h3>
           <button type="button" className="close-x-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -112,15 +148,19 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
           onSubmit={(e) => {
             e.preventDefault();
             if (!name.trim()) return;
-            onSave(
-              name.trim(),
-              kind === 'iptv' && icon === 'folder'
-                ? 'antenna'
-                : kind === 'web' && icon === 'folder'
-                  ? 'globe'
-                  : icon,
-              kind
-            );
+            if (editing) {
+              onSaveEdit?.(name.trim(), icon);
+            } else {
+              onSave(
+                name.trim(),
+                kind === 'iptv' && icon === 'folder'
+                  ? 'antenna'
+                  : kind === 'web' && icon === 'folder'
+                    ? 'globe'
+                    : icon,
+                kind
+              );
+            }
             onClose();
           }}
         >
@@ -128,49 +168,59 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
             <label>{t('tabModal.name')}</label>
             <input
               type="text"
-              autoFocus
+              autoFocus={initialFocus === 'name'}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('tabModal.namePlaceholder')}
             />
           </div>
-          <div className="form-field">
-            <label>{t('tabModal.type')}</label>
-            <select
-              className="ubuntu-select full"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as TabKind)}
-            >
-              <option value="library">{t('tabModal.typeLibrary')}</option>
-              <option value="iptv">{t('tabModal.typeIptv')}</option>
-              <option value="web">{t('tabModal.typeWeb')}</option>
-            </select>
-            {kind === 'iptv' && <p className="form-hint">{t('tabModal.typeIptvHint')}</p>}
-            {kind === 'web' && <p className="form-hint">{t('tabModal.typeWebHint')}</p>}
-          </div>
+          {!editing && (
+            <div className="form-field">
+              <label>{t('tabModal.type')}</label>
+              <select
+                className="ubuntu-select full"
+                value={kind}
+                onChange={(e) => setKind(e.target.value as TabKind)}
+              >
+                <option value="library">{t('tabModal.typeLibrary')}</option>
+                <option value="iptv">{t('tabModal.typeIptv')}</option>
+                <option value="web">{t('tabModal.typeWeb')}</option>
+              </select>
+              {kind === 'iptv' && <p className="form-hint">{t('tabModal.typeIptvHint')}</p>}
+              {kind === 'web' && <p className="form-hint">{t('tabModal.typeWebHint')}</p>}
+            </div>
+          )}
           <div className="form-field">
             <label>{t('tabModal.icon')}</label>
-            <select
-              className="ubuntu-select full"
-              value={icon}
-              onChange={(e) => setIcon(e.target.value as TabItem['icon'])}
-            >
-              <option value="folder">{t('tabModal.iconFolder')}</option>
-              <option value="gamepad">{t('tabModal.iconGames')}</option>
-              <option value="film">{t('tabModal.iconMovies')}</option>
-              <option value="tv">{t('tabModal.iconShows')}</option>
-              <option value="music">{t('tabModal.iconMusic')}</option>
-              <option value="antenna">{t('tabModal.iconIptv')}</option>
-              <option value="globe">{t('tabModal.iconWeb')}</option>
-              <option value="sparkles">{t('tabModal.iconSpecial')}</option>
-            </select>
+            <div className="tab-icon-grid" role="radiogroup" aria-label={t('tabModal.icon')}>
+              {TAB_ICONS.map((candidate) => {
+                const Icon = TAB_ICON_COMPONENTS[candidate];
+                const selected = icon === candidate;
+                return (
+                  <button
+                    key={candidate}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-tab-icon={candidate}
+                    className={`tab-icon-choice ${selected ? 'selected' : ''}`}
+                    autoFocus={initialFocus === 'icon' && selected}
+                    title={t(TAB_ICON_LABEL_KEYS[candidate])}
+                    aria-label={t(TAB_ICON_LABEL_KEYS[candidate])}
+                    onClick={() => setIcon(candidate)}
+                  >
+                    <Icon size={19} />
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="dialog-footer">
             <button type="button" className="ubuntu-btn" onClick={onClose}>
               {t('common.cancel')}
             </button>
             <button type="submit" className="ubuntu-btn primary" disabled={!name.trim()}>
-              {t('tabModal.create')}
+              {editing ? t('common.saveChanges') : t('tabModal.create')}
             </button>
           </div>
         </form>

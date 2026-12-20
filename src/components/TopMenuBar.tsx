@@ -25,6 +25,8 @@ interface TopMenuBarProps {
   onChangeCardSize: (size: CardSize) => void;
   onToggleBadges: () => void;
   onOpenSettings: (tab: 'display' | 'audio' | 'about') => void;
+  /** Reports dropdown open state so the web view can yield the screen. */
+  onMenuOpenChange?: (open: boolean) => void;
   onAddItem: () => void;
   onAddSubsection: () => void;
   onAddTab: () => void;
@@ -50,6 +52,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onChangeCardSize,
   onToggleBadges,
   onOpenSettings,
+  onMenuOpenChange,
   onAddItem,
   onAddSubsection,
   onAddTab,
@@ -76,6 +79,13 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   const toggleMenu = (menu: Exclude<OpenMenu, null>) => {
     setOpenMenu((prev) => (prev === menu ? null : menu));
   };
+
+  // Dropdowns hang over the content area, where the native web view
+  // would paint over them — report open state as an overlay.
+  useEffect(() => {
+    onMenuOpenChange?.(openMenu !== null);
+  }, [openMenu, onMenuOpenChange]);
+  useEffect(() => () => onMenuOpenChange?.(false), [onMenuOpenChange]);
 
   return (
     <header className="top-menubar" ref={barRef}>

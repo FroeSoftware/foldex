@@ -590,6 +590,12 @@ let webViewBookmarkId: string | null = null;
 let webViewBookmarkTitle = '';
 let webViewBounds: Electron.Rectangle = { x: 0, y: 0, width: 0, height: 0 };
 let webViewDestroyedCount = 0;
+/**
+ * True while an app overlay (settings, modal, menu) needs the screen.
+ * The native view paints over the renderer, so it is hidden — never
+ * destroyed — and restored with its page state intact afterwards.
+ */
+let webViewOverlayHidden = false;
 let webViewFullscreen = false;
 let webViewPrevBounds: Electron.Rectangle | null = null;
 let webViewPrevWindowFullscreen = false;
@@ -602,6 +608,7 @@ function webNavState(): {
   canGoForward: boolean;
   loading: boolean;
   title: string;
+  overlayHidden: boolean;
   destroyedCount: number;
 } {
   const wc = webView?.webContents;
@@ -618,6 +625,7 @@ function webNavState(): {
       : false,
     loading: alive ? wc!.isLoading() : false,
     title: (alive ? wc!.getTitle() : '') || webViewBookmarkTitle,
+    overlayHidden: alive ? webViewOverlayHidden : false,
     destroyedCount: webViewDestroyedCount,
   };
 }
@@ -638,6 +646,28 @@ function applyWebViewBounds(): void {
   webView.setBounds(webViewBounds);
 }
 
+/**
+ * Yield the screen to an app overlay without unloading the page:
+ * setVisible(false) keeps the webContents (scroll, form state,
+ * playing media) alive; the renderer underneath becomes visible and
+ * clickable. Restoring re-shows the same view at the same bounds.
+ */
+function setWebViewOverlayHidden(hidden: boolean): boolean {
+  webViewOverlayHidden = hidden;
+  if (webView && !webView.webContents.isDestroyed()) {
+    webView.setVisible(!hidden);
+    if (!hidden) {
+      applyWebViewBounds();
+      webView.webContents.focus();
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      // Keyboard input belongs to the overlay while it is up.
+      mainWindow.webContents.focus();
+    }
+  }
+  sendWebNavState();
+  return webViewOverlayHidden;
+}
+
 function destroyWebView(): void {
   if (!webView) return;
   const view = webView;
@@ -648,6 +678,7 @@ function destroyWebView(): void {
     mainWindow.setFullScreen(webViewPrevWindowFullscreen);
   }
   webViewFullscreen = false;
+  webViewOverlayHidden = false;
   webViewPrevBounds = null;
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
@@ -824,6 +855,9 @@ function openWebBookmark(tabId: unknown, bookmarkId: unknown): { ok: boolean; er
 
   mainWindow.contentView.addChildView(view);
   applyWebViewBounds();
+  // An overlay may already be up (e.g. a toast-triggered modal race);
+  // honor it from the first frame.
+  if (webViewOverlayHidden) view.setVisible(false);
   void wc.loadURL(url).catch(() => {
     // Load failures surface through did-fail-load / nav state.
   });
@@ -1894,6 +1928,15 @@ function registerIpcHandlers(): void {
   });
 
   handleMain(
+    'nassau:web-set-overlay-hidden',
+    { ok: false, hidden: false },
+    async (_event, hidden: unknown) => {
+      if (typeof hidden !== 'boolean') return { ok: false, hidden: webViewOverlayHidden };
+      return { ok: true, hidden: setWebViewOverlayHidden(hidden) };
+    }
+  );
+
+  handleMain(
     'nassau:web-get-state',
     {
       active: false,
@@ -1902,6 +1945,7 @@ function registerIpcHandlers(): void {
       canGoForward: false,
       loading: false,
       title: '',
+      overlayHidden: false,
       destroyedCount: 0,
     },
     async () => webNavState()
