@@ -76,28 +76,29 @@ function statusRank(status: string): number {
 }
 
 /**
- * Pick the external player the remote should drive:
- * 1. the player whose current file is the one Nassau last launched,
- * 2. a Playing player (preferring one that can pause),
- * 3. a Paused player that can play.
+ * Pick the external player the remote should drive. Tightened
+ * (user's pick, 2026-12-20: "only Nassau-launched players count"):
+ * ONLY a player whose current file is the one Nassau last launched
+ * externally qualifies — Playing or Paused (a Paused match can be
+ * resumed from the remote). Any other player (background Spotify, a
+ * browser tab) is never a routing target and never defeats the
+ * game handoff; it stays controllable by trackpad/system keys
+ * while system input is live, just not by the playback buttons.
+ * A Stopped match is not a target: nothing to resume.
  */
 export function selectMprisTarget(
   players: MprisPlayerInfo[],
   lastLaunch?: LastExternalLaunch | null
 ): MprisPlayerInfo | null {
-  if (lastLaunch) {
-    const matches = players
-      .filter((p) => matchesLaunch(p, lastLaunch))
-      .sort((a, b) => statusRank(a.playbackStatus) - statusRank(b.playbackStatus));
-    if (matches.length > 0) return matches[0];
-  }
-  const playing = players.filter((p) => p.playbackStatus === 'Playing');
-  if (playing.length > 0) {
-    return playing.find((p) => p.canPause) ?? playing[0];
-  }
-  const paused = players.filter((p) => p.playbackStatus === 'Paused' && p.canPlay);
-  if (paused.length > 0) return paused[0];
-  return null;
+  if (!lastLaunch) return null;
+  const matches = players
+    .filter(
+      (p) =>
+        matchesLaunch(p, lastLaunch) &&
+        (p.playbackStatus === 'Playing' || p.playbackStatus === 'Paused')
+    )
+    .sort((a, b) => statusRank(a.playbackStatus) - statusRank(b.playbackStatus));
+  return matches[0] ?? null;
 }
 
 function strProp(value: unknown): string | undefined {

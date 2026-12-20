@@ -75,6 +75,12 @@ import {
 import { createSystemInput } from './systemInput';
 import { decideTvRouting } from './tvRouting';
 import {
+  decodeRestoreToken,
+  encodeRestoreToken,
+  type StoredRestoreToken,
+  type TokenCrypto,
+} from './tokenCrypto';
+import {
   adjustSystemVolume,
   getSystemVolume,
   toggleSystemMute,
@@ -2127,9 +2133,24 @@ const systemInput = createSystemInput({
   log: (message) => console.log(`[tv-system-input] ${message}`),
 });
 
+/**
+ * Restore-token storage crypto: the same safeStorage keyring path
+ * IPTV credential URLs use (encryptSecret/decryptSecret). With a
+ * real keyring only the `enc:v1:` blob reaches state; without one
+ * the token rides the owner-only 0600 state file in plaintext —
+ * the documented fallback, identical to credential URLs.
+ */
+function restoreTokenCrypto(): TokenCrypto {
+  return {
+    available: encryptionAvailable(),
+    encrypt: encryptSecret,
+    decrypt: decryptSecret,
+  };
+}
+
 /** Main is authoritative for tvRemoteSystem in state, like tvRemote. */
 function authoritativeTvRemoteSystem(): StateRecord {
-  return portalRestoreToken ? { portalRestoreToken } : {};
+  return encodeRestoreToken(portalRestoreToken, restoreTokenCrypto()) as StateRecord;
 }
 
 function persistTvRemoteSystem(): void {
@@ -2776,7 +2797,13 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
 
 function registerIpcHandlers(): void {
   handleMain('nassau:load-state', null, async () => {
-    return loadStateFromDisk();
+    const state = loadStateFromDisk();
+    if (!state) return state;
+    // The portal restore token (even encrypted) never reaches the
+    // renderer: main is its only consumer, and saves re-attach it
+    // authoritatively in saveStateToDisk.
+    const { tvRemoteSystem: _stripped, ...rendererState } = state;
+    return rendererState;
   });
 
   handleMain('nassau:save-state', { ok: false }, async (_event, state: unknown) => {
@@ -3605,11 +3632,14 @@ app.whenReady().then(async () => {
     const savedDevices = Array.isArray(savedRemote?.devices) ? savedRemote.devices : [];
     tvRemote.pairing.devices = savedDevices as typeof tvRemote.pairing.devices;
     tvRemoteEnabled = savedRemote?.enabled === true;
-    const savedSystem = bootState?.tvRemoteSystem as StateRecord | undefined;
-    portalRestoreToken =
-      typeof savedSystem?.portalRestoreToken === 'string'
-        ? savedSystem.portalRestoreToken
-        : null;
+    const savedSystem = bootState?.tvRemoteSystem as StoredRestoreToken | undefined;
+    const decoded = decodeRestoreToken(savedSystem, restoreTokenCrypto());
+    portalRestoreToken = decoded.token;
+    if (decoded.migrated) {
+      // Legacy plaintext token + keyring present: re-persist now so
+      // the plaintext field is replaced by the encrypted blob.
+      persistTvRemoteSystem();
+    }
     if (tvRemoteEnabled) {
       try {
         await tvRemote.start(TV_REMOTE_PORT);

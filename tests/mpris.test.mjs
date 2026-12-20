@@ -53,25 +53,40 @@ check('launched-file match works through encoded suffixes', () => {
   assert.equal(selectMprisTarget([vlc], launch), vlc);
 });
 
-check('Playing beats Paused when no launch matches', () => {
-  const paused = player({ busName: 'a', playbackStatus: 'Paused' });
-  const playing = player({ busName: 'b', playbackStatus: 'Playing' });
-  assert.equal(selectMprisTarget([paused, playing], null), playing);
-  assert.equal(selectMprisTarget([paused, playing], { path: '/elsewhere.mkv', at: 1 }), playing);
+check('non-matching Playing player is never a routing target', () => {
+  const spotify = player({
+    busName: 'org.mpris.MediaPlayer2.spotify',
+    playbackStatus: 'Playing',
+    url: 'https://open.spotify.com/track/abc',
+  });
+  const paused = player({ busName: 'a', playbackStatus: 'Paused', url: 'file:///media/song.mp3' });
+  assert.equal(selectMprisTarget([spotify, paused], null), null);
+  assert.equal(selectMprisTarget([spotify, paused], launch), null);
+  assert.equal(selectMprisTarget([spotify], { path: '/elsewhere.mkv', at: 1 }), null);
 });
 
-check('Playing prefers a player that can pause', () => {
-  const noPause = player({ busName: 'a', playbackStatus: 'Playing', canPause: false });
-  const canPause = player({ busName: 'b', playbackStatus: 'Playing', canPause: true });
-  assert.equal(selectMprisTarget([noPause, canPause], null), canPause);
+check('launch-matched Paused player is targeted (remote can resume it)', () => {
+  const vlc = player({
+    busName: 'org.mpris.MediaPlayer2.vlc',
+    playbackStatus: 'Paused',
+    url: 'file:///media/My%20Movie.mkv',
+  });
+  assert.equal(selectMprisTarget([vlc], launch), vlc);
 });
 
-check('Paused with canPlay is the fallback; Stopped never qualifies', () => {
-  const paused = player({ busName: 'a', playbackStatus: 'Paused', canPlay: true });
-  const stopped = player({ busName: 'b', playbackStatus: 'Stopped' });
-  assert.equal(selectMprisTarget([stopped, paused], null), paused);
-  const pausedNoPlay = player({ busName: 'c', playbackStatus: 'Paused', canPlay: false });
-  assert.equal(selectMprisTarget([stopped, pausedNoPlay], null), null);
+check('launch-matched Stopped player is not a target', () => {
+  const vlc = player({
+    busName: 'org.mpris.MediaPlayer2.vlc',
+    playbackStatus: 'Stopped',
+    url: 'file:///media/My%20Movie.mkv',
+  });
+  assert.equal(selectMprisTarget([vlc], launch), null);
+});
+
+check('matched Playing preferred over matched Paused', () => {
+  const paused = player({ busName: 'a', playbackStatus: 'Paused', url: 'file:///media/My%20Movie.mkv' });
+  const playing = player({ busName: 'b', playbackStatus: 'Playing', url: 'file:///media/My%20Movie.mkv' });
+  assert.equal(selectMprisTarget([paused, playing], launch), playing);
 });
 
 check('no players means no target', () => {

@@ -299,7 +299,7 @@ export interface NassauState {
    * xdg-desktop-portal RemoteDesktop restore token, so repeat
    * sessions skip the consent dialog.
    */
-  tvRemoteSystem?: { portalRestoreToken?: string };
+  tvRemoteSystem?: { portalRestoreToken?: string; portalRestoreTokenEnc?: string };
 }
 
 /** One paired phone for the TV Remote. Only the token hash persists. */

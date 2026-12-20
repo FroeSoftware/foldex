@@ -33,7 +33,17 @@ check('TV mode, game front: quiet, everything off', () => {
   assert.equal(r.mprisRouting, false);
 });
 
-check('game flag but MPRIS Playing: front app is media, stays live', () => {
+check('game + background music (no launch-matched player): still quiet', () => {
+  // Background Spotify Playing never reaches routing as mprisPlaying:
+  // selectMprisTarget only returns launch-matched players, so main
+  // passes mprisPlaying=false here. The handoff must hold.
+  const r = decideTvRouting({ ...base, gameActive: true, mprisPlaying: false, nassauFocused: false });
+  assert.equal(r.quiet, true);
+  assert.equal(r.systemInput, false);
+  assert.equal(r.mprisRouting, false);
+});
+
+check('game flag but launch-matched MPRIS Playing: front app is media, stays live', () => {
   const r = decideTvRouting({
     ...base,
     gameActive: true,

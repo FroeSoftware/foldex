@@ -9,18 +9,25 @@
  *
  * While a game Nassau launched is in front, the phone goes quiet
  * except Home: no pointer, no keys, no D-pad system keys, no
- * play/pause/fullscreen routing, and volume/mute quiet too. An
- * MPRIS player reporting Playing means the front app is media, not
- * a game, so the phone stays live. Nassau regaining focus also ends
- * the handoff (the focus event clears the game flag in main; this
- * function treats focused Nassau as never quiet as a second guard).
+ * play/pause/fullscreen routing, and volume/mute quiet too. Only a
+ * launch-matched MPRIS player reporting Playing (the file Nassau
+ * itself opened, still playing) means the front app is media, not
+ * a game, so the phone stays live — background music from any
+ * other player never defeats the handoff (tightened 2026-12-20).
+ * Nassau regaining focus also ends the handoff (the focus event
+ * clears the game flag in main; this function treats focused
+ * Nassau as never quiet as a second guard).
  */
 
 export interface TvRoutingInput {
   tvMode: boolean;
   /** A game Nassau launched (Steam/.exe/emulator) is believed front. */
   gameActive: boolean;
-  /** An MPRIS target currently reports PlaybackStatus Playing. */
+  /**
+   * The launch-matched MPRIS target (file Nassau last opened)
+   * currently reports PlaybackStatus Playing. Non-matching players
+   * never set this — see selectMprisTarget.
+   */
   mprisPlaying: boolean;
   /** The main or player window currently has focus. */
   nassauFocused: boolean;

@@ -526,6 +526,8 @@ function validateTvRemote(raw: unknown): Json | null {
 }
 
 const MAX_RESTORE_TOKEN_LEN = 512;
+/** Encrypted restore-token blob cap (base64 of a ≤512-char token + overhead). */
+const MAX_RESTORE_TOKEN_ENC_LEN = 4096;
 
 /**
  * TV Remote system-input state: the xdg-desktop-portal RemoteDesktop
@@ -535,6 +537,21 @@ const MAX_RESTORE_TOKEN_LEN = 512;
  */
 function validateTvRemoteSystem(raw: unknown): Json | null {
   if (!isRecord(raw)) return null;
+  // Encrypted form wins when present and well-shaped; a malformed
+  // blob is dropped here, an undecryptable one at load (main) —
+  // either way the result is "no token", never a crash.
+  const enc = raw.portalRestoreTokenEnc;
+  if (typeof enc === 'string') {
+    if (
+      enc.startsWith('enc:v1:') &&
+      enc.length > 'enc:v1:'.length &&
+      enc.length <= MAX_RESTORE_TOKEN_ENC_LEN &&
+      /^[A-Za-z0-9+/=]+$/.test(enc.slice('enc:v1:'.length))
+    ) {
+      return { portalRestoreTokenEnc: enc };
+    }
+    return {};
+  }
   const token = raw.portalRestoreToken;
   if (typeof token !== 'string') return {};
   if (token.length === 0 || token.length > MAX_RESTORE_TOKEN_LEN) return {};
