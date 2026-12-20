@@ -31,16 +31,28 @@ export type SourceType =
   | 'channel'
   | 'custom';
 
-export type TabKind = 'library' | 'iptv';
+export type TabKind = 'library' | 'iptv' | 'web';
 
 export interface TabItem {
   id: string;
   name: string;
-  icon: 'gamepad' | 'film' | 'tv' | 'music' | 'folder' | 'sparkles' | 'antenna';
-  /** 'library' (default) or 'iptv' — IPTV tabs hold live channels. */
+  icon: 'gamepad' | 'film' | 'tv' | 'music' | 'folder' | 'sparkles' | 'antenna' | 'globe';
+  /** 'library' (default), 'iptv' (live channels), or 'web' (bookmarked sites). */
   kind?: TabKind;
   /** IPTV tabs: true once default channels were auto-loaded for this tab. */
   defaultsLoaded?: boolean;
+}
+
+/** One bookmarked site in a Web tab, opened in the embedded web view. */
+export interface WebBookmark {
+  id: string;
+  tabId: string;
+  /** Manual title the user typed when adding the bookmark. */
+  title: string;
+  /** http/https URL (validated in the main process on load/save). */
+  url: string;
+  order: number;
+  createdAt: number;
 }
 
 export interface SubsectionItem {
@@ -207,6 +219,8 @@ export interface NassauState {
   emulatorDefaults?: Record<string, string>;
   /** Add documented fullscreen flags to emulator launch commands. */
   launchFullscreen?: boolean;
+  /** Bookmarked sites for Web tabs (Web tabs are user-created, never seeded). */
+  webBookmarks?: WebBookmark[];
   /** True once the built-in IPTV tab has been seeded (so deleting it sticks). */
   iptvSeeded?: boolean;
   /**
@@ -464,6 +478,28 @@ declare global {
         iconSha256: string | null;
         overrideActive: boolean;
       }>;
+      /** Open a web bookmark in the embedded view (ids only; main resolves the URL). */
+      webOpen: (payload: { tabId: string; bookmarkId: string }) => Promise<{
+        ok: boolean;
+        error?: string;
+      }>;
+      /** Destroy the embedded web view (site unloads completely). */
+      webClose: () => Promise<{ ok: boolean }>;
+      /** Position the embedded web view over the renderer's content area. */
+      webSetBounds: (bounds: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => Promise<{ ok: boolean }>;
+      webBack: () => Promise<{ ok: boolean }>;
+      webForward: () => Promise<{ ok: boolean }>;
+      /** Read the embedded view's navigation state. */
+      webGetState: () => Promise<WebNavState>;
+      /** Subscribe to navigation-state changes from the embedded view. */
+      onWebNavState: (cb: (state: WebNavState) => void) => () => void;
+      /** Subscribe to web-download completion/failure notices from main. */
+      onWebDownload: (cb: (event: WebDownloadEvent) => void) => () => void;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {
@@ -483,6 +519,26 @@ declare global {
       onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => () => void;
     };
   }
+}
+
+/** Navigation state of the embedded web view, reported by main. */
+export interface WebNavState {
+  active: boolean;
+  bookmarkId: string | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  /** Current page title (falls back to the bookmark title). */
+  title: string;
+  /** Views destroyed since launch — unload evidence for tests. */
+  destroyedCount: number;
+}
+
+/** A download from an embedded web site finished (saved or failed). */
+export interface WebDownloadEvent {
+  status: 'completed' | 'failed';
+  /** Final on-disk filename (after collision suffixing). */
+  filename: string;
 }
 
 /** Payload handed to the standalone IPTV player window. */

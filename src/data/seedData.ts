@@ -36,6 +36,9 @@ export function createInitialState(): NassauState {
       { id: 'iptv', name: 'IPTV', icon: 'antenna', kind: 'iptv' },
     ],
     iptvSeeded: true,
+    // Web sections are never seeded: users add one manually via
+    // New Tab -> Section Type -> Web.
+    webBookmarks: [],
     subsections: [
       {
         id: 'sub-dark-souls',

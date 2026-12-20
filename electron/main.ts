@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell, WebContentsView } from 'electron';
 import * as crypto from 'node:crypto';
 import * as dns from 'node:dns';
 import * as fs from 'node:fs';
@@ -54,6 +54,8 @@ import {
   normalizeIconVariant,
   type IconVariant,
 } from './iconVariant';
+import { partitionForBookmark, validateWebUrl } from './webBookmarks';
+import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
@@ -574,6 +576,262 @@ function openPlayerWindow(payload: PlayerPayload): void {
   loadRendererPage(playerWindow, 'player.html');
 }
 
+/* --- Embedded web view (Web sections) ---
+ * A bookmarked site loads in a sandboxed WebContentsView laid over
+ * the renderer's content area. The view has no preload and no bridge
+ * to Nassau internals; navigation is confined to http/https inside
+ * the view, popups and downloads are denied, and each bookmark gets
+ * its own persistent session partition so site logins survive the
+ * view being destroyed. Clicking away destroys the view outright —
+ * nothing keeps running in the background.
+ */
+let webView: WebContentsView | null = null;
+let webViewBookmarkId: string | null = null;
+let webViewBookmarkTitle = '';
+let webViewBounds: Electron.Rectangle = { x: 0, y: 0, width: 0, height: 0 };
+let webViewDestroyedCount = 0;
+let webViewFullscreen = false;
+let webViewPrevBounds: Electron.Rectangle | null = null;
+let webViewPrevWindowFullscreen = false;
+const hardenedWebPartitions = new Set<string>();
+
+function webNavState(): {
+  active: boolean;
+  bookmarkId: string | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  title: string;
+  destroyedCount: number;
+} {
+  const wc = webView?.webContents;
+  const alive = Boolean(wc && !wc.isDestroyed());
+  return {
+    active: alive,
+    bookmarkId: alive ? webViewBookmarkId : null,
+    // Derived from the history index, not canGoBack(): in this
+    // Electron build canGoBack() reported false with 2 entries
+    // present (verified against renderer history.length).
+    canGoBack: alive ? wc!.navigationHistory.getActiveIndex() > 0 : false,
+    canGoForward: alive
+      ? wc!.navigationHistory.getActiveIndex() < wc!.navigationHistory.length() - 1
+      : false,
+    loading: alive ? wc!.isLoading() : false,
+    title: (alive ? wc!.getTitle() : '') || webViewBookmarkTitle,
+    destroyedCount: webViewDestroyedCount,
+  };
+}
+
+function sendWebNavState(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nassau:web-nav-state', webNavState());
+  }
+}
+
+function applyWebViewBounds(): void {
+  if (!webView || !mainWindow || mainWindow.isDestroyed()) return;
+  if (webViewFullscreen) {
+    const [width, height] = mainWindow.getContentSize();
+    webView.setBounds({ x: 0, y: 0, width, height });
+    return;
+  }
+  webView.setBounds(webViewBounds);
+}
+
+function destroyWebView(): void {
+  if (!webView) return;
+  const view = webView;
+  webView = null;
+  webViewBookmarkId = null;
+  webViewBookmarkTitle = '';
+  if (webViewFullscreen && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setFullScreen(webViewPrevWindowFullscreen);
+  }
+  webViewFullscreen = false;
+  webViewPrevBounds = null;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.contentView.removeChildView(view);
+    } catch {
+      // View already detached (window tearing down).
+    }
+  }
+  if (!view.webContents.isDestroyed()) view.webContents.close();
+  webViewDestroyedCount += 1;
+  sendWebNavState();
+}
+
+/** Save paths reserved by in-flight downloads, so two simultaneous
+ * same-name downloads cannot pick the same target. */
+const reservedDownloads = new Set<string>();
+
+function downloadsDir(): string {
+  let dir: string;
+  try {
+    dir = app.getPath('downloads');
+    // Without XDG user-dirs configured, Electron reports the home
+    // directory itself; downloads still belong in ~/Downloads.
+    if (path.resolve(dir) === path.resolve(os.homedir())) {
+      dir = path.join(os.homedir(), 'Downloads');
+    }
+  } catch {
+    dir = path.join(os.homedir(), 'Downloads');
+  }
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // If the folder cannot be created the download will fail and the
+    // user gets the failure notice.
+  }
+  return dir;
+}
+
+function sendWebDownload(event: { status: 'completed' | 'failed'; filename: string }): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nassau:web-download', event);
+  }
+}
+
+function hardenWebSession(partition: string): void {
+  if (hardenedWebPartitions.has(partition)) return;
+  hardenedWebPartitions.add(partition);
+  const ses = session.fromPartition(partition);
+  // Sites get no mic/camera/geolocation/notifications. Fullscreen is
+  // allowed for the embedded view only, so video sites can expand.
+  ses.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(
+      permission === 'fullscreen' &&
+        Boolean(webView && !webView.webContents.isDestroyed() && contents === webView.webContents)
+    );
+  });
+  ses.setPermissionCheckHandler(
+    (contents, permission) =>
+      permission === 'fullscreen' &&
+      Boolean(
+        contents && webView && !webView.webContents.isDestroyed() && contents === webView.webContents
+      )
+  );
+  // Downloads save to the user's Downloads folder with a completion
+  // notice. The filename is sanitized and collision-suffixed, so a
+  // site can neither escape the folder nor overwrite existing files.
+  ses.on('will-download', (_event, item) => {
+    const dir = downloadsDir();
+    const target = uniqueDownloadPath(
+      dir,
+      sanitizeDownloadFilename(item.getFilename()),
+      (candidate) => reservedDownloads.has(candidate) || fs.existsSync(candidate)
+    );
+    reservedDownloads.add(target);
+    item.setSavePath(target);
+    item.once('done', (_doneEvent, state) => {
+      reservedDownloads.delete(target);
+      sendWebDownload({
+        status: state === 'completed' ? 'completed' : 'failed',
+        filename: path.basename(target),
+      });
+    });
+  });
+}
+
+function openWebBookmark(tabId: unknown, bookmarkId: unknown): { ok: boolean; error?: string } {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'No window.' };
+  if (typeof tabId !== 'string' || typeof bookmarkId !== 'string') {
+    return { ok: false, error: 'Invalid bookmark.' };
+  }
+  // Main-authoritative: the renderer sends ids only. The URL comes
+  // from validated state and is re-checked here.
+  const state = currentState();
+  const tabs = Array.isArray(state?.tabs) ? (state.tabs as StateRecord[]) : [];
+  const tab = tabs.find((t) => t.id === tabId);
+  if (!tab || tab.kind !== 'web') return { ok: false, error: 'Not a web section.' };
+  const bookmarks = Array.isArray(state?.webBookmarks)
+    ? (state.webBookmarks as StateRecord[])
+    : [];
+  const bookmark = bookmarks.find((b) => b.id === bookmarkId && b.tabId === tabId);
+  const url = bookmark ? validateWebUrl(bookmark.url) : null;
+  if (!bookmark || !url) return { ok: false, error: 'Bookmark not found.' };
+
+  destroyWebView();
+
+  const partition = partitionForBookmark(bookmarkId);
+  hardenWebSession(partition);
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      devTools: false,
+      // No preload: web content gets no bridge to Nassau internals.
+    },
+  });
+  webView = view;
+  webViewBookmarkId = bookmarkId;
+  webViewBookmarkTitle = typeof bookmark.title === 'string' ? bookmark.title : '';
+
+  const wc = view.webContents;
+  // Present as the underlying Chromium, not as Electron: several
+  // sites gate features (or sign-in) on the Electron UA token.
+  wc.setUserAgent(wc.getUserAgent().replace(/\sElectron\/[\d.]+/, ''));
+
+  // Popups are denied: a bookmark opens one site in one view.
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  // Navigation stays inside the view and on http/https.
+  const guardNavigation = (event: Electron.Event, navUrl: string) => {
+    if (navUrl === 'about:blank') return;
+    if (!parseHttpUrl(navUrl)) event.preventDefault();
+  };
+  wc.on('will-navigate', guardNavigation);
+  wc.on('will-redirect', guardNavigation);
+  wc.on('did-start-loading', sendWebNavState);
+  wc.on('did-stop-loading', sendWebNavState);
+  wc.on('did-navigate', sendWebNavState);
+  wc.on('did-navigate-in-page', sendWebNavState);
+  wc.on('page-title-updated', sendWebNavState);
+  wc.on('did-fail-load', sendWebNavState);
+  wc.on('destroyed', () => {
+    if (webView === view) {
+      webView = null;
+      webViewBookmarkId = null;
+      webViewFullscreen = false;
+    }
+    sendWebNavState();
+  });
+  // HTML5 fullscreen (a video site's own fullscreen button): expand
+  // the view over the whole window and take the window fullscreen.
+  wc.on('enter-html-full-screen', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    webViewPrevBounds = { ...webViewBounds };
+    webViewPrevWindowFullscreen = mainWindow.isFullScreen();
+    webViewFullscreen = true;
+    mainWindow.setFullScreen(true);
+    applyWebViewBounds();
+  });
+  wc.on('leave-html-full-screen', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    webViewFullscreen = false;
+    mainWindow.setFullScreen(webViewPrevWindowFullscreen);
+    if (webViewPrevBounds) webViewBounds = webViewPrevBounds;
+    webViewPrevBounds = null;
+    applyWebViewBounds();
+  });
+
+  mainWindow.contentView.addChildView(view);
+  applyWebViewBounds();
+  void wc.loadURL(url).catch(() => {
+    // Load failures surface through did-fail-load / nav state.
+  });
+  wc.focus();
+  sendWebNavState();
+  return { ok: true };
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1320,
@@ -596,7 +854,11 @@ function createWindow(): BrowserWindow {
   Menu.setApplicationMenu(null);
 
   mainWindow = win;
+  // Keep the embedded web view glued to the content area (and to the
+  // full window while a site is in HTML5 fullscreen).
+  win.on('resize', applyWebViewBounds);
   win.on('closed', () => {
+    destroyWebView();
     mainWindow = null;
     if (playerWindow && !playerWindow.isDestroyed()) playerWindow.close();
   });
@@ -1565,6 +1827,85 @@ function registerIpcHandlers(): void {
   handleMain('nassau:save-state', { ok: false }, async (_event, state: unknown) => {
     return saveStateToDisk(state);
   });
+
+  /* --- Embedded web view (Web sections) --- */
+
+  handleMain(
+    'nassau:web-open',
+    { ok: false, error: 'Unavailable.' },
+    async (_event, payload: { tabId?: unknown; bookmarkId?: unknown }) => {
+      return openWebBookmark(payload?.tabId, payload?.bookmarkId);
+    }
+  );
+
+  handleMain('nassau:web-close', { ok: false }, async () => {
+    destroyWebView();
+    return { ok: true };
+  });
+
+  handleMain(
+    'nassau:web-set-bounds',
+    { ok: false },
+    async (_event, bounds: { x?: unknown; y?: unknown; width?: unknown; height?: unknown }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+      const num = (v: unknown): number =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN;
+      const x = num(bounds?.x);
+      const y = num(bounds?.y);
+      const width = num(bounds?.width);
+      const height = num(bounds?.height);
+      if ([x, y, width, height].some((n) => Number.isNaN(n))) return { ok: false };
+      const [contentWidth, contentHeight] = mainWindow.getContentSize();
+      const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max));
+      webViewBounds = {
+        x: clamp(x, contentWidth),
+        y: clamp(y, contentHeight),
+        width: clamp(width, contentWidth),
+        height: clamp(height, contentHeight),
+      };
+      applyWebViewBounds();
+      return { ok: true };
+    }
+  );
+
+  handleMain('nassau:web-back', { ok: false }, async () => {
+    const wc = webView?.webContents;
+    if (!wc || wc.isDestroyed() || wc.navigationHistory.getActiveIndex() <= 0) {
+      return { ok: false };
+    }
+    // goToOffset, not goBack(): goBack()/canGoBack() proved to be
+    // no-ops in this Electron build (verified live against
+    // renderer history.length); offset traversal works.
+    wc.navigationHistory.goToOffset(-1);
+    return { ok: true };
+  });
+
+  handleMain('nassau:web-forward', { ok: false }, async () => {
+    const wc = webView?.webContents;
+    if (
+      !wc ||
+      wc.isDestroyed() ||
+      wc.navigationHistory.getActiveIndex() >= wc.navigationHistory.length() - 1
+    ) {
+      return { ok: false };
+    }
+    wc.navigationHistory.goToOffset(1);
+    return { ok: true };
+  });
+
+  handleMain(
+    'nassau:web-get-state',
+    {
+      active: false,
+      bookmarkId: null,
+      canGoBack: false,
+      canGoForward: false,
+      loading: false,
+      title: '',
+      destroyedCount: 0,
+    },
+    async () => webNavState()
+  );
 
   handleMain(
     'nassau:set-icon-variant',

@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { cleanDisplayText, parseHttpUrl, stripBidiControls } from './security';
+import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 
 /**
  * Schema validation for nassau-state.json (H3/L1).
@@ -20,7 +21,7 @@ const MAX_ITEMS = 100000;
 const MAX_RECENT = 100;
 const MAX_TRACKS = 1000;
 
-const TAB_ICONS = new Set(['gamepad', 'film', 'tv', 'music', 'folder', 'sparkles', 'antenna']);
+const TAB_ICONS = new Set(['gamepad', 'film', 'tv', 'music', 'folder', 'sparkles', 'antenna', 'globe']);
 const SOURCE_TYPES = new Set([
   'steam', 'emulator', 'exe', 'native', 'movie', 'show', 'music', 'channel', 'custom',
 ]);
@@ -125,7 +126,7 @@ function validateTab(raw: unknown): Json | null {
     name: displayStr(raw.name, 120) || 'Tab',
     icon: TAB_ICONS.has(raw.icon as string) ? raw.icon : 'folder',
   };
-  if (raw.kind === 'iptv' || raw.kind === 'library') tab.kind = raw.kind;
+  if (raw.kind === 'iptv' || raw.kind === 'library' || raw.kind === 'web') tab.kind = raw.kind;
   const defaultsLoaded = boolOrUndefined(raw.defaultsLoaded);
   if (defaultsLoaded !== undefined) tab.defaultsLoaded = defaultsLoaded;
   return tab;
@@ -208,6 +209,25 @@ function validateItem(raw: unknown): Json | null {
     item.channelOrigin = raw.channelOrigin;
   }
   return item;
+}
+
+function validateWebBookmark(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const id = idStr(raw.id);
+  const tabId = idStr(raw.tabId);
+  if (!id || !tabId) return null;
+  // Only http/https bookmarks survive; a crafted state must not plant
+  // a file:// or javascript: navigation in the embedded web view.
+  const url = validateWebUrl(raw.url);
+  if (!url) return null;
+  return {
+    id,
+    tabId,
+    title: displayStr(raw.title, 200) || 'Site',
+    url,
+    order: finiteNumber(raw.order, 0),
+    createdAt: finiteNumber(raw.createdAt, 0, 0),
+  };
 }
 
 function validateDisplay(raw: unknown): Json {
@@ -364,6 +384,20 @@ export function validateState(raw: unknown): Json | null {
     }
   }
 
+  const webBookmarks: Json[] = [];
+  const webBookmarkIds = new Set<string>();
+  if (Array.isArray(raw.webBookmarks)) {
+    for (const b of raw.webBookmarks.slice(0, MAX_WEB_BOOKMARKS)) {
+      const bookmark = validateWebBookmark(b);
+      if (!bookmark || webBookmarkIds.has(bookmark.id as string)) continue;
+      // Bookmarks belong to web tabs only; orphans are dropped.
+      const owner = tabs.find((t) => t.id === bookmark.tabId);
+      if (!owner || owner.kind !== 'web') continue;
+      webBookmarkIds.add(bookmark.id as string);
+      webBookmarks.push(bookmark);
+    }
+  }
+
   const emulatorDefaults: Record<string, string> = {};
   if (isRecord(raw.emulatorDefaults)) {
     for (const [k, v] of Object.entries(raw.emulatorDefaults).slice(0, 200)) {
@@ -394,6 +428,7 @@ export function validateState(raw: unknown): Json | null {
     trim: validateTrim(raw.trim),
     audio: validateAudio(raw.audio),
   };
+  state.webBookmarks = webBookmarks;
   if (Object.keys(emulatorDefaults).length > 0) state.emulatorDefaults = emulatorDefaults;
   const fullscreen = boolOrUndefined(raw.launchFullscreen);
   if (fullscreen !== undefined) state.launchFullscreen = fullscreen;
