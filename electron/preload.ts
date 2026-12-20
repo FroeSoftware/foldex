@@ -84,6 +84,8 @@ contextBridge.exposeInMainWorld('nassau', {
     ipcRenderer.invoke('nassau:web-set-bounds', bounds),
   webBack: () => ipcRenderer.invoke('nassau:web-back'),
   webForward: () => ipcRenderer.invoke('nassau:web-forward'),
+  webSetOverlayHidden: (hidden: boolean) =>
+    ipcRenderer.invoke('nassau:web-set-overlay-hidden', hidden),
   webGetState: () => ipcRenderer.invoke('nassau:web-get-state'),
   onWebNavState: (cb: (state: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);

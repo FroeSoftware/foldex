@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createInitialState } from './data/seedData';
 import {
   DEFAULT_ICON_VARIANT,
+  defaultTabIcon,
   DisplaySettings,
   FileResolutionInfo,
   isIconVariant,
+  isTabIcon,
+  TabIcon,
   NassauState,
   IptvChannelInfo,
   IptvHealthMap,
@@ -49,6 +52,8 @@ import {
   streamUrlKey,
 } from './utils/m3u';
 import { sanitizeLogoUrl } from './utils/urlSafety';
+import { DropPosition, moveTabBy, moveTabRelative } from './utils/tabOrder';
+import { isOverlayOpen } from './utils/overlay';
 import { runHealthChecks } from './utils/iptvEngine';
 
 function reorderByIds<T extends { id: string; order: number }>(
@@ -150,6 +155,10 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'display' | 'audio' | 'about'>('display');
   const [tabModalOpen, setTabModalOpen] = useState(false);
+  const [editingTab, setEditingTab] = useState<TabItem | null>(null);
+  const [editingTabFocus, setEditingTabFocus] = useState<'name' | 'icon'>('name');
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const [sidebarMenuOpen, setSidebarMenuOpen] = useState(false);
   const [subModalOpen, setSubModalOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<SubsectionItem | null>(null);
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -190,6 +199,7 @@ export const App: React.FC = () => {
           const migratedTabs: TabItem[] = saved.tabs.map((tab) => ({
             ...tab,
             kind: tab.kind ?? 'library',
+            icon: isTabIcon(tab.icon) ? tab.icon : defaultTabIcon(tab.kind),
           }));
           let iptvSeeded = saved.iptvSeeded === true;
           if (!iptvSeeded) {
@@ -601,7 +611,28 @@ export const App: React.FC = () => {
     }));
   };
 
-  const handleAddTab = (name: string, icon: TabItem['icon'], kind: TabKind) => {
+  const handleSaveEditTab = (name: string, icon: TabIcon) => {
+    if (!editingTab) return;
+    const tabId = editingTab.id;
+    setState((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((tab) => (tab.id === tabId ? { ...tab, name, icon } : tab)),
+    }));
+    setEditingTab(null);
+  };
+
+  const handleMoveTab = (tabId: string, delta: -1 | 1) => {
+    setState((prev) => ({ ...prev, tabs: moveTabBy(prev.tabs, tabId, delta) }));
+  };
+
+  const handleReorderTabs = (dragId: string, targetId: string, position: DropPosition) => {
+    setState((prev) => ({
+      ...prev,
+      tabs: moveTabRelative(prev.tabs, dragId, targetId, position),
+    }));
+  };
+
+  const handleAddTab = (name: string, icon: TabIcon, kind: TabKind) => {
     const newTab: TabItem = {
       id: `tab-${Date.now()}`,
       name,
@@ -1748,6 +1779,32 @@ export const App: React.FC = () => {
     '--panel-opacity': String(state.display.cardOpacity / 100),
   } as React.CSSProperties;
 
+  // The native web view paints over the renderer, so any app overlay
+  // (settings, modal, dialog, menu) hides it — without unloading the
+  // page — and closing the overlay restores it exactly as left.
+  const overlayOpen = isOverlayOpen({
+    settingsOpen,
+    tabModalOpen,
+    tabEditOpen: editingTab !== null,
+    subsectionModalOpen: subModalOpen,
+    itemModalOpen,
+    channelModalOpen,
+    playlistModalOpen,
+    bookmarkModalOpen: bookmarkModal !== null,
+    scanOpen,
+    recheckOpen,
+    confirmOpen: confirmState !== null,
+    coverConsentOpen,
+    healthConsentOpen,
+    topMenuOpen,
+    sidebarMenuOpen,
+  });
+
+  useEffect(() => {
+    if (!activeWebBookmarkId) return;
+    void window.nassau?.webSetOverlayHidden(overlayOpen);
+  }, [overlayOpen, activeWebBookmarkId]);
+
   const bgMediaUrl = toMediaUrl(state.display.backgroundPath);
   const hasCustomBg =
     state.display.backgroundType === 'solid' ||
@@ -1813,6 +1870,7 @@ export const App: React.FC = () => {
           onChangeSortMode={(sortMode) => setState((prev) => ({ ...prev, sortMode }))}
           onChangeCardSize={(cardSize) => updateDisplay({ cardSize })}
           onToggleBadges={() => updateDisplay({ showBadges: !state.display.showBadges })}
+          onMenuOpenChange={setTopMenuOpen}
           onOpenSettings={(tab) => {
             setSettingsTab(tab);
             setSettingsOpen(true);
@@ -1850,6 +1908,13 @@ export const App: React.FC = () => {
             onSelectTab={handleSelectTab}
             onAddTab={() => setTabModalOpen(true)}
             onRequestDeleteTab={handleRequestDeleteTab}
+            onEditTab={(tab, focus) => {
+              setEditingTabFocus(focus);
+              setEditingTab(tab);
+            }}
+            onMoveTab={handleMoveTab}
+            onReorderTabs={handleReorderTabs}
+            onOverlayChange={setSidebarMenuOpen}
             onSelectRecent={handleSelectRecent}
             onToggleWebTab={handleToggleWebTab}
             onOpenBookmark={(bookmark) => void openWebBookmark(bookmark)}
@@ -2057,9 +2122,15 @@ export const App: React.FC = () => {
       />
 
       <TabModal
-        open={tabModalOpen}
-        onClose={() => setTabModalOpen(false)}
+        open={tabModalOpen || editingTab !== null}
+        editing={editingTab}
+        initialFocus={editingTabFocus}
+        onClose={() => {
+          setTabModalOpen(false);
+          setEditingTab(null);
+        }}
         onSave={handleAddTab}
+        onSaveEdit={handleSaveEditTab}
       />
 
       <WebBookmarkModal
@@ -2152,7 +2223,14 @@ export const App: React.FC = () => {
         onCancel={() => handleHealthConsent(false)}
       />
 
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast && (
+        <div
+          className={`toast-banner ${activeWebBookmark ? 'toast-web' : ''}`}
+          role="status"
+        >
+          {toast}
+        </div>
+      )}
     </div>
     </LocaleProvider>
   );

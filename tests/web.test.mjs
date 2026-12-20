@@ -104,7 +104,7 @@ check('state validation cleans bookmark titles and defaults', () => {
 
 check('unknown tab kinds and icons fall back safely', () => {
   const out = validateState(baseState({
-    tabs: [{ id: 'x', name: 'X', icon: 'rocket', kind: 'portal' }],
+    tabs: [{ id: 'x', name: 'X', icon: 'skull', kind: 'portal' }],
     webBookmarks: [{ id: 'b1', tabId: 'x', title: 'T', url: 'https://example.com' }],
   }));
   assert.ok(out);

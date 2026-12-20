@@ -1,23 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Antenna,
   ChevronDown,
   ChevronRight,
   Clock,
-  Film,
-  Folder,
   FolderOpen,
-  Gamepad2,
   Globe,
+  ArrowDown,
+  ArrowUp,
   Minus,
-  Music,
   Pencil,
   Plus,
-  Sparkles,
+  Shapes,
   Trash2,
-  Tv,
 } from 'lucide-react';
 import { RecentEntry, TabItem, WebBookmark } from '../types';
+import { DropPosition } from '../utils/tabOrder';
+import { renderTabIcon } from './TabIcon';
 import { useT } from '../i18n';
 
 interface SidebarProps {
@@ -32,12 +30,20 @@ interface SidebarProps {
   onSelectTab: (tabId: string) => void;
   onAddTab: () => void;
   onRequestDeleteTab: (tab: TabItem) => void;
+  /** Rename/re-icon a tab (opens the edit dialog at the given focus). */
+  onEditTab: (tab: TabItem, focus: 'name' | 'icon') => void;
+  /** Keyboard alternative to dragging: move a tab one step. */
+  onMoveTab: (tabId: string, delta: -1 | 1) => void;
+  /** Drag-and-drop reorder: move dragId before/after targetId. */
+  onReorderTabs: (dragId: string, targetId: string, position: DropPosition) => void;
   onSelectRecent: (entry: RecentEntry) => void;
   onToggleWebTab: (tabId: string) => void;
   onOpenBookmark: (bookmark: WebBookmark) => void;
   onAddBookmark: (tabId: string) => void;
   onRenameBookmark: (bookmark: WebBookmark) => void;
   onRemoveBookmark: (bookmark: WebBookmark) => void;
+  /** Reports when a sidebar menu is open so the web view can yield. */
+  onOverlayChange?: (open: boolean) => void;
   footerSlot?: React.ReactNode;
 }
 
@@ -47,25 +53,15 @@ interface BookmarkMenuState {
   y: number;
 }
 
-function renderTabIcon(icon: TabItem['icon'], size = 16) {
-  switch (icon) {
-    case 'gamepad':
-      return <Gamepad2 size={size} />;
-    case 'film':
-      return <Film size={size} />;
-    case 'tv':
-      return <Tv size={size} />;
-    case 'music':
-      return <Music size={size} />;
-    case 'sparkles':
-      return <Sparkles size={size} />;
-    case 'antenna':
-      return <Antenna size={size} />;
-    case 'globe':
-      return <Globe size={size} />;
-    default:
-      return <Folder size={size} />;
-  }
+interface TabMenuState {
+  tab: TabItem;
+  x: number;
+  y: number;
+}
+
+interface DropTarget {
+  tabId: string;
+  position: DropPosition;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -79,24 +75,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   onAddTab,
   onRequestDeleteTab,
+  onEditTab,
+  onMoveTab,
+  onReorderTabs,
   onSelectRecent,
   onToggleWebTab,
   onOpenBookmark,
   onAddBookmark,
   onRenameBookmark,
   onRemoveBookmark,
+  onOverlayChange,
   footerSlot,
 }) => {
   const t = useT();
   const [removeMode, setRemoveMode] = useState(false);
   const [bookmarkMenu, setBookmarkMenu] = useState<BookmarkMenuState | null>(null);
+  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
-  // The bookmark context menu closes on any outside interaction.
+  // Context menus close on any outside interaction.
   useEffect(() => {
-    if (!bookmarkMenu) return;
-    const close = () => setBookmarkMenu(null);
+    if (!bookmarkMenu && !tabMenu) return;
+    const close = () => {
+      setBookmarkMenu(null);
+      setTabMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setBookmarkMenu(null);
+      if (e.key === 'Escape') close();
     };
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', onKey);
@@ -106,7 +112,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', close);
     };
-  }, [bookmarkMenu]);
+  }, [bookmarkMenu, tabMenu]);
+
+  // A sidebar menu can extend past the sidebar's edge, where the
+  // native web view would paint over it — report it as an overlay.
+  const menuOpen = bookmarkMenu !== null || tabMenu !== null;
+  useEffect(() => {
+    onOverlayChange?.(menuOpen);
+  }, [menuOpen, onOverlayChange]);
+  useEffect(() => () => onOverlayChange?.(false), [onOverlayChange]);
+
+  const endDrag = () => {
+    setDragTabId(null);
+    setDropTarget(null);
+  };
 
   return (
     <aside className="sidebar">
@@ -143,7 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        <div className="sidebar-list">
+        <div className="sidebar-list" data-testid="tab-list">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId && activeSubsectionId === null;
             const isParentActive = tab.id === activeTabId;
@@ -154,13 +173,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   .filter((b) => b.tabId === tab.id)
                   .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
               : [];
+            const isDropBefore =
+              dropTarget?.tabId === tab.id && dropTarget.position === 'before';
+            const isDropAfter =
+              dropTarget?.tabId === tab.id && dropTarget.position === 'after';
             return (
               <React.Fragment key={tab.id}>
                 <button
                   type="button"
+                  data-tab-id={tab.id}
+                  draggable={!removeMode}
                   className={`sidebar-row ${isActive ? 'active' : isParentActive ? 'parent-active' : ''} ${
                     removeMode ? 'removable' : ''
-                  }`}
+                  } ${dragTabId === tab.id ? 'dragging' : ''} ${
+                    isDropBefore ? 'drop-before' : ''
+                  } ${isDropAfter ? 'drop-after' : ''}`}
                   onClick={() => {
                     if (removeMode) {
                       if (tabs.length > 1) {
@@ -173,6 +200,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectTab(tab.id);
                     }
                   }}
+                  onContextMenu={(e) => {
+                    if (removeMode) return;
+                    e.preventDefault();
+                    setBookmarkMenu(null);
+                    setTabMenu({
+                      tab,
+                      x: Math.min(e.clientX, window.innerWidth - 210),
+                      y: Math.min(e.clientY, window.innerHeight - 190),
+                    });
+                  }}
+                  onDragStart={(e) => {
+                    setDragTabId(tab.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('application/x-nassau-tab', tab.id);
+                    e.dataTransfer.setData('text/plain', tab.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragTabId || dragTabId === tab.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: DropPosition =
+                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    setDropTarget((prev) =>
+                      prev?.tabId === tab.id && prev.position === position
+                        ? prev
+                        : { tabId: tab.id, position }
+                    );
+                  }}
+                  onDragLeave={() => {
+                    setDropTarget((prev) => (prev?.tabId === tab.id ? null : prev));
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const dragId =
+                      e.dataTransfer.getData('application/x-nassau-tab') || dragTabId;
+                    if (dragId && dragId !== tab.id && dropTarget) {
+                      onReorderTabs(dragId, tab.id, dropTarget.position);
+                    }
+                    endDrag();
+                  }}
+                  onDragEnd={endDrag}
                 >
                   <span className="row-icon">{renderTabIcon(tab.icon, 16)}</span>
                   <span className="row-label">{tab.name}</span>
@@ -203,6 +272,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onClick={() => onOpenBookmark(bookmark)}
                         onContextMenu={(e) => {
                           e.preventDefault();
+                          setTabMenu(null);
                           setBookmarkMenu({
                             bookmark,
                             x: Math.min(e.clientX, window.innerWidth - 190),
@@ -233,6 +303,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
           })}
         </div>
+
+        {tabMenu && (
+          <div
+            className="web-context-menu tab-context-menu"
+            style={{ left: tabMenu.x, top: tabMenu.y }}
+            onMouseDown={(e) => e.stopPropagation()}
+            role="menu"
+          >
+            <button
+              type="button"
+              className="web-context-item"
+              onClick={() => {
+                onEditTab(tabMenu.tab, 'name');
+                setTabMenu(null);
+              }}
+            >
+              <Pencil size={14} />
+              <span>{t('tab.rename')}</span>
+            </button>
+            <button
+              type="button"
+              className="web-context-item"
+              onClick={() => {
+                onEditTab(tabMenu.tab, 'icon');
+                setTabMenu(null);
+              }}
+            >
+              <Shapes size={14} />
+              <span>{t('tab.changeIcon')}</span>
+            </button>
+            <button
+              type="button"
+              className="web-context-item"
+              disabled={tabs.findIndex((x) => x.id === tabMenu.tab.id) <= 0}
+              onClick={() => {
+                onMoveTab(tabMenu.tab.id, -1);
+                setTabMenu(null);
+              }}
+            >
+              <ArrowUp size={14} />
+              <span>{t('tab.moveUp')}</span>
+            </button>
+            <button
+              type="button"
+              className="web-context-item"
+              disabled={
+                tabs.findIndex((x) => x.id === tabMenu.tab.id) >= tabs.length - 1
+              }
+              onClick={() => {
+                onMoveTab(tabMenu.tab.id, 1);
+                setTabMenu(null);
+              }}
+            >
+              <ArrowDown size={14} />
+              <span>{t('tab.moveDown')}</span>
+            </button>
+            <div className="web-context-sep" />
+            <button
+              type="button"
+              className="web-context-item danger"
+              disabled={tabs.length <= 1}
+              onClick={() => {
+                onRequestDeleteTab(tabMenu.tab);
+                setTabMenu(null);
+              }}
+            >
+              <Trash2 size={14} />
+              <span>{t('tab.remove')}</span>
+            </button>
+          </div>
+        )}
 
         {bookmarkMenu && (
           <div

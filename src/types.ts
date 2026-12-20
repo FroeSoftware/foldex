@@ -33,10 +33,55 @@ export type SourceType =
 
 export type TabKind = 'library' | 'iptv' | 'web';
 
+/**
+ * Sidebar tab icons the user can pick. This is an allowlist: state
+ * validation (electron/stateValidation.ts, same list) drops anything
+ * else and falls back to the tab kind's default icon.
+ */
+export const TAB_ICONS = [
+  'gamepad',
+  'film',
+  'tv',
+  'music',
+  'folder',
+  'sparkles',
+  'antenna',
+  'globe',
+  'play',
+  'clapperboard',
+  'radio',
+  'podcast',
+  'book',
+  'newspaper',
+  'trophy',
+  'star',
+  'heart',
+  'headphones',
+  'disc',
+  'camera',
+  'mic',
+  'joystick',
+  'rocket',
+  'library',
+] as const;
+
+export type TabIcon = (typeof TAB_ICONS)[number];
+
+export function isTabIcon(value: unknown): value is TabIcon {
+  return typeof value === 'string' && (TAB_ICONS as readonly string[]).includes(value);
+}
+
+/** Icon a tab falls back to when its saved icon is missing/unknown. */
+export function defaultTabIcon(kind: TabKind | undefined): TabIcon {
+  if (kind === 'web') return 'globe';
+  if (kind === 'iptv') return 'antenna';
+  return 'folder';
+}
+
 export interface TabItem {
   id: string;
   name: string;
-  icon: 'gamepad' | 'film' | 'tv' | 'music' | 'folder' | 'sparkles' | 'antenna' | 'globe';
+  icon: TabIcon;
   /** 'library' (default), 'iptv' (live channels), or 'web' (bookmarked sites). */
   kind?: TabKind;
   /** IPTV tabs: true once default channels were auto-loaded for this tab. */
@@ -494,6 +539,11 @@ declare global {
       }) => Promise<{ ok: boolean }>;
       webBack: () => Promise<{ ok: boolean }>;
       webForward: () => Promise<{ ok: boolean }>;
+      /**
+       * Hide/show the embedded web view while an app overlay (settings,
+       * modal, menu) needs the screen. Hiding never unloads the page.
+       */
+      webSetOverlayHidden: (hidden: boolean) => Promise<{ ok: boolean; hidden: boolean }>;
       /** Read the embedded view's navigation state. */
       webGetState: () => Promise<WebNavState>;
       /** Subscribe to navigation-state changes from the embedded view. */
@@ -530,6 +580,8 @@ export interface WebNavState {
   loading: boolean;
   /** Current page title (falls back to the bookmark title). */
   title: string;
+  /** True while the view is hidden behind an app overlay (page kept alive). */
+  overlayHidden: boolean;
   /** Views destroyed since launch — unload evidence for tests. */
   destroyedCount: number;
 }
