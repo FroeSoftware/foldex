@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createInitialState } from './data/seedData';
 import {
+  DEFAULT_ICON_VARIANT,
   DisplaySettings,
   FileResolutionInfo,
+  isIconVariant,
   NassauState,
   IptvChannelInfo,
   IptvHealthMap,
@@ -213,6 +215,9 @@ export const App: React.FC = () => {
                 ...restDisplay,
                 visualStyle,
                 channelSnapshots: restDisplay.channelSnapshots ?? true,
+                iconVariant: isIconVariant(restDisplay.iconVariant)
+                  ? restDisplay.iconVariant
+                  : DEFAULT_ICON_VARIANT,
               };
             })(),
             trim: saved.trim ? { ...fallbackTrim, ...saved.trim } : fallbackTrim,
@@ -239,6 +244,14 @@ export const App: React.FC = () => {
     }, 180);
     return () => window.clearTimeout(timer);
   }, [state, loaded]);
+
+  // Apply the icon variant live (window/taskbar icon + launcher
+  // override in main). Main also applies it on save and at startup,
+  // so this is the immediate path for picker clicks.
+  useEffect(() => {
+    if (!loaded) return;
+    void window.nassau?.setIconVariant(state.display.iconVariant ?? DEFAULT_ICON_VARIANT);
+  }, [loaded, state.display.iconVariant]);
 
   // Dragging a file over the window must never navigate the app to it.
   useEffect(() => {
@@ -1658,6 +1671,7 @@ export const App: React.FC = () => {
           sortMode={state.sortMode}
           cardSize={state.display.cardSize}
           showBadges={state.display.showBadges}
+          iconVariant={state.display.iconVariant ?? DEFAULT_ICON_VARIANT}
           onChangeSortMode={(sortMode) => setState((prev) => ({ ...prev, sortMode }))}
           onChangeCardSize={(cardSize) => updateDisplay({ cardSize })}
           onToggleBadges={() => updateDisplay({ showBadges: !state.display.showBadges })}

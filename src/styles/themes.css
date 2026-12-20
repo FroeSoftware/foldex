@@ -274,7 +274,5 @@
   color: var(--text-primary);
 }
 
-/* About palm is a black silhouette; invert it on dark themes. */
-.nassau-root[data-mode='dark'] .about-palm {
-  filter: invert(1);
-}
+/* The About logo is the selected icon-variant tile, which carries its
+   own background, so it needs no dark-theme inversion. */

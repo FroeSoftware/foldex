@@ -25,6 +25,7 @@ const SOURCE_TYPES = new Set([
   'steam', 'emulator', 'exe', 'native', 'movie', 'show', 'music', 'channel', 'custom',
 ]);
 const LANGUAGES = new Set(['en', 'es', 'fr', 'de', 'pt', 'it', 'nl', 'ru', 'ja', 'ko', 'zh', 'ar']);
+const ICON_VARIANTS = new Set(['chrome', 'classic', 'white-dark', 'sunset', 'gold']);
 
 function isRecord(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -231,6 +232,8 @@ function validateDisplay(raw: unknown): Json {
       ? d.cardSize
       : 'standard',
     showBadges: d.showBadges !== false,
+    // Unknown/missing icon variants fall back to the packaged default.
+    iconVariant: ICON_VARIANTS.has(d.iconVariant as string) ? d.iconVariant : 'classic',
   };
   const autoFetch = boolOrUndefined(d.autoFetchCovers);
   if (autoFetch !== undefined) out.autoFetchCovers = autoFetch;

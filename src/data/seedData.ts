@@ -234,6 +234,7 @@ export function createInitialState(): NassauState {
       cardOpacity: 78,
       cardSize: 'standard',
       showBadges: true,
+      iconVariant: 'classic',
       autoFetchCovers: true,
       language: 'en',
       channelSnapshots: false,

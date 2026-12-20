@@ -8,6 +8,18 @@ export type SortMode = 'custom' | 'name-asc' | 'name-desc' | 'recent' | 'source'
 
 export type CardSize = 'compact' | 'standard' | 'large';
 
+/** Selectable app-icon artwork (palm logo variants). */
+export type IconVariant = 'chrome' | 'classic' | 'white-dark' | 'sunset' | 'gold';
+
+export const ICON_VARIANTS: IconVariant[] = ['chrome', 'classic', 'white-dark', 'sunset', 'gold'];
+
+/** The packaged look (black palm on light tile); also the fallback for bad state. */
+export const DEFAULT_ICON_VARIANT: IconVariant = 'classic';
+
+export function isIconVariant(value: unknown): value is IconVariant {
+  return typeof value === 'string' && (ICON_VARIANTS as string[]).includes(value);
+}
+
 export type SourceType =
   | 'steam'
   | 'emulator'
@@ -117,6 +129,8 @@ export interface DisplaySettings {
   cardOpacity: number; // 35..100 %
   cardSize: CardSize;
   showBadges: boolean;
+  /** App-icon artwork choice. Undefined in old profiles means the default. */
+  iconVariant?: IconVariant;
   autoFetchCovers?: boolean;
   /** UI language for the whole app. */
   language?: LanguageCode;
@@ -441,6 +455,15 @@ declare global {
       clearData: (
         kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
       ) => Promise<{ ok: boolean }>;
+      /** Apply an app-icon variant live (window icon + launcher override). */
+      setIconVariant: (variant: IconVariant) => Promise<{ ok: boolean; variant: IconVariant }>;
+      /** Read back the icon variant main currently has applied. */
+      getIconVariant: () => Promise<{
+        variant: IconVariant;
+        iconPath: string | null;
+        iconSha256: string | null;
+        overrideActive: boolean;
+      }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {

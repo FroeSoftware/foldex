@@ -75,4 +75,6 @@ contextBridge.exposeInMainWorld('nassau', {
     healthUrls: string[];
   }) => ipcRenderer.invoke('nassau:delete-cached-data', payload),
   clearData: (kind: string) => ipcRenderer.invoke('nassau:clear-data', kind),
+  setIconVariant: (variant: string) => ipcRenderer.invoke('nassau:set-icon-variant', variant),
+  getIconVariant: () => ipcRenderer.invoke('nassau:get-icon-variant'),
 });

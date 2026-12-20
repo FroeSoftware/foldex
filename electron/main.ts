@@ -47,6 +47,13 @@ import {
 } from './security';
 import { validateHealthMap, validateState } from './stateValidation';
 import { scanPlaylistFolder } from './playlistScan';
+import {
+  applyDesktopOverride,
+  desktopOverridePaths,
+  getVariantIconPath,
+  normalizeIconVariant,
+  type IconVariant,
+} from './iconVariant';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
@@ -418,6 +425,55 @@ function getIconPath(): string | undefined {
   return fs.existsSync(iconPath) ? iconPath : undefined;
 }
 
+/* --- App-icon variants --- */
+
+/** Variant main currently has applied (window icon + launcher override). */
+let currentIconVariant: IconVariant = 'classic';
+/** Icon file most recently handed to setIcon (read-back for verification). */
+let appliedIconPath: string | null = null;
+
+function variantIconPath(variant: IconVariant): string | undefined {
+  return (
+    getVariantIconPath(variant, {
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      mainDir: __dirname,
+    }) ?? getIconPath()
+  );
+}
+
+function applyWindowIcon(variant: IconVariant): void {
+  const iconPath = variantIconPath(variant);
+  appliedIconPath = iconPath ?? null;
+  if (!iconPath) return;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setIcon(iconPath);
+  if (playerWindow && !playerWindow.isDestroyed()) playerWindow.setIcon(iconPath);
+}
+
+/**
+ * Apply an icon variant everywhere it shows: the running windows'
+ * taskbar icons (setIcon, instant) and the launcher/app-menu icon
+ * (user-local desktop override; the default variant removes it).
+ */
+function applyIconVariant(rawVariant: unknown): IconVariant {
+  const variant = normalizeIconVariant(rawVariant);
+  currentIconVariant = variant;
+  applyWindowIcon(variant);
+  const result = applyDesktopOverride(variant, {
+    variantIconPath: getVariantIconPath(variant, {
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      mainDir: __dirname,
+    }),
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+  });
+  if (!result.ok) {
+    console.error('Launcher icon override failed (window icon still applied):', result.error);
+  }
+  return variant;
+}
+
 function loadRendererPage(win: BrowserWindow, page: 'index.html' | 'player.html'): void {
   const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
   const distHtml = path.join(__dirname, '..', 'dist', page);
@@ -483,7 +539,7 @@ function openPlayerWindow(payload: PlayerPayload): void {
     minWidth: 480,
     minHeight: 320,
     title: payload.title,
-    icon: getIconPath(),
+    icon: variantIconPath(currentIconVariant),
     backgroundColor: '#111111',
     webPreferences: {
       // Minimal player bridge: payload in, playback results out, close.
@@ -525,7 +581,7 @@ function createWindow(): BrowserWindow {
     minWidth: 960,
     minHeight: 620,
     title: 'Nassau',
-    icon: getIconPath(),
+    icon: variantIconPath(currentIconVariant),
     backgroundColor: '#1e1e1e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1033,6 +1089,12 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
     );
     lastValidatedState = validated;
     rebuildUserStreamHosts(validated);
+    // Keep the window/launcher icon in step with the saved choice
+    // (covers state written by any path, not just the picker IPC).
+    const savedVariant = (validated.display as StateRecord | undefined)?.iconVariant;
+    if (normalizeIconVariant(savedVariant) !== currentIconVariant) {
+      applyIconVariant(savedVariant);
+    }
     return { ok: true };
   } catch (error) {
     console.error('Failed to save Nassau state:', error);
@@ -1503,6 +1565,38 @@ function registerIpcHandlers(): void {
   handleMain('nassau:save-state', { ok: false }, async (_event, state: unknown) => {
     return saveStateToDisk(state);
   });
+
+  handleMain(
+    'nassau:set-icon-variant',
+    { ok: false, variant: 'classic' },
+    async (_event, variant: unknown) => {
+      return { ok: true, variant: applyIconVariant(variant) };
+    }
+  );
+
+  handleMain(
+    'nassau:get-icon-variant',
+    { variant: 'classic', iconPath: null, iconSha256: null, overrideActive: false },
+    async () => {
+      let iconSha256: string | null = null;
+      if (appliedIconPath) {
+        try {
+          iconSha256 = crypto
+            .createHash('sha256')
+            .update(fs.readFileSync(appliedIconPath))
+            .digest('hex');
+        } catch {
+          iconSha256 = null;
+        }
+      }
+      return {
+        variant: currentIconVariant,
+        iconPath: appliedIconPath,
+        iconSha256,
+        overrideActive: fs.existsSync(desktopOverridePaths().desktopFile),
+      };
+    }
+  );
 
   handleMain(
     'nassau:pick-file',
@@ -2050,6 +2144,10 @@ app.whenReady().then(async () => {
   );
   migrateLegacyProfile();
   await initEncryption();
+  // Apply the saved icon variant before the first window exists, so
+  // the taskbar/launcher icons are right from launch.
+  const bootState = loadStateFromDisk();
+  applyIconVariant((bootState?.display as StateRecord | undefined)?.iconVariant);
   registerNetworkGuards();
   setCoverHostResolver(resolveHostAddresses);
   registerMediaProtocol();
