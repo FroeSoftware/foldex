@@ -41,7 +41,8 @@ export type RemoteCommand =
   | { type: 'text'; text: string }
   | { type: 'key'; key: 'backspace' | 'enter' }
   | { type: 'pointer-move'; dx: number; dy: number }
-  | { type: 'pointer-click' }
+  | { type: 'pointer-click'; button?: 'left' | 'right' }
+  | { type: 'pointer-scroll'; dy: number }
   | { type: 'pointer-show' };
 
 export interface RemotePublicState {
@@ -335,8 +336,24 @@ export function parseRemoteCommand(raw: unknown): RemoteCommand | null {
       const dy = typeof cmd.dy === 'number' && Number.isFinite(cmd.dy) ? cmd.dy : 0;
       return { type: 'pointer-move', dx: Math.max(-2000, Math.min(2000, dx)), dy: Math.max(-2000, Math.min(2000, dy)) };
     }
-    case 'pointer-click':
-      return { type: 'pointer-click' };
+    case 'pointer-click': {
+      // Absent button = left click (older pages). An unrecognized
+      // button value rejects the command, like other strict fields.
+      if (cmd.button === undefined) return { type: 'pointer-click' };
+      if (cmd.button === 'left' || cmd.button === 'right') {
+        return { type: 'pointer-click', button: cmd.button };
+      }
+      return null;
+    }
+    case 'pointer-scroll': {
+      // dy follows the wheel-deltaY convention: positive scrolls
+      // down (content moves up). Non-finite values are rejected;
+      // finite values clamp to the same ±2000 range as deltas.
+      if (typeof cmd.dy !== 'number' || !Number.isFinite(cmd.dy)) return null;
+      const dy = Math.max(-2000, Math.min(2000, cmd.dy));
+      if (dy === 0) return null;
+      return { type: 'pointer-scroll', dy };
+    }
     case 'pointer-show':
       return { type: 'pointer-show' };
     default:
@@ -520,8 +537,12 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
   .now .title { font-size:16px; font-weight:650; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .now .sub { font-size:12px; color:#9a9aa5; margin-top:2px; }
   .dpad { display:grid; grid-template-columns:1fr 1fr 1fr; grid-template-rows:64px 64px 64px; gap:8px; }
-  button { border:1px solid #33333f; background:#22222b; color:#f2f2f5; border-radius:14px; font-size:15px; font-weight:600; padding:12px; cursor:pointer; touch-action:manipulation; user-select:none; }
+  button { border:1px solid #33333f; background:#22222b; color:#f2f2f5; border-radius:14px; font-size:15px; font-weight:600; padding:12px; cursor:pointer; touch-action:manipulation; user-select:none; display:flex; align-items:center; justify-content:center; gap:7px; }
   button:active, button.pressed { background:#e95420; border-color:#e95420; transform:scale(.97); }
+  button svg { width:22px; height:22px; flex:none; }
+  .dpad button svg { width:26px; height:26px; }
+  .icon-slot { display:inline-flex; }
+  .icon-slot[hidden] { display:none; }
   .dpad .up { grid-column:2; } .dpad .left { grid-column:1; grid-row:2; } .dpad .select { grid-column:2; grid-row:2; background:#e95420; border-color:#e95420; font-size:16px; }
   .dpad .right { grid-column:3; grid-row:2; } .dpad .down { grid-column:2; grid-row:3; }
   .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
@@ -529,8 +550,9 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
   .row5 { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }
   .row5 button { padding:12px 4px; font-size:13px; }
   .modes button.active { background:#f5f2eb; color:#141414; border-color:#f5f2eb; }
-  #trackpad { display:none; height:240px; border:1px dashed #3a3a48; border-radius:14px; background:#16161c; align-items:center; justify-content:center; color:#8b8b96; font-size:14px; touch-action:none; }
+  #trackpad { display:none; height:240px; border:1px dashed #3a3a48; border-radius:14px; background:#16161c; align-items:center; justify-content:center; color:#8b8b96; font-size:14px; touch-action:none; text-align:center; padding:16px; }
   #trackpad.on { display:flex; }
+  #trackpad.holding { border-style:solid; border-color:#e95420; background:#241a14; color:#f2c9b8; }
   #kb { display:none; gap:8px; }
   #kb.on { display:flex; }
   #kb input { flex:1; background:#1b1b21; border:1px solid #33333f; color:#fff; border-radius:12px; padding:12px; font-size:16px; }
@@ -563,38 +585,39 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
   </section>
 
   <div class="dpad" id="dpad">
-    <button class="up" data-cmd="up">▲</button>
-    <button class="left" data-cmd="left">◀</button>
+    <button class="up" data-cmd="up" aria-label="Up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 15 12 8 19 15"/></svg></button>
+    <button class="left" data-cmd="left" aria-label="Left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 5 8 12 15 19"/></svg></button>
     <button class="select" data-cmd="select">Select</button>
-    <button class="right" data-cmd="right">▶</button>
-    <button class="down" data-cmd="down">▼</button>
+    <button class="right" data-cmd="right" aria-label="Right"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 5 16 12 9 19"/></svg></button>
+    <button class="down" data-cmd="down" aria-label="Down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5 9 12 16 19 9"/></svg></button>
   </div>
 
-  <div class="row">
-    <button data-cmd="back">← Back</button>
-    <button data-cmd="home">⌂ Home</button>
+  <div class="row3">
+    <button data-cmd="back" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><polyline points="12 19 5 12 12 5"/></svg>Back</button>
+    <button data-cmd="options" aria-label="Options"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>Options</button>
+    <button data-cmd="home" aria-label="Home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>Home</button>
   </div>
 
   <div class="row5">
-    <button data-cmd="playpause" id="playBtn">⏯</button>
-    <button data-cmd="voldown">Vol −</button>
-    <button data-cmd="volup">Vol +</button>
+    <button data-cmd="playpause" id="playBtn" aria-label="Play"><span class="icon-slot" id="playIcon"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></span><span class="icon-slot" id="pauseIcon" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></span></button>
+    <button data-cmd="voldown" aria-label="Volume down">Vol −</button>
+    <button data-cmd="volup" aria-label="Volume up">Vol +</button>
     <button data-cmd="mute">Mute</button>
-    <button data-cmd="fullscreen">⛶ Full</button>
+    <button data-cmd="fullscreen" aria-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>Full</button>
   </div>
 
   <div class="row modes">
-    <button id="kbBtn">⌨ Keyboard</button>
+    <button id="kbBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></svg>Keyboard</button>
     <button id="tpBtn">Trackpad</button>
   </div>
 
   <div id="kb">
     <input id="kbInput" placeholder="Type, then Send">
     <button id="kbSend">Send</button>
-    <button id="kbBack">⌫</button>
+    <button id="kbBack" aria-label="Backspace"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5H9L2 12l7 7h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/><path d="m12 9 6 6M18 9l-6 6"/></svg></button>
   </div>
 
-  <div id="trackpad">Swipe to move the pointer · tap to click</div>
+  <div id="trackpad">Swipe to move the mouse · tap to click · hold for right-click · two fingers to scroll</div>
   <div class="hint">Your phone talks only to Nassau on your home network.</div>
 </main>
 <script>
@@ -628,7 +651,11 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     if (state.muted) bits.push('Muted');
     if (state.fullscreen) bits.push('Fullscreen');
     document.getElementById('nowSub').textContent = bits.join(' · ');
-    document.getElementById('playBtn').textContent = state.playing ? '⏸' : '▶';
+    // Swap inline SVG icons, never text glyphs (iOS renders some
+    // glyphs as emoji). Playing shows pause bars; paused shows play.
+    document.getElementById('playIcon').hidden = !!state.playing;
+    document.getElementById('pauseIcon').hidden = !state.playing;
+    document.getElementById('playBtn').setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
   }
 
   function api(path, body) {
@@ -684,7 +711,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     up: { type: 'nav', key: 'up' }, down: { type: 'nav', key: 'down' },
     left: { type: 'nav', key: 'left' }, right: { type: 'nav', key: 'right' },
     select: { type: 'nav', key: 'select' }, back: { type: 'nav', key: 'back' },
-    home: { type: 'home' }, playpause: { type: 'playpause' },
+    home: { type: 'home' }, options: { type: 'options' }, playpause: { type: 'playpause' },
     volup: { type: 'volume', delta: 0.1 }, voldown: { type: 'volume', delta: -0.1 },
     mute: { type: 'mute' }, fullscreen: { type: 'fullscreen' }
   };
@@ -718,23 +745,88 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     this.className = tp.className === 'on' ? 'active' : '';
     if (tp.className === 'on') send({ type: 'pointer-show' });
   });
-  var lastX = null, lastY = null, moved = 0;
+  // Trackpad gestures (the trackpad drives the system mouse):
+  // one-finger swipe moves, a short tap left-clicks, holding still
+  // for 500ms right-clicks, and a two-finger vertical swipe
+  // scrolls. pointer-scroll dy follows the wheel-deltaY
+  // convention: positive = scroll down (content moves up), so a
+  // finger swipe up sends a positive dy.
+  var lastX = null, lastY = null, startX = 0, startY = 0, moved = 0;
+  var longPressTimer = null, longPressFired = false;
+  var twoFinger = false, lastTwoY = null, scrollAccum = 0;
+  function cancelLongPress() {
+    if (longPressTimer !== null) { clearTimeout(longPressTimer); longPressTimer = null; }
+  }
+  function resetTrackpad() {
+    cancelLongPress();
+    tp.classList.remove('holding');
+    lastX = null; lastY = null; moved = 0;
+    longPressFired = false; twoFinger = false; lastTwoY = null; scrollAccum = 0;
+  }
   tp.addEventListener('touchstart', function (e) {
-    var t = e.touches[0]; lastX = t.clientX; lastY = t.clientY; moved = 0;
+    if (e.touches.length === 2) {
+      // Two fingers: scroll mode. Stop any pending click/hold so a
+      // scroll never also moves the pointer or clicks.
+      twoFinger = true;
+      cancelLongPress();
+      tp.classList.remove('holding');
+      lastTwoY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      scrollAccum = 0;
+      lastX = null; lastY = null;
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    var t = e.touches[0];
+    lastX = t.clientX; lastY = t.clientY; startX = t.clientX; startY = t.clientY;
+    moved = 0; longPressFired = false;
+    cancelLongPress();
+    longPressTimer = setTimeout(function () {
+      longPressTimer = null;
+      if (moved >= 12 || twoFinger) return;
+      longPressFired = true;
+      tp.classList.add('holding');
+      if (navigator.vibrate) navigator.vibrate(25);
+      send({ type: 'pointer-click', button: 'right' });
+    }, 500);
   }, { passive: true });
   tp.addEventListener('touchmove', function (e) {
+    if (twoFinger && e.touches.length === 2) {
+      var midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      if (lastTwoY !== null) {
+        // Finger moves up (midY drops) -> positive dy = scroll down.
+        scrollAccum += (lastTwoY - midY) * 2;
+        var dy = Math.round(scrollAccum);
+        if (dy !== 0) {
+          scrollAccum -= dy;
+          send({ type: 'pointer-scroll', dy: dy });
+        }
+      }
+      lastTwoY = midY;
+      return;
+    }
+    if (twoFinger || e.touches.length !== 1) return;
     var t = e.touches[0];
+    moved = Math.max(moved, Math.hypot(t.clientX - startX, t.clientY - startY));
+    if (moved >= 12) cancelLongPress();
     if (lastX !== null) {
-      var dx = (t.clientX - lastX) * 2.2, dy = (t.clientY - lastY) * 2.2;
-      moved += Math.abs(dx) + Math.abs(dy);
-      send({ type: 'pointer-move', dx: Math.round(dx), dy: Math.round(dy) });
+      var dx = (t.clientX - lastX) * 2.2, dy2 = (t.clientY - lastY) * 2.2;
+      send({ type: 'pointer-move', dx: Math.round(dx), dy: Math.round(dy2) });
     }
     lastX = t.clientX; lastY = t.clientY;
   }, { passive: true });
-  tp.addEventListener('touchend', function () {
-    if (moved < 12) send({ type: 'pointer-click' });
-    lastX = null; lastY = null;
+  tp.addEventListener('touchend', function (e) {
+    if (twoFinger) {
+      // Stay in scroll mode until every finger lifts, so the
+      // remaining finger cannot jump the pointer or tap-click.
+      if (e.touches.length === 0) resetTrackpad();
+      return;
+    }
+    cancelLongPress();
+    tp.classList.remove('holding');
+    if (!longPressFired && moved < 12) send({ type: 'pointer-click', button: 'left' });
+    lastX = null; lastY = null; longPressFired = false;
   });
+  tp.addEventListener('touchcancel', resetTrackpad);
 
   // QR pairing: the QR code links here with #pair=<token>.
   var hash = (location.hash || '').match(/pair=([a-f0-9]+)/i);

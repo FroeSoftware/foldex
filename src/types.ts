@@ -334,7 +334,8 @@ export type TvRemoteCommand =
   | { type: 'text'; text: string }
   | { type: 'key'; key: 'backspace' | 'enter' }
   | { type: 'pointer-move'; dx: number; dy: number }
-  | { type: 'pointer-click' }
+  | { type: 'pointer-click'; button?: 'left' | 'right' }
+  | { type: 'pointer-scroll'; dy: number }
   | { type: 'pointer-show' };
 
 /** Playback state the main window reports for the remote's display. */
