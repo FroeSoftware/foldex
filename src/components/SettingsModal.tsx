@@ -951,7 +951,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <span className="about-name">nassau</span>
                 </div>
-                <p className="about-sub">{t('settings.aboutVersion', { version: '0.4.0' })}</p>
+                <p className="about-sub">{t('settings.aboutVersion', { version: '0.4.1' })}</p>
                 <p className="about-desc">{t('settings.aboutDesc')}</p>
                 <button
                   type="button"
