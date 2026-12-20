@@ -456,6 +456,8 @@ export function validateState(raw: unknown): Json | null {
   if (seeded !== undefined) state.iptvSeeded = seeded;
   const tvRemote = validateTvRemote(raw.tvRemote);
   if (tvRemote) state.tvRemote = tvRemote;
+  const tvRemoteSystem = validateTvRemoteSystem(raw.tvRemoteSystem);
+  if (tvRemoteSystem) state.tvRemoteSystem = tvRemoteSystem;
   const consent = boolOrUndefined(raw.iptvHealthConsent);
   if (consent !== undefined) state.iptvHealthConsent = consent;
   return state;
@@ -490,6 +492,23 @@ function validateTvRemote(raw: unknown): Json | null {
     }
   }
   return { enabled: raw.enabled === true, devices };
+}
+
+const MAX_RESTORE_TOKEN_LEN = 512;
+
+/**
+ * TV Remote system-input state: the xdg-desktop-portal RemoteDesktop
+ * restore token, so repeat sessions skip the consent dialog. The
+ * token is opaque portal data — accept only a bounded printable
+ * string, drop anything else.
+ */
+function validateTvRemoteSystem(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const token = raw.portalRestoreToken;
+  if (typeof token !== 'string') return {};
+  if (token.length === 0 || token.length > MAX_RESTORE_TOKEN_LEN) return {};
+  if (/[\u0000-\u001f\u007f]/.test(token)) return {};
+  return { portalRestoreToken: token };
 }
 
 /** Validate the persisted IPTV health map (URL -> {ok, checkedAt}). */

@@ -286,6 +286,12 @@ export interface NassauState {
   iptvHealthConsent?: boolean;
   /** TV Remote (phone web remote) settings; off unless enabled. */
   tvRemote?: TvRemoteSettings;
+  /**
+   * TV Remote system-input state (main-authoritative): the
+   * xdg-desktop-portal RemoteDesktop restore token, so repeat
+   * sessions skip the consent dialog.
+   */
+  tvRemoteSystem?: { portalRestoreToken?: string };
 }
 
 /** One paired phone for the TV Remote. Only the token hash persists. */
@@ -337,6 +343,17 @@ export type TvRemoteCommand =
   | { type: 'pointer-click'; button?: 'left' | 'right' }
   | { type: 'pointer-scroll'; dy: number }
   | { type: 'pointer-show' };
+
+/** System-input/volume/MPRIS backend status reported by main. */
+export interface TvSystemStatus {
+  input: {
+    backend: 'portal' | 'x11' | 'ydotool' | 'fallback';
+    available: boolean;
+    reason: string;
+  };
+  volume: { available: boolean; tool: 'wpctl' | 'pactl' | null };
+  mpris: { available: boolean; player: string | null };
+}
 
 /** Playback state the main window reports for the remote's display. */
 export interface TvRemotePlaybackReport {
@@ -643,6 +660,8 @@ declare global {
       onTvRemotePointer: (cb: (pos: { x: number; y: number; visible: boolean }) => void) => () => void;
       /** TV mode: put the main window in/out of fullscreen. */
       setTvFullscreen: (on: boolean) => Promise<boolean>;
+      /** TV Remote: system input/volume/MPRIS backend status. */
+      getTvSystemStatus: () => Promise<TvSystemStatus>;
       /** Gamepad: send one mapped controller command through main. */
       gamepadCommand: (command: TvRemoteCommand) => Promise<{ ok: boolean }>;
     };

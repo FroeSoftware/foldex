@@ -63,6 +63,22 @@ import {
   type RemoteCommand,
   type RemotePublicState,
 } from './tvRemote';
+import { createSystemInput } from './systemInput';
+import {
+  adjustSystemVolume,
+  getSystemVolume,
+  toggleSystemMute,
+  type SystemVolumeState,
+} from './systemVolume';
+import {
+  getMprisStatus,
+  getMprisTarget,
+  mprisDisplayTitle,
+  mprisPlayPause,
+  mprisSetFullscreen,
+  type LastExternalLaunch,
+  type MprisPlayerInfo,
+} from './mpris';
 import QRCode from 'qrcode';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
@@ -1406,6 +1422,8 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
   // TV Remote pairings are main-authoritative: a renderer save must
   // never resurrect a revoked device or drop a fresh pairing.
   validated.tvRemote = authoritativeTvRemote();
+  // Same for the portal restore token: only main writes it.
+  validated.tvRemoteSystem = authoritativeTvRemoteSystem();
   try {
     // Note: saving state does not register new media paths. Paths enter
     // the allowlist only via dialogs/resolvers/fetches (main-side) or
@@ -1877,6 +1895,12 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
     }
     const err = await shell.openPath(target);
     if (err) return { ok: false, message: `Couldn't open "${title}".` };
+    // Remember the file handed to the system player so the TV
+    // remote can drive that player over MPRIS. Local files only —
+    // this branch never sees steam:// or http targets.
+    if (path.isAbsolute(target)) {
+      lastExternalLaunch = { path: target, at: Date.now() };
+    }
     return { ok: true, message: `Opened ${title}` };
   } catch (error) {
     console.error('Launch failed:', error);
@@ -1906,6 +1930,98 @@ let playerRemoteState: { playing: boolean; volume: number; muted: boolean; title
 let pointerPos = { x: 0, y: 0 };
 let pointerVisible = false;
 
+/* --- TV Remote system backends (real mouse/keys, system volume,
+   MPRIS external-player control). Input injection is reachable only
+   through the paired-remote dispatch below. --- */
+
+let portalRestoreToken: string | null = null;
+let lastExternalLaunch: LastExternalLaunch | null = null;
+
+const systemInput = createSystemInput({
+  getRestoreToken: () => portalRestoreToken ?? undefined,
+  onRestoreToken: (token) => {
+    portalRestoreToken = token;
+    persistTvRemoteSystem();
+  },
+  log: (message) => console.log(`[tv-system-input] ${message}`),
+});
+
+/** Main is authoritative for tvRemoteSystem in state, like tvRemote. */
+function authoritativeTvRemoteSystem(): StateRecord {
+  return portalRestoreToken ? { portalRestoreToken } : {};
+}
+
+function persistTvRemoteSystem(): void {
+  const state = currentState();
+  if (!state) return;
+  state.tvRemoteSystem = authoritativeTvRemoteSystem();
+  saveStateToDisk(state);
+}
+
+/** Start the system-input session early (portal consent) when TV
+ * mode is up and the remote server is on. */
+function maybeEnsureSystemInput(): void {
+  const inTvMode =
+    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+  if (inTvMode && tvRemoteEnabled) void systemInput.ensureSession();
+}
+
+let systemVolumeCache: { state: SystemVolumeState; at: number } | null = null;
+let systemVolumeRefresh: Promise<SystemVolumeState> | null = null;
+
+function refreshSystemVolume(force = false): Promise<SystemVolumeState> {
+  if (!force && systemVolumeCache && Date.now() - systemVolumeCache.at < 2000) {
+    return Promise.resolve(systemVolumeCache.state);
+  }
+  if (!systemVolumeRefresh) {
+    systemVolumeRefresh = getSystemVolume()
+      .then((state) => {
+        systemVolumeCache = { state, at: Date.now() };
+        return state;
+      })
+      .finally(() => {
+        systemVolumeRefresh = null;
+      });
+  }
+  return systemVolumeRefresh;
+}
+
+let mprisCache: { target: MprisPlayerInfo | null; at: number } | null = null;
+let mprisRefresh: Promise<MprisPlayerInfo | null> | null = null;
+
+function refreshMprisTarget(force = false): Promise<MprisPlayerInfo | null> {
+  if (!force && mprisCache && Date.now() - mprisCache.at < 2000) {
+    return Promise.resolve(mprisCache.target);
+  }
+  if (!mprisRefresh) {
+    mprisRefresh = getMprisTarget(lastExternalLaunch)
+      .then((target) => {
+        mprisCache = { target, at: Date.now() };
+        return target;
+      })
+      .finally(() => {
+        mprisRefresh = null;
+      });
+  }
+  return mprisRefresh;
+}
+
+async function tvSystemStatus(): Promise<{
+  input: { backend: 'portal' | 'x11' | 'ydotool' | 'fallback'; available: boolean; reason: string };
+  volume: { available: boolean; tool: 'wpctl' | 'pactl' | null };
+  mpris: { available: boolean; player: string | null };
+}> {
+  const [volume, mpris] = await Promise.all([
+    refreshSystemVolume(),
+    getMprisStatus(lastExternalLaunch),
+  ]);
+  return {
+    input: systemInput.status(),
+    volume: { available: volume.available, tool: volume.tool },
+    mpris,
+  };
+}
+
 const tvRemote = new TvRemoteServer({
   onCommand: (command) => dispatchRemoteCommand(command),
   getPublicState: () => remotePublicState(),
@@ -1919,21 +2035,52 @@ const tvRemote = new TvRemoteServer({
 });
 
 function remotePublicState(): RemotePublicState {
+  // Keep the system caches warm for the next poll; this call itself
+  // stays synchronous and cheap (refreshes throttle to one per 2s).
+  void refreshSystemVolume();
+  void refreshMprisTarget();
+  const sysVol =
+    systemVolumeCache && systemVolumeCache.state.available
+      ? systemVolumeCache.state
+      : null;
+
   if (playerWindow && !playerWindow.isDestroyed() && playerRemoteState) {
+    // Nassau's own player keeps the readout; volume follows the
+    // system sink when the remote controls it.
     return {
       nowPlaying: playerRemoteState.title || pendingPlayerPayload?.title || null,
       playing: playerRemoteState.playing,
-      volume: playerRemoteState.volume,
-      muted: playerRemoteState.muted,
+      volume: sysVol ? sysVol.volume : playerRemoteState.volume,
+      muted: sysVol ? sysVol.muted : playerRemoteState.muted,
       fullscreen: playerWindow.isFullScreen(),
       view: 'player',
     };
   }
+
+  const mprisTarget = mprisCache?.target ?? null;
+  const mprisActive =
+    mprisTarget &&
+    (mprisTarget.playbackStatus === 'Playing' ||
+      mprisTarget.playbackStatus === 'Paused') &&
+    (mprisTarget.title || mprisTarget.url)
+      ? mprisTarget
+      : null;
+  if (mprisActive) {
+    return {
+      nowPlaying: mprisDisplayTitle(mprisActive),
+      playing: mprisActive.playbackStatus === 'Playing',
+      volume: sysVol ? sysVol.volume : musicReport.musicVolume,
+      muted: sysVol ? sysVol.muted : false,
+      fullscreen: mprisActive.fullscreen,
+      view: musicReport.view,
+    };
+  }
+
   return {
     nowPlaying: musicReport.musicTitle,
     playing: musicReport.musicPlaying,
-    volume: musicReport.musicVolume,
-    muted: !musicReport.musicPlaying && musicReport.musicTitle !== null ? false : false,
+    volume: sysVol ? sysVol.volume : musicReport.musicVolume,
+    muted: sysVol ? sysVol.muted : false,
     fullscreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
     view: musicReport.view,
   };
@@ -2018,6 +2165,7 @@ async function setTvRemoteEnabled(enabled: boolean): Promise<TvRemoteStatusPaylo
     await tvRemote.stop();
   }
   persistTvRemote();
+  if (enabled) maybeEnsureSystemInput();
   const status = await tvRemoteStatus();
   broadcastTvRemoteStatus();
   return status;
@@ -2126,6 +2274,61 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   const toPlayer = (action: 'playpause' | 'volume' | 'mute' | 'fullscreen', delta?: number) => {
     if (playerOpen) playerWindow?.webContents.send('nassau:player-remote-control', { action, delta });
   };
+  // System input drives the real desktop when a backend session is
+  // live. While a session is still starting (portal consent), kick
+  // it off and keep the in-app behavior for this command.
+  const sysInputActive = (): boolean => {
+    const status = systemInput.status();
+    if (status.available) return true;
+    if (status.backend !== 'fallback') void systemInput.ensureSession();
+    return false;
+  };
+  const nassauFocused = (): boolean =>
+    Boolean(
+      (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) ||
+        (playerWindow && !playerWindow.isDestroyed() && playerWindow.isFocused())
+    );
+  const inTvMode = (): boolean =>
+    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+
+  const dispatchNavInternal = (key: 'up' | 'down' | 'left' | 'right' | 'select' | 'back'): void => {
+    if (playerOpen) {
+      if (key === 'back') {
+        if (playerWindow?.isFullScreen()) toPlayer('fullscreen');
+        else playerWindow?.close();
+      } else if (key === 'select') {
+        toPlayer('playpause');
+      } else if (key === 'up') {
+        toPlayer('volume', 0.1);
+      } else if (key === 'down') {
+        toPlayer('volume', -0.1);
+      } else if (key === 'left') {
+        cyclePlayerChannel(-1);
+      } else if (key === 'right') {
+        cyclePlayerChannel(1);
+      }
+      return;
+    }
+    // An open web site takes D-pad input directly (arrows/Enter
+    // scroll and activate page elements; Back walks its history).
+    // In TV mode the renderer owns focus instead: it forwards keys
+    // to the page only while its page stop is focused, so the TV
+    // web toolbar stays D-pad reachable.
+    const webContents = activeWebContents();
+    if (webContents && !inTvMode()) {
+      if (key === 'back') {
+        if (webContents.navigationHistory.canGoBack()) webContents.navigationHistory.goBack();
+        else toMain(command);
+        return;
+      }
+      const keyCode =
+        key === 'select' ? 'Enter' : `Arrow${key[0].toUpperCase()}${key.slice(1)}`;
+      webContents.sendInputEvent({ type: 'keyDown', keyCode });
+      webContents.sendInputEvent({ type: 'keyUp', keyCode });
+      return;
+    }
+    toMain(command);
+  };
 
   switch (command.type) {
     case 'options':
@@ -2135,72 +2338,102 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       if (playerOpen && cyclePlayerChannel(command.delta)) return;
       if (!playerOpen) toMain(command);
       return;
-    case 'playpause':
-      if (playerOpen) toPlayer('playpause');
-      else toMain(command);
-      return;
-    case 'volume':
-      if (playerOpen) toPlayer('volume', command.delta);
-      else toMain(command);
-      return;
-    case 'mute':
-      if (playerOpen) toPlayer('mute');
-      else toMain(command);
-      return;
-    case 'fullscreen':
-      if (playerOpen) toPlayer('fullscreen');
-      else if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.setFullScreen(!mainWindow.isFullScreen());
-      }
-      return;
-    case 'nav': {
+    case 'playpause': {
       if (playerOpen) {
-        if (command.key === 'back') {
-          if (playerWindow?.isFullScreen()) toPlayer('fullscreen');
-          else playerWindow?.close();
-        } else if (command.key === 'select') {
-          toPlayer('playpause');
-        } else if (command.key === 'up') {
-          toPlayer('volume', 0.1);
-        } else if (command.key === 'down') {
-          toPlayer('volume', -0.1);
-        } else if (command.key === 'left') {
-          cyclePlayerChannel(-1);
-        } else if (command.key === 'right') {
-          cyclePlayerChannel(1);
-        }
+        toPlayer('playpause');
         return;
       }
-      // An open web site takes D-pad input directly (arrows/Enter
-      // scroll and activate page elements; Back walks its history).
-      // In TV mode the renderer owns focus instead: it forwards keys
-      // to the page only while its page stop is focused, so the TV
-      // web toolbar stays D-pad reachable.
-      const webContents = activeWebContents();
-      const inTvMode =
-        ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
-      if (webContents && !inTvMode) {
-        if (command.key === 'back') {
-          if (webContents.navigationHistory.canGoBack()) webContents.navigationHistory.goBack();
-          else toMain(command);
-          return;
+      void refreshMprisTarget(true).then((target) => {
+        if (target) {
+          void mprisPlayPause(target.busName).then(() => refreshMprisTarget(true));
+        } else {
+          toMain(command);
         }
-        const keyCode =
-          command.key === 'select'
-            ? 'Enter'
-            : `Arrow${command.key[0].toUpperCase()}${command.key.slice(1)}`;
-        webContents.sendInputEvent({ type: 'keyDown', keyCode });
-        webContents.sendInputEvent({ type: 'keyUp', keyCode });
-        return;
-      }
-      toMain(command);
+      });
       return;
     }
-    case 'home':
+    case 'volume': {
+      const delta = command.delta;
+      void adjustSystemVolume(delta).then((state) => {
+        systemVolumeCache = { state, at: Date.now() };
+        if (!state.available) {
+          if (playerOpen) toPlayer('volume', delta);
+          else toMain(command);
+        }
+      });
+      return;
+    }
+    case 'mute': {
+      void toggleSystemMute().then((state) => {
+        systemVolumeCache = { state, at: Date.now() };
+        if (!state.available) {
+          if (playerOpen) toPlayer('mute');
+          else toMain(command);
+        }
+      });
+      return;
+    }
+    case 'fullscreen': {
+      if (playerOpen) {
+        toPlayer('fullscreen');
+        return;
+      }
+      void refreshMprisTarget(true).then((target) => {
+        if (target && target.canSetFullscreen) {
+          void mprisSetFullscreen(target.busName, !target.fullscreen).then(() =>
+            refreshMprisTarget(true)
+          );
+          return;
+        }
+        if (sysInputActive()) {
+          // Most desktop players toggle fullscreen on 'f'.
+          systemInput.keySym('f');
+          return;
+        }
+        if (inTvMode()) return; // never toggle the TV window itself
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        }
+      });
+      return;
+    }
+    case 'nav': {
+      // Nassau focused: internal dispatch (this also keeps gamepad
+      // commands internal — the gamepad IPC already requires focus,
+      // so a launched game keeps its controller). An external app
+      // focused: real arrow/Enter/Escape keys to that app.
+      if (nassauFocused()) {
+        dispatchNavInternal(command.key);
+        return;
+      }
+      if (sysInputActive()) {
+        const sym =
+          command.key === 'select'
+            ? 'Return'
+            : command.key === 'back'
+              ? 'Escape'
+              : command.key[0].toUpperCase() + command.key.slice(1);
+        systemInput.keySym(sym);
+        return;
+      }
+      dispatchNavInternal(command.key);
+      return;
+    }
+    case 'home': {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
       if (playerOpen) playerWindow?.close();
       toMain(command);
       return;
+    }
     case 'text': {
+      if (sysInputActive()) {
+        systemInput.keyText(command.text);
+        return;
+      }
       const contents = activeWebContents() ?? remoteTargetWindow()?.webContents;
       if (!contents) return;
       for (const ch of command.text) {
@@ -2209,6 +2442,11 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'key': {
+      if (sysInputActive()) {
+        if (command.key === 'backspace') systemInput.keyBackspace();
+        else systemInput.keySym('Return');
+        return;
+      }
       const contents = activeWebContents() ?? remoteTargetWindow()?.webContents;
       if (!contents) return;
       const keyCode = command.key === 'backspace' ? 'Backspace' : 'Enter';
@@ -2217,6 +2455,8 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'pointer-show': {
+      // The real cursor is already visible; nothing to show.
+      if (sysInputActive()) return;
       const target = remoteTargetWindow();
       if (!target) return;
       const [w, h] = target.getContentSize();
@@ -2227,6 +2467,10 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'pointer-move': {
+      if (sysInputActive()) {
+        systemInput.pointerMove(command.dx, command.dy);
+        return;
+      }
       const target = remoteTargetWindow();
       if (!target) return;
       const [w, h] = target.getContentSize();
@@ -2240,8 +2484,16 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'pointer-click': {
+      if (sysInputActive()) {
+        systemInput.pointerClick(command.button === 'right' ? 'right' : 'left');
+        return;
+      }
       sendPointerInput('mouseDown');
       sendPointerInput('mouseUp');
+      return;
+    }
+    case 'pointer-scroll': {
+      if (sysInputActive()) systemInput.pointerScroll(command.dy);
       return;
     }
   }
@@ -2261,8 +2513,22 @@ function registerIpcHandlers(): void {
   handleMain('nassau:set-tv-fullscreen', false, async (_event, on: unknown) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.setFullScreen(on === true);
+    // Entering TV mode: start the system-input session now so any
+    // portal consent dialog appears while the user is at the TV,
+    // not on the first trackpad swipe.
+    if (on === true && tvRemoteEnabled) void systemInput.ensureSession();
     return mainWindow.isFullScreen();
   });
+
+  handleMain(
+    'nassau:get-tv-system-status',
+    {
+      input: { backend: 'fallback', available: false, reason: 'unavailable' },
+      volume: { available: false, tool: null },
+      mpris: { available: false, player: null },
+    },
+    async () => tvSystemStatus()
+  );
 
   /* --- TV Remote --- */
 
@@ -3055,6 +3321,11 @@ app.whenReady().then(async () => {
     const savedDevices = Array.isArray(savedRemote?.devices) ? savedRemote.devices : [];
     tvRemote.pairing.devices = savedDevices as typeof tvRemote.pairing.devices;
     tvRemoteEnabled = savedRemote?.enabled === true;
+    const savedSystem = bootState?.tvRemoteSystem as StateRecord | undefined;
+    portalRestoreToken =
+      typeof savedSystem?.portalRestoreToken === 'string'
+        ? savedSystem.portalRestoreToken
+        : null;
     if (tvRemoteEnabled) {
       try {
         await tvRemote.start(TV_REMOTE_PORT);
@@ -3068,6 +3339,9 @@ app.whenReady().then(async () => {
   registerMediaProtocol();
   registerIpcHandlers();
   createWindow();
+  // A profile saved in TV mode with the remote on comes back in TV
+  // mode; start the system-input session alongside it.
+  maybeEnsureSystemInput();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

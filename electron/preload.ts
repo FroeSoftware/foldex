@@ -122,5 +122,6 @@ contextBridge.exposeInMainWorld('nassau', {
     return () => ipcRenderer.removeListener('nassau:tv-remote-pointer', listener);
   },
   setTvFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:set-tv-fullscreen', on),
+  getTvSystemStatus: () => ipcRenderer.invoke('nassau:get-tv-system-status'),
   gamepadCommand: (command: unknown) => ipcRenderer.invoke('nassau:gamepad-command', command),
 });
