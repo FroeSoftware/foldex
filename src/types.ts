@@ -213,6 +213,17 @@ export interface DisplaySettings {
    * may be looked up on Steam/iTunes/Wikipedia. Undefined = not asked.
    */
   coverFetchConsent?: boolean;
+  /**
+   * TV mode (10-foot UI): fullscreen couch layout driven by D-pad.
+   * Undefined/false means the desktop UI. Persisted; survives restart.
+   */
+  tvMode?: boolean;
+  /**
+   * True when TV mode auto-started the TV Remote server (vs. the user
+   * enabling it independently in Settings). Exiting TV mode stops the
+   * server only when this is set.
+   */
+  tvRemoteAutoStarted?: boolean;
 }
 
 export type TrimColorOption =
@@ -273,6 +284,65 @@ export interface NassauState {
    * false = declined ("Not now"), undefined = not asked yet.
    */
   iptvHealthConsent?: boolean;
+  /** TV Remote (phone web remote) settings; off unless enabled. */
+  tvRemote?: TvRemoteSettings;
+}
+
+/** One paired phone for the TV Remote. Only the token hash persists. */
+export interface RemoteDeviceInfo {
+  id: string;
+  name: string;
+  tokenHash: string;
+  createdAt: number;
+  lastSeenAt: number;
+}
+
+export interface TvRemoteSettings {
+  enabled: boolean;
+  devices: RemoteDeviceInfo[];
+}
+
+/** Live TV Remote status reported by the main process. */
+export interface TvRemoteStatus {
+  enabled: boolean;
+  running: boolean;
+  /** Base URL phones open, e.g. http://192.168.1.20:8123 (null when off). */
+  url: string | null;
+  /** QR code image (data URL) encoding the pairing URL. */
+  qrDataUrl: string | null;
+  /** Typed pairing code fallback. */
+  pairingCode: string | null;
+  /** True only while the TV connect popup is open. */
+  pairingOpen: boolean;
+  /** True after 10 failed pairing tries, until New code/reopen. */
+  pairingLocked: boolean;
+  /** True when the open popup's code has passed its short TTL. */
+  pairingExpired: boolean;
+  devices: { id: string; name: string; createdAt: number; lastSeenAt: number }[];
+}
+
+/** A control command from a paired phone, forwarded by main. */
+export type TvRemoteCommand =
+  | { type: 'nav'; key: 'up' | 'down' | 'left' | 'right' | 'select' | 'back' }
+  | { type: 'home' }
+  | { type: 'options' }
+  | { type: 'section'; delta: -1 | 1 }
+  | { type: 'playpause' }
+  | { type: 'volume'; delta: number }
+  | { type: 'mute' }
+  | { type: 'fullscreen' }
+  | { type: 'text'; text: string }
+  | { type: 'key'; key: 'backspace' | 'enter' }
+  | { type: 'pointer-move'; dx: number; dy: number }
+  | { type: 'pointer-click' }
+  | { type: 'pointer-show' };
+
+/** Playback state the main window reports for the remote's display. */
+export interface TvRemotePlaybackReport {
+  musicPlaying: boolean;
+  musicTitle: string | null;
+  musicVolume: number;
+  view: string;
 }
 
 /** One parsed channel from an M3U playlist / the iptv-org catalog. */
@@ -538,6 +608,8 @@ declare global {
         height: number;
       }) => Promise<{ ok: boolean }>;
       webBack: () => Promise<{ ok: boolean }>;
+      /** TV mode: forward one allowlisted key to the embedded page. */
+      webSendKey: (key: string) => Promise<{ ok: boolean }>;
       webForward: () => Promise<{ ok: boolean }>;
       /**
        * Hide/show the embedded web view while an app overlay (settings,
@@ -550,6 +622,28 @@ declare global {
       onWebNavState: (cb: (state: WebNavState) => void) => () => void;
       /** Subscribe to web-download completion/failure notices from main. */
       onWebDownload: (cb: (event: WebDownloadEvent) => void) => () => void;
+      /** TV Remote: read server/pairing status. */
+      tvRemoteGetStatus: () => Promise<TvRemoteStatus>;
+      /** TV Remote: turn the LAN remote server on/off (persisted). */
+      tvRemoteSetEnabled: (enabled: boolean) => Promise<TvRemoteStatus>;
+      /** TV Remote: report connect-popup visibility to main. */
+      tvRemoteSetPairingOpen: (open: boolean) => Promise<TvRemoteStatus>;
+      /** TV Remote: replace the open popup's QR + code and clear lockout. */
+      tvRemoteRefreshPairing: () => Promise<TvRemoteStatus>;
+      /** TV Remote: unpair a device. */
+      tvRemoteRevoke: (deviceId: string) => Promise<TvRemoteStatus>;
+      /** TV Remote: report menu-music/view state for the phone display. */
+      tvRemoteReportState: (report: TvRemotePlaybackReport) => void;
+      /** TV Remote: subscribe to commands from paired phones. */
+      onTvRemoteCommand: (cb: (command: TvRemoteCommand) => void) => () => void;
+      /** TV Remote: subscribe to server/pairing status changes. */
+      onTvRemoteStatus: (cb: (status: TvRemoteStatus) => void) => () => void;
+      /** TV Remote: pointer overlay position (fractions of window size). */
+      onTvRemotePointer: (cb: (pos: { x: number; y: number; visible: boolean }) => void) => () => void;
+      /** TV mode: put the main window in/out of fullscreen. */
+      setTvFullscreen: (on: boolean) => Promise<boolean>;
+      /** Gamepad: send one mapped controller command through main. */
+      gamepadCommand: (command: TvRemoteCommand) => Promise<{ ok: boolean }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {
@@ -567,6 +661,19 @@ declare global {
       getFullscreen: () => Promise<boolean>;
       /** Player window: subscribe to fullscreen state changes. */
       onFullscreenChanged: (cb: (isFullscreen: boolean) => void) => () => void;
+      /** Player window: TV Remote playback commands from main. */
+      onRemoteControl: (
+        cb: (control: { action: 'playpause' | 'volume' | 'mute' | 'fullscreen'; delta?: number }) => void
+      ) => () => void;
+      /** Player window: send one mapped gamepad command through main. */
+      gamepadCommand: (command: TvRemoteCommand) => Promise<{ ok: boolean }>;
+      /** Player window: report playback state for the TV Remote display. */
+      reportRemoteState: (state: {
+        playing: boolean;
+        volume: number;
+        muted: boolean;
+        title: string;
+      }) => void;
     };
   }
 }

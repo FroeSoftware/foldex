@@ -9,6 +9,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Tv,
   Volume2,
   X,
 } from 'lucide-react';
@@ -25,6 +26,8 @@ interface TopMenuBarProps {
   onChangeCardSize: (size: CardSize) => void;
   onToggleBadges: () => void;
   onOpenSettings: (tab: 'display' | 'audio' | 'about') => void;
+  /** Enter TV mode (10-foot UI). Primary entry: TV button by Settings. */
+  onEnterTvMode: () => void;
   /** Reports dropdown open state so the web view can yield the screen. */
   onMenuOpenChange?: (open: boolean) => void;
   onAddItem: () => void;
@@ -52,6 +55,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onChangeCardSize,
   onToggleBadges,
   onOpenSettings,
+  onEnterTvMode,
   onMenuOpenChange,
   onAddItem,
   onAddSubsection,
@@ -321,9 +325,20 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
 
         <button
           type="button"
-          className="icon-pill-btn"
+          className="icon-pill-btn tv-mode-btn"
+          onClick={onEnterTvMode}
+          title={t('tv.enterTvMode')}
+          aria-label={t('tv.enterTvMode')}
+        >
+          <Tv size={16} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-pill-btn settings-btn"
           onClick={() => onOpenSettings('display')}
           title={t('menu.openSettings')}
+          aria-label={t('menu.openSettings')}
         >
           <SlidersHorizontal size={16} />
         </button>

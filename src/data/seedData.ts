@@ -241,6 +241,7 @@ export function createInitialState(): NassauState {
       autoFetchCovers: true,
       language: 'en',
       channelSnapshots: false,
+      tvMode: false,
     },
     trim: {
       colorOption: 'ubuntu-orange',

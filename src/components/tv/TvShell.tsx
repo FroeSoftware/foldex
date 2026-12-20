@@ -1,0 +1,1566 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  Folder,
+  Globe,
+  Home,
+  MoreHorizontal,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings as SettingsIcon,
+  Star,
+  Tv,
+} from 'lucide-react';
+import iconChrome from '../../assets/icons/icon-chrome.png';
+import iconClassic from '../../assets/icons/icon-classic.png';
+import iconGold from '../../assets/icons/icon-gold.png';
+import iconSunset from '../../assets/icons/icon-sunset.png';
+import iconWhiteDark from '../../assets/icons/icon-white-dark.png';
+import {
+  DEFAULT_ICON_VARIANT,
+  DisplaySettings,
+  ICON_VARIANTS,
+  IconVariant,
+  LanguageCode,
+  LibraryEntry,
+  NassauState,
+  SubsectionItem,
+  TabItem,
+  TvRemoteCommand,
+  TvRemoteStatus,
+  WebBookmark,
+  WebNavState,
+} from '../../types';
+import { LANGUAGES, useT } from '../../i18n';
+import { toMediaUrl } from '../../utils/mediaUrl';
+import {
+  TvBackAction,
+  TvScreen,
+  currentTvFocus,
+  focusTvFirst,
+  moveTvFocus,
+  moveTvFocusIn,
+  setTvFocus,
+  tvBackAction,
+  tvFocusables,
+} from '../../utils/tvFocus';
+import { renderTabIcon } from '../TabIcon';
+import { WebView } from '../WebView';
+import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
+
+const ICON_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
+  chrome: { thumb: iconChrome, labelKey: 'settings.iconChrome' },
+  classic: { thumb: iconClassic, labelKey: 'settings.iconClassic' },
+  'white-dark': { thumb: iconWhiteDark, labelKey: 'settings.iconWhiteDark' },
+  sunset: { thumb: iconSunset, labelKey: 'settings.iconSunset' },
+  gold: { thumb: iconGold, labelKey: 'settings.iconGold' },
+};
+
+type OptionsTarget =
+  | { kind: 'item'; item: LibraryEntry }
+  | { kind: 'subsection'; sub: SubsectionItem }
+  | { kind: 'channel'; item: LibraryEntry }
+  | { kind: 'bookmark'; bookmark: WebBookmark };
+
+export interface TvShellProps {
+  state: NassauState;
+  gamepads: ConnectedGamepadInfo[];
+  tvRemoteStatus: TvRemoteStatus | null;
+  activeWebBookmark: WebBookmark | null;
+  webNav: WebNavState | null;
+  /** App registers the remote-command sink here while TV mode is on. */
+  navRef: React.MutableRefObject<((command: TvRemoteCommand) => void) | null>;
+  onUpdateDisplay: (patch: Partial<DisplaySettings>) => void;
+  onLaunchItem: (item: LibraryEntry) => void;
+  onPlayChannel: (item: LibraryEntry) => void;
+  onToggleFavorite: (item: LibraryEntry) => void;
+  onDeleteChannel: (item: LibraryEntry) => void;
+  onEditItem: (item: LibraryEntry) => void;
+  onDeleteItem: (item: LibraryEntry) => void;
+  onOpenSubsection: (sub: SubsectionItem) => void;
+  onEditSubsection: (sub: SubsectionItem) => void;
+  onDeleteSubsection: (sub: SubsectionItem) => void;
+  onOpenBookmark: (bookmark: WebBookmark) => void;
+  onCloseWebView: () => void;
+  onRenameBookmark: (bookmark: WebBookmark) => void;
+  onRemoveBookmark: (bookmark: WebBookmark) => void;
+  onTvAdd: (tab: TabItem) => void;
+  onTvRemoteSetEnabled: (enabled: boolean) => void;
+  onTvRemoteRefreshPairing: () => void;
+  onTvRemoteRevoke: (deviceId: string) => void;
+}
+
+const KEYBOARD_ROWS = [
+  '1234567890',
+  'QWERTYUIOP',
+  'ASDFGHJKL',
+  'ZXCVBNM',
+];
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+export const TvShell: React.FC<TvShellProps> = (props) => {
+  const { state, tvRemoteStatus } = props;
+  const t = useT();
+  const [screen, setScreen] = useState<TvScreen>({ kind: 'home' });
+  const [options, setOptions] = useState<OptionsTarget | null>(null);
+  /* Connect popup: shown on TV-mode entry when no phone is paired yet
+     (a paired phone goes straight in); reachable again from TV
+     settings. It floats over the current screen, home included. */
+  const [connectOpen, setConnectOpen] = useState(false);
+  const connectRef = useRef<HTMLDivElement | null>(null);
+  const optionsSheetRef = useRef<HTMLDivElement | null>(null);
+  const connectDecidedRef = useRef(false);
+  const connectAutoRef = useRef(false);
+  const prevDeviceCountRef = useRef<number | null>(null);
+  const prevPairingLockedRef = useRef(false);
+  const prevControllerConnectedRef = useRef(false);
+  const [justPaired, setJustPaired] = useState(false);
+  const [controllerNote, setControllerNote] = useState(false);
+  const controllerConnected = props.gamepads.length > 0;
+  const controllerConnectedRef = useRef(controllerConnected);
+  controllerConnectedRef.current = controllerConnected;
+  const pairedDeviceCount = tvRemoteStatus?.devices?.length ?? null;
+
+  /* Entry decision: a connected controller is the remote, so the
+     pairing popup is skipped. Gamepads can appear only after a
+     button press, so wait a short grace period on entry and keep
+     listening; a pad arriving while the auto-popup is open
+     dismisses it with a note. Manual Pair phone opens are never
+     auto-dismissed. */
+  useEffect(() => {
+    if (connectDecidedRef.current || pairedDeviceCount === null) return;
+    if (pairedDeviceCount > 0) {
+      connectDecidedRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      connectDecidedRef.current = true;
+      if (!controllerConnectedRef.current) {
+        connectAutoRef.current = true;
+        setConnectOpen(true);
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [pairedDeviceCount]);
+
+  useEffect(() => {
+    const wasConnected = prevControllerConnectedRef.current;
+    prevControllerConnectedRef.current = controllerConnected;
+    if (!connectOpen || !controllerConnected || wasConnected || !connectAutoRef.current) {
+      return;
+    }
+    setControllerNote(true);
+    const timer = window.setTimeout(() => {
+      setControllerNote(false);
+      connectAutoRef.current = false;
+      setConnectOpen(false);
+    }, 1600);
+    return () => window.clearTimeout(timer);
+  }, [connectOpen, controllerConnected]);
+
+  /* A phone pairing while the popup is open: confirm, then dismiss. */
+  useEffect(() => {
+    const count = tvRemoteStatus?.devices?.length ?? 0;
+    const prev = prevDeviceCountRef.current;
+    prevDeviceCountRef.current = count;
+    if (!connectOpen || prev === null || count <= prev) return;
+    setJustPaired(true);
+  }, [connectOpen, tvRemoteStatus]);
+  useEffect(() => {
+    if (!justPaired) return;
+    const timer = window.setTimeout(() => {
+      connectAutoRef.current = false;
+      setJustPaired(false);
+      setConnectOpen(false);
+    }, 1600);
+    return () => window.clearTimeout(timer);
+  }, [justPaired]);
+
+  /* Main is authoritative for pairing: it accepts codes only while
+     this popup is actually open. Report every visibility change and
+     close pairing if TV mode unmounts with the popup up. */
+  useEffect(() => {
+    void window.nassau?.tvRemoteSetPairingOpen(connectOpen);
+  }, [connectOpen]);
+  useEffect(
+    () => () => {
+      void window.nassau?.tvRemoteSetPairingOpen(false);
+    },
+    []
+  );
+
+  /* When the 10-try lockout lands, put D-pad focus on New code. */
+  useEffect(() => {
+    const locked = tvRemoteStatus?.pairingLocked === true;
+    const wasLocked = prevPairingLockedRef.current;
+    prevPairingLockedRef.current = locked;
+    if (!connectOpen || !locked || wasLocked) return;
+    const raf = window.requestAnimationFrame(() => {
+      const button = connectRef.current?.querySelector<HTMLElement>(
+        '[data-tv-id="connect-refresh"]'
+      );
+      if (button) setTvFocus(button);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [connectOpen, tvRemoteStatus?.pairingLocked]);
+  const [query, setQuery] = useState('');
+  const [clock, setClock] = useState(() => new Date());
+  const optionsReturnIdRef = useRef<string | null>(null);
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const connectOpenRef = useRef(connectOpen);
+  connectOpenRef.current = connectOpen;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(new Date()), 20_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const tabs = state.tabs;
+  const bookmarks = state.webBookmarks ?? [];
+
+  const itemsOf = useCallback(
+    (tabId: string) =>
+      state.items
+        .filter((i) => i.tabId === tabId)
+        .sort((a, b) => a.order - b.order),
+    [state.items]
+  );
+  const subsOf = useCallback(
+    (tabId: string, parentId: string | null) =>
+      state.subsections
+        .filter((s) => s.tabId === tabId && (s.parentId ?? null) === parentId)
+        .sort((a, b) => a.order - b.order),
+    [state.subsections]
+  );
+
+  /* Recently opened reuses the existing lastOpenedAt tracking (set on
+     launch/play today) — no new tracking is added for TV mode. */
+  const recentItems = useMemo(
+    () =>
+      state.items
+        .filter((i) => typeof i.lastOpenedAt === 'number')
+        .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))
+        .slice(0, 10),
+    [state.items]
+  );
+
+  const goSection = useCallback((tabId: string, subsectionId: string | null) => {
+    setScreen({ kind: 'section', tabId, subsectionId });
+  }, []);
+
+  const activateItem = useCallback(
+    (item: LibraryEntry) => {
+      if (item.sourceType === 'channel') props.onPlayChannel(item);
+      else props.onLaunchItem(item);
+    },
+    [props]
+  );
+
+  const openOptions = useCallback((target: OptionsTarget, returnId: string) => {
+    optionsReturnIdRef.current = returnId;
+    setOptions(target);
+  }, []);
+
+  const closeOptions = useCallback(() => {
+    setOptions(null);
+    const id = optionsReturnIdRef.current;
+    window.requestAnimationFrame(() => {
+      const el = id
+        ? document.querySelector<HTMLElement>(`[data-tv-id="${id}"]`)
+        : null;
+      if (el) setTvFocus(el);
+      else focusTvFirst();
+    });
+  }, []);
+
+  const parentSubsectionId = useMemo(() => {
+    if (screen.kind !== 'section' || !screen.subsectionId) return null;
+    const sub = state.subsections.find((s) => s.id === screen.subsectionId);
+    return sub?.parentId ?? null;
+  }, [screen, state.subsections]);
+
+  const handleBack = useCallback(() => {
+    const action: TvBackAction = tvBackAction(
+      {
+        screen: screenRef.current,
+        optionsOpen: optionsRef.current !== null,
+        connectOpen: connectOpenRef.current,
+      },
+      parentSubsectionId
+    );
+    switch (action) {
+      case 'close-connect':
+        connectAutoRef.current = false;
+        setConnectOpen(false);
+        return;
+      case 'close-options':
+        closeOptions();
+        return;
+      case 'close-web': {
+        // Walk page history first; at the start, leave the site.
+        if (props.webNav?.canGoBack) {
+          void window.nassau?.webBack();
+          return;
+        }
+        props.onCloseWebView();
+        const scr = screenRef.current;
+        if (scr.kind === 'web') goSection(scr.tabId, null);
+        return;
+      }
+      case 'up-subsection': {
+        const scr = screenRef.current;
+        if (scr.kind === 'section') goSection(scr.tabId, parentSubsectionId);
+        return;
+      }
+      case 'go-home':
+        setQuery('');
+        setScreen({ kind: 'home' });
+        return;
+      case 'stay':
+      default:
+        return;
+    }
+  }, [closeOptions, goSection, parentSubsectionId, props]);
+
+  const goHome = useCallback(() => {
+    connectAutoRef.current = false;
+    setConnectOpen(false);
+    setOptions(null);
+    setQuery('');
+    if (props.activeWebBookmark) props.onCloseWebView();
+    setScreen({ kind: 'home' });
+  }, [props]);
+
+  const activateFocused = useCallback(() => {
+    const list = tvFocusables();
+    const current = currentTvFocus(list);
+    if (!current) {
+      focusTvFirst();
+      return;
+    }
+    current.click();
+  }, []);
+
+  /* Y / Triangle (gamepad Options): toggle the focused card's
+     options sheet through its existing ••• stop. */
+  const handleOptionsCommand = useCallback(() => {
+    if (connectOpenRef.current) return;
+    if (optionsRef.current) {
+      closeOptions();
+      return;
+    }
+    const current = currentTvFocus(tvFocusables());
+    const optBtn = current?.classList.contains('tv-options-btn')
+      ? current
+      : current?.closest('.tv-card-wrap')?.querySelector<HTMLElement>('.tv-options-btn');
+    optBtn?.click();
+  }, [closeOptions]);
+
+  /* Bumpers: previous/next section in sidebar order. */
+  const cycleSection = useCallback(
+    (delta: -1 | 1) => {
+      if (connectOpenRef.current || optionsRef.current) return;
+      const tabs = state.tabs;
+      if (tabs.length === 0) return;
+      const scr = screenRef.current;
+      const currentTabId =
+        scr.kind === 'section' || scr.kind === 'web' ? scr.tabId : null;
+      if (!currentTabId) {
+        goSection(delta > 0 ? tabs[0].id : tabs[tabs.length - 1].id, null);
+        return;
+      }
+      const index = tabs.findIndex((tab) => tab.id === currentTabId);
+      const next = tabs[(index + delta + tabs.length) % tabs.length];
+      goSection(next.id, null);
+    },
+    [goSection, state.tabs]
+  );
+
+  /* D-pad handling shared by the phone remote and a physical keyboard. */
+  const handleNav = useCallback(
+    (key: 'up' | 'down' | 'left' | 'right' | 'select' | 'back') => {
+      if (key === 'back') return handleBack();
+      // Modal popups (connect card, options sheet) trap D-pad focus
+      // until dismissed with Back or their Continue/Cancel stop.
+      const modalRoot = connectOpenRef.current
+        ? connectRef.current
+        : optionsRef.current
+          ? optionsSheetRef.current
+          : null;
+      if (modalRoot) {
+        if (key === 'select') {
+          const list = tvFocusables(modalRoot);
+          const current = currentTvFocus(list);
+          if (current) current.click();
+          else moveTvFocusIn(modalRoot, 'down');
+          return;
+        }
+        moveTvFocusIn(modalRoot, key);
+        return;
+      }
+      // While the web page stop is focused, D-pad drives the page.
+      const list = tvFocusables();
+      const current = currentTvFocus(list);
+      if (current?.dataset.tvPage === 'true' && !optionsRef.current) {
+        if (key === 'select') {
+          void window.nassau?.webSendKey('Enter');
+          return;
+        }
+        if (key === 'up' || key === 'down') {
+          void window.nassau?.webSendKey(key === 'up' ? 'ArrowUp' : 'ArrowDown');
+          return;
+        }
+        // Left/right leave the page stop for the toolbar rail.
+        moveTvFocus(key);
+        return;
+      }
+      if (key === 'select') return activateFocused();
+      moveTvFocus(key);
+    },
+    [activateFocused, handleBack]
+  );
+
+  useEffect(() => {
+    props.navRef.current = (command: TvRemoteCommand) => {
+      if (command.type === 'nav') handleNav(command.key);
+      else if (command.type === 'home') goHome();
+      else if (command.type === 'options') handleOptionsCommand();
+      else if (command.type === 'section') cycleSection(command.delta);
+    };
+    return () => {
+      props.navRef.current = null;
+    };
+  }, [cycleSection, goHome, handleNav, handleOptionsCommand, props.navRef]);
+
+  /* Physical keyboard: arrows/Enter/Escape mirror the remote; in
+     search, typed characters (incl. the phone keyboard's char events
+     from main) append to the query. */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField =
+        target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
+      if (inField) return; // modals keep their own keyboard behavior
+      switch (e.key) {
+        case 'ArrowUp':
+          e.preventDefault();
+          handleNav('up');
+          return;
+        case 'ArrowDown':
+          e.preventDefault();
+          handleNav('down');
+          return;
+        case 'ArrowLeft':
+          e.preventDefault();
+          handleNav('left');
+          return;
+        case 'ArrowRight':
+          e.preventDefault();
+          handleNav('right');
+          return;
+        case 'Enter':
+          e.preventDefault();
+          handleNav('select');
+          return;
+        case 'Escape':
+          e.preventDefault();
+          handleNav('back');
+          return;
+        case 'Backspace':
+          if (screenRef.current.kind === 'search') {
+            e.preventDefault();
+            setQuery((q) => q.slice(0, -1));
+          }
+          return;
+        case 'ContextMenu':
+        case 'o':
+        case 'O': {
+          const el = currentTvFocus(tvFocusables());
+          const optBtn = el?.closest('.tv-card-wrap')?.querySelector<HTMLElement>('.tv-options-btn');
+          if (optBtn) {
+            e.preventDefault();
+            optBtn.click();
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    const onKeyPress = (e: KeyboardEvent) => {
+      if (screenRef.current.kind !== 'search') return;
+      const target = e.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (e.key && e.key.length === 1) setQuery((q) => (q + e.key).slice(0, 80));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keypress', onKeyPress);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keypress', onKeyPress);
+    };
+  }, [handleNav]);
+
+  /* Land focus deterministically whenever the screen changes. */
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      if (connectOpen && connectRef.current) {
+        moveTvFocusIn(connectRef.current, 'down');
+        return;
+      }
+      if (options && optionsSheetRef.current) {
+        moveTvFocusIn(optionsSheetRef.current, 'down');
+        return;
+      }
+      focusTvFirst();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [screen, options, connectOpen]);
+
+  const screenTitle =
+    screen.kind === 'home'
+      ? t('tv.home')
+      : screen.kind === 'search'
+        ? t('tv.search')
+        : screen.kind === 'settings'
+          ? t('tv.settings')
+          : screen.kind === 'web'
+            ? (bookmarks.find((b) => b.id === screen.bookmarkId)?.title ?? t('tv.web'))
+            : (tabs.find((tb) => tb.id === screen.tabId)?.name ?? '');
+
+  const timeLabel = clock.toLocaleTimeString(state.display.language ?? 'en', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  /* --- Card renderers --- */
+
+  const optionsButton = (target: OptionsTarget, id: string) => (
+    <button
+      type="button"
+      className="tv-options-btn"
+      data-tv-focusable="true"
+      data-tv-id={`${id}-options`}
+      aria-label={t('tv.optionsFor', {
+        name:
+          target.kind === 'subsection'
+            ? target.sub.name
+            : target.kind === 'bookmark'
+              ? target.bookmark.title
+              : target.item.title,
+      })}
+      onClick={() => openOptions(target, id)}
+    >
+      <MoreHorizontal size={26} />
+    </button>
+  );
+
+  const itemCard = (item: LibraryEntry, first = false) => {
+    const id = `item-${item.id}`;
+    const isChannel = item.sourceType === 'channel';
+    const cover = isChannel ? item.logoUrl : item.coverImage;
+    const coverUrl = cover && cover.startsWith('/') ? toMediaUrl(cover) : cover;
+    return (
+      <div className={`tv-card-wrap ${isChannel ? 'tv-card-wide' : ''}`} key={id}>
+        <button
+          type="button"
+          className={`tv-card ${isChannel ? 'tv-channel-card' : ''}`}
+          data-tv-focusable="true"
+          data-tv-id={id}
+          data-tv-focus-first={first ? 'true' : undefined}
+          onClick={() => activateItem(item)}
+        >
+          <span className="tv-card-art">
+            {coverUrl ? (
+              <img src={coverUrl} alt="" />
+            ) : isChannel ? (
+              <Tv size={64} />
+            ) : (
+              <Play size={64} />
+            )}
+            {isChannel && item.favorite && (
+              <span className="tv-fav-badge" aria-hidden="true">
+                <Star size={22} fill="#facc15" color="#facc15" />
+              </span>
+            )}
+          </span>
+          <span className="tv-card-title">{item.title}</span>
+          {item.subtitle && <span className="tv-card-sub">{item.subtitle}</span>}
+        </button>
+        {optionsButton(
+          isChannel ? { kind: 'channel', item } : { kind: 'item', item },
+          id
+        )}
+      </div>
+    );
+  };
+
+  const subCard = (sub: SubsectionItem, first = false) => {
+    const id = `sub-${sub.id}`;
+    const count = state.items.filter((i) => i.subsectionId === sub.id).length;
+    // A folder without its own cover borrows its first item's cover,
+    // matching how the desktop grid presents subsections.
+    const fallbackCover = state.items
+      .filter((i) => i.subsectionId === sub.id && i.coverImage)
+      .sort((a, b) => a.order - b.order)[0]?.coverImage;
+    const rawCover = sub.coverImage ?? fallbackCover;
+    const coverUrl =
+      rawCover && rawCover.startsWith('/') ? toMediaUrl(rawCover) : rawCover;
+    return (
+      <div className="tv-card-wrap" key={id}>
+        <button
+          type="button"
+          className="tv-card"
+          data-tv-focusable="true"
+          data-tv-id={id}
+          data-tv-focus-first={first ? 'true' : undefined}
+          onClick={() => {
+            props.onOpenSubsection(sub);
+            goSection(sub.tabId, sub.id);
+          }}
+        >
+          <span className="tv-card-art">
+            {coverUrl ? <img src={coverUrl} alt="" /> : <Folder size={64} />}
+          </span>
+          <span className="tv-card-title">{sub.name}</span>
+          <span className="tv-card-sub">
+            {t('grid.itemCount', {
+              count,
+              items: count === 1 ? t('common.item') : t('common.items'),
+            })}
+          </span>
+        </button>
+        {optionsButton({ kind: 'subsection', sub }, id)}
+      </div>
+    );
+  };
+
+  const bookmarkCard = (bookmark: WebBookmark, first = false) => {
+    const id = `bm-${bookmark.id}`;
+    return (
+      <div className="tv-card-wrap tv-card-wide" key={id}>
+        <button
+          type="button"
+          className="tv-card tv-channel-card"
+          data-tv-focusable="true"
+          data-tv-id={id}
+          data-tv-focus-first={first ? 'true' : undefined}
+          onClick={() => {
+            props.onOpenBookmark(bookmark);
+            setScreen({ kind: 'web', tabId: bookmark.tabId, bookmarkId: bookmark.id });
+          }}
+        >
+          <span className="tv-card-art">
+            <Globe size={64} />
+          </span>
+          <span className="tv-card-title">{bookmark.title}</span>
+          <span className="tv-card-sub">{hostOf(bookmark.url)}</span>
+        </button>
+        {optionsButton({ kind: 'bookmark', bookmark }, id)}
+      </div>
+    );
+  };
+
+  const seeAllCard = (tab: TabItem) => (
+    <button
+      type="button"
+      className="tv-card tv-seeall-card"
+      data-tv-focusable="true"
+      data-tv-id={`seeall-${tab.id}`}
+      onClick={() => goSection(tab.id, null)}
+    >
+      <ChevronRight size={48} />
+      <span className="tv-card-title">{t('tv.seeAll')}</span>
+    </button>
+  );
+
+  /* --- Screens --- */
+
+  const homeRows = useMemo(() => {
+    const rows: { id: string; title: string; cards: React.ReactNode[] }[] = [];
+    if (recentItems.length > 0) {
+      rows.push({
+        id: 'recent',
+        title: t('tv.recentlyOpened'),
+        cards: recentItems.map((item, idx) => itemCard(item, idx === 0)),
+      });
+    }
+    for (const tab of tabs) {
+      if (tab.kind === 'iptv') {
+        const channels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
+        const favorites = channels.filter((c) => c.favorite);
+        const shown = (favorites.length > 0 ? favorites : channels).slice(0, 10);
+        rows.push({
+          id: tab.id,
+          title:
+            favorites.length > 0 ? t('tv.liveFavorites') : tab.name,
+          cards: [
+            ...shown.map((item, idx) =>
+              itemCard(item, rows.length === 0 && idx === 0)
+            ),
+            seeAllCard(tab),
+          ],
+        });
+      } else if (tab.kind === 'web') {
+        const tabBookmarks = bookmarks
+          .filter((b) => b.tabId === tab.id)
+          .sort((a, b) => a.order - b.order)
+          .slice(0, 10);
+        rows.push({
+          id: tab.id,
+          title: tab.name,
+          cards: [
+            ...tabBookmarks.map((b, idx) =>
+              bookmarkCard(b, rows.length === 0 && idx === 0)
+            ),
+            seeAllCard(tab),
+          ],
+        });
+      } else {
+        const rootSubs = subsOf(tab.id, null).slice(0, 6);
+        const rootItems = itemsOf(tab.id)
+          .filter((i) => i.subsectionId === null)
+          .slice(0, 10);
+        const cards: React.ReactNode[] = [
+          ...rootSubs.map((sub, idx) =>
+            subCard(sub, rows.length === 0 && idx === 0)
+          ),
+          ...rootItems.map((item, idx) =>
+            itemCard(item, rows.length === 0 && rootSubs.length === 0 && idx === 0)
+          ),
+          seeAllCard(tab),
+        ];
+        rows.push({ id: tab.id, title: tab.name, cards });
+      }
+    }
+    return rows;
+    // Card renderers close over current state; rows rebuild each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, tabs, bookmarks, recentItems]);
+
+  const renderHome = () => (
+    <div className="tv-home">
+      {homeRows.map((row) => (
+        <section className="tv-row" key={row.id} aria-label={row.title}>
+          <h2 className="tv-row-title">{row.title}</h2>
+          <div className="tv-row-cards">{row.cards}</div>
+        </section>
+      ))}
+      {state.items.length === 0 && bookmarks.length === 0 && (
+        <p className="tv-empty">{t('tv.homeEmpty')}</p>
+      )}
+    </div>
+  );
+
+  const renderSection = (tabId: string, subsectionId: string | null) => {
+    const tab = tabs.find((tb) => tb.id === tabId) ?? tabs[0];
+    if (!tab) return null;
+    const trail: SubsectionItem[] = [];
+    if (subsectionId) {
+      let cursor = state.subsections.find((s) => s.id === subsectionId);
+      const seen = new Set<string>();
+      while (cursor && !seen.has(cursor.id)) {
+        seen.add(cursor.id);
+        trail.unshift(cursor);
+        cursor = cursor.parentId
+          ? state.subsections.find((s) => s.id === cursor?.parentId)
+          : undefined;
+      }
+    }
+    const crumbs = (
+      <div className="tv-crumbs">
+        <button
+          type="button"
+          className="tv-crumb"
+          data-tv-focusable="true"
+          data-tv-id="crumb-root"
+          onClick={() => goSection(tab.id, null)}
+        >
+          {tab.name}
+        </button>
+        {trail.map((sub) => (
+          <React.Fragment key={sub.id}>
+            <ChevronRight size={22} aria-hidden="true" />
+            <button
+              type="button"
+              className="tv-crumb"
+              data-tv-focusable="true"
+              data-tv-id={`crumb-${sub.id}`}
+              onClick={() => goSection(tab.id, sub.id)}
+            >
+              {sub.name}
+            </button>
+          </React.Fragment>
+        ))}
+      </div>
+    );
+
+    if (tab.kind === 'iptv') {
+      const channels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
+      const favorites = channels.filter((c) => c.favorite);
+      return (
+        <div className="tv-section">
+          {crumbs}
+          {favorites.length > 0 && (
+            <>
+              <h2 className="tv-row-title">{t('tv.liveFavorites')}</h2>
+              <div className="tv-grid tv-grid-wide">
+                {favorites.map((item, idx) => itemCard(item, idx === 0))}
+              </div>
+              <h2 className="tv-row-title">{t('tv.allChannels')}</h2>
+            </>
+          )}
+          <div className="tv-grid tv-grid-wide">
+            {channels.map((item, idx) =>
+              itemCard(item, favorites.length === 0 && idx === 0)
+            )}
+            <button
+              type="button"
+              className="tv-card tv-add-card tv-channel-card"
+              data-tv-focusable="true"
+              data-tv-id="add-card"
+              onClick={() => props.onTvAdd(tab)}
+            >
+              <Plus size={48} />
+              <span className="tv-card-title">{t('tv.addChannel')}</span>
+            </button>
+          </div>
+          {channels.length === 0 && <p className="tv-empty">{t('tv.noChannels')}</p>}
+        </div>
+      );
+    }
+
+    if (tab.kind === 'web') {
+      const tabBookmarks = bookmarks
+        .filter((b) => b.tabId === tab.id)
+        .sort((a, b) => a.order - b.order);
+      return (
+        <div className="tv-section">
+          {crumbs}
+          <div className="tv-grid tv-grid-wide">
+            {tabBookmarks.map((b, idx) => bookmarkCard(b, idx === 0))}
+            <button
+              type="button"
+              className="tv-card tv-add-card tv-channel-card"
+              data-tv-focusable="true"
+              data-tv-id="add-card"
+              data-tv-focus-first={tabBookmarks.length === 0 ? 'true' : undefined}
+              onClick={() => props.onTvAdd(tab)}
+            >
+              <Plus size={48} />
+              <span className="tv-card-title">{t('web.addBookmark')}</span>
+            </button>
+          </div>
+          {tabBookmarks.length === 0 && <p className="tv-empty">{t('web.noBookmarks')}</p>}
+        </div>
+      );
+    }
+
+    const childSubs = subsOf(tab.id, subsectionId);
+    const childItems = itemsOf(tab.id).filter(
+      (i) => i.subsectionId === subsectionId
+    );
+    const firstIsSub = childSubs.length > 0;
+    return (
+      <div className="tv-section">
+        {crumbs}
+        <div className="tv-grid">
+          {childSubs.map((sub, idx) => subCard(sub, idx === 0))}
+          {childItems.map((item, idx) => itemCard(item, !firstIsSub && idx === 0))}
+          <button
+            type="button"
+            className="tv-card tv-add-card"
+            data-tv-focusable="true"
+            data-tv-id="add-card"
+            data-tv-focus-first={
+              childSubs.length === 0 && childItems.length === 0 ? 'true' : undefined
+            }
+            onClick={() => props.onTvAdd(tab)}
+          >
+            <Plus size={48} />
+            <span className="tv-card-title">{t('grid.addItem')}</span>
+          </button>
+        </div>
+        {childSubs.length === 0 && childItems.length === 0 && (
+          <p className="tv-empty">{t('tv.sectionEmpty')}</p>
+        )}
+      </div>
+    );
+  };
+
+  const searchResults = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return { items: [] as LibraryEntry[], subs: [] as SubsectionItem[], bms: [] as WebBookmark[] };
+    return {
+      items: state.items
+        .filter(
+          (i) =>
+            i.title.toLowerCase().includes(q) ||
+            (i.subtitle ?? '').toLowerCase().includes(q)
+        )
+        .slice(0, 18),
+      subs: state.subsections
+        .filter((s) => s.name.toLowerCase().includes(q))
+        .slice(0, 6),
+      bms: bookmarks.filter((b) => b.title.toLowerCase().includes(q)).slice(0, 6),
+    };
+  }, [query, state.items, state.subsections, bookmarks]);
+
+  const renderSearch = () => (
+    <div className="tv-search">
+      <div className="tv-search-box" role="status" aria-label={t('tv.search')}>
+        <Search size={34} aria-hidden="true" />
+        <span className="tv-search-query">
+          {query || t('tv.searchPlaceholder')}
+        </span>
+        {query && <span className="tv-search-caret" aria-hidden="true" />}
+      </div>
+      <p className="tv-search-hint">{t('tv.searchPhoneHint')}</p>
+      <div className="tv-keyboard" role="group" aria-label={t('tv.keyboard')}>
+        {KEYBOARD_ROWS.map((row) => (
+          <div className="tv-key-row" key={row}>
+            {row.split('').map((ch) => (
+              <button
+                type="button"
+                key={ch}
+                className="tv-key"
+                data-tv-focusable="true"
+                data-tv-id={`key-${ch}`}
+                data-tv-focus-first={ch === '1' ? 'true' : undefined}
+                onClick={() => setQuery((q) => (q + ch).slice(0, 80))}
+              >
+                {ch}
+              </button>
+            ))}
+          </div>
+        ))}
+        <div className="tv-key-row">
+          <button
+            type="button"
+            className="tv-key tv-key-wide"
+            data-tv-focusable="true"
+            data-tv-id="key-space"
+            onClick={() => setQuery((q) => (q + ' ').slice(0, 80))}
+          >
+            {t('tv.keySpace')}
+          </button>
+          <button
+            type="button"
+            className="tv-key tv-key-wide"
+            data-tv-focusable="true"
+            data-tv-id="key-backspace"
+            onClick={() => setQuery((q) => q.slice(0, -1))}
+          >
+            {t('tv.keyDelete')}
+          </button>
+          <button
+            type="button"
+            className="tv-key tv-key-wide"
+            data-tv-focusable="true"
+            data-tv-id="key-clear"
+            onClick={() => setQuery('')}
+          >
+            {t('common.clear')}
+          </button>
+          <button
+            type="button"
+            className="tv-key tv-key-wide"
+            data-tv-focusable="true"
+            data-tv-id="key-done"
+            onClick={handleBack}
+          >
+            {t('tv.keyDone')}
+          </button>
+        </div>
+      </div>
+      <div className="tv-grid tv-search-results">
+        {searchResults.subs.map((sub) => subCard(sub))}
+        {searchResults.items.map((item) => itemCard(item))}
+        {searchResults.bms.map((b) => bookmarkCard(b))}
+      </div>
+      {query.trim() &&
+        searchResults.items.length === 0 &&
+        searchResults.subs.length === 0 &&
+        searchResults.bms.length === 0 && (
+          <p className="tv-empty">{t('grid.noMatches')}</p>
+        )}
+    </div>
+  );
+
+  const renderSettings = () => {
+    const status = tvRemoteStatus;
+    return (
+      <div className="tv-settings">
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('tv.settingsIcon')}</h2>
+          <div className="tv-icon-row">
+            {ICON_VARIANTS.map((variant, idx) => (
+              <button
+                type="button"
+                key={variant}
+                className={`tv-icon-choice ${
+                  (state.display.iconVariant ?? DEFAULT_ICON_VARIANT) === variant
+                    ? 'is-active'
+                    : ''
+                }`}
+                data-tv-focusable="true"
+                data-tv-id={`icon-${variant}`}
+                data-tv-focus-first={idx === 0 ? 'true' : undefined}
+                onClick={() => props.onUpdateDisplay({ iconVariant: variant })}
+              >
+                <img src={ICON_ART[variant].thumb} alt="" />
+                <span>{t(ICON_ART[variant].labelKey)}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('tv.settingsLanguage')}</h2>
+          <div className="tv-lang-row">
+            {LANGUAGES.map((lang) => (
+              <button
+                type="button"
+                key={lang.code}
+                className={`tv-lang-choice ${
+                  (state.display.language ?? 'en') === lang.code ? 'is-active' : ''
+                }`}
+                data-tv-focusable="true"
+                data-tv-id={`lang-${lang.code}`}
+                onClick={() =>
+                  props.onUpdateDisplay({ language: lang.code as LanguageCode })
+                }
+              >
+                {lang.nativeName}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('settings.tvRemote')}</h2>
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{t('tv.connectPhone')}</span>
+            <button
+              type="button"
+              className="tv-action-btn"
+              data-tv-focusable="true"
+              data-tv-id="connect-open"
+              onClick={() => {
+                connectAutoRef.current = false;
+                setConnectOpen(true);
+              }}
+            >
+              {t('tv.pairPhone')}
+            </button>
+          </div>
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{t('settings.tvRemoteEnable')}</span>
+            <button
+              type="button"
+              className={`tv-toggle ${status?.enabled ? 'is-on' : ''}`}
+              data-tv-focusable="true"
+              data-tv-id="remote-toggle"
+              aria-pressed={status?.enabled === true}
+              onClick={() => props.onTvRemoteSetEnabled(!(status?.enabled === true))}
+            >
+              {status?.enabled ? t('tv.on') : t('tv.off')}
+            </button>
+          </div>
+          {status?.running && !status.pairingOpen && (
+            <p className="tv-settings-note">{t('tv.connectClosed')}</p>
+          )}
+          {status?.running && status.pairingOpen && (
+            <div className="tv-pair-row">
+              {status.qrDataUrl && (
+                <img
+                  className="tv-pair-qr"
+                  src={status.qrDataUrl}
+                  alt={t('settings.tvRemoteQrAlt')}
+                />
+              )}
+              <div className="tv-pair-info">
+                <div className="tv-pair-title">{t('settings.tvRemotePairTitle')}</div>
+                <div className="tv-pair-desc">{t('settings.tvRemotePairDesc')}</div>
+                <div className="tv-pair-code">{status.pairingCode}</div>
+                <div className="tv-pair-url">{status.url}</div>
+                <button
+                  type="button"
+                  className="tv-action-btn"
+                  data-tv-focusable="true"
+                  data-tv-id="remote-refresh"
+                  onClick={props.onTvRemoteRefreshPairing}
+                >
+                  <RefreshCw size={24} />
+                  <span>{t('settings.tvRemoteRefresh')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {(status?.devices ?? []).map((device) => (
+            <div className="tv-settings-row" key={device.id}>
+              <span className="tv-settings-label">{device.name}</span>
+              <button
+                type="button"
+                className="tv-action-btn tv-danger-btn"
+                data-tv-focusable="true"
+                data-tv-id={`revoke-${device.id}`}
+                onClick={() => props.onTvRemoteRevoke(device.id)}
+              >
+                {t('settings.tvRemoteRevoke')}
+              </button>
+            </div>
+          ))}
+        </section>
+
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('tv.controllersTitle')}</h2>
+          {props.gamepads.length === 0 ? (
+            <p className="tv-settings-note">{t('tv.controllerNone')}</p>
+          ) : (
+            props.gamepads.map((pad) => (
+              <div className="tv-settings-row" key={`${pad.index}-${pad.id}`}>
+                <span className="tv-settings-label">{pad.id}</span>
+                <span className="tv-controller-status">{t('tv.controllerConnected')}</span>
+              </div>
+            ))
+          )}
+          <div className="tv-controller-legend">
+            <div className="tv-pair-title">{t('tv.controllerLegendTitle')}</div>
+            {GAMEPAD_LEGEND.map((entry) => (
+              <div className="tv-legend-row" key={entry.labelKey}>
+                <span className="tv-legend-buttons">{entry.buttons}</span>
+                <span>{t(entry.labelKey)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="tv-settings-group">
+          <button
+            type="button"
+            className="tv-action-btn tv-exit-btn"
+            data-tv-focusable="true"
+            data-tv-id="exit-tv"
+            onClick={() => props.onUpdateDisplay({ tvMode: false })}
+          >
+            {t('tv.exitTvMode')}
+          </button>
+          <p className="tv-settings-note">{t('tv.settingsDesktopNote')}</p>
+        </section>
+      </div>
+    );
+  };
+
+  const renderWeb = (tabId: string, bookmarkId: string) => {
+    const bookmark =
+      bookmarks.find((b) => b.id === bookmarkId) ?? props.activeWebBookmark;
+    return (
+      <div className="tv-web">
+        <div className="tv-web-bar">
+          <button
+            type="button"
+            className="tv-web-btn"
+            data-tv-focusable="true"
+            data-tv-id="web-back"
+            disabled={props.webNav?.canGoBack !== true}
+            onClick={() => void window.nassau?.webBack()}
+            aria-label={t('web.back')}
+          >
+            <ArrowLeft size={28} />
+          </button>
+          <button
+            type="button"
+            className="tv-web-btn"
+            data-tv-focusable="true"
+            data-tv-id="web-forward"
+            disabled={props.webNav?.canGoForward !== true}
+            onClick={() => void window.nassau?.webForward()}
+            aria-label={t('web.forward')}
+          >
+            <ArrowRight size={28} />
+          </button>
+          <button
+            type="button"
+            className="tv-web-btn tv-web-page-btn"
+            data-tv-focusable="true"
+            data-tv-id="web-page"
+            data-tv-page="true"
+            data-tv-focus-first="true"
+            onClick={() => void window.nassau?.webSendKey('Enter')}
+          >
+            {t('tv.webPage')}
+          </button>
+          <span className="tv-web-title">{bookmark?.title ?? ''}</span>
+          <span className="tv-web-hint">{t('tv.webHint')}</span>
+        </div>
+        <div className="tv-web-host">
+          <WebView
+            bookmark={bookmark}
+            navState={props.webNav}
+            onBack={() => void window.nassau?.webBack()}
+            onForward={() => void window.nassau?.webForward()}
+            onAddBookmark={() => goSection(tabId, null)}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  /* --- Options sheet --- */
+
+  const optionsActions = (): { id: string; label: string; run: () => void }[] => {
+    if (!options) return [];
+    switch (options.kind) {
+      case 'item':
+        return [
+          {
+            id: 'play',
+            label: t('grid.launchPlay'),
+            run: () => {
+              setOptions(null);
+              activateItem(options.item);
+            },
+          },
+          {
+            id: 'edit',
+            label: t('grid.editItem'),
+            run: () => {
+              setOptions(null);
+              props.onEditItem(options.item);
+            },
+          },
+          {
+            id: 'delete',
+            label: t('grid.deleteItem'),
+            run: () => {
+              setOptions(null);
+              props.onDeleteItem(options.item);
+            },
+          },
+        ];
+      case 'channel':
+        return [
+          {
+            id: 'play',
+            label: t('tv.playChannel'),
+            run: () => {
+              setOptions(null);
+              props.onPlayChannel(options.item);
+            },
+          },
+          {
+            id: 'favorite',
+            label: options.item.favorite ? t('iptv.unfavorite') : t('iptv.favorite'),
+            run: () => {
+              setOptions(null);
+              props.onToggleFavorite(options.item);
+            },
+          },
+          {
+            id: 'delete',
+            label: t('confirm.removeChannel'),
+            run: () => {
+              setOptions(null);
+              props.onDeleteChannel(options.item);
+            },
+          },
+        ];
+      case 'subsection':
+        return [
+          {
+            id: 'open',
+            label: t('tv.openFolder'),
+            run: () => {
+              setOptions(null);
+              props.onOpenSubsection(options.sub);
+              goSection(options.sub.tabId, options.sub.id);
+            },
+          },
+          {
+            id: 'edit',
+            label: t('grid.editSubsection'),
+            run: () => {
+              setOptions(null);
+              props.onEditSubsection(options.sub);
+            },
+          },
+          {
+            id: 'delete',
+            label: t('grid.deleteSubsection'),
+            run: () => {
+              setOptions(null);
+              props.onDeleteSubsection(options.sub);
+            },
+          },
+        ];
+      case 'bookmark':
+        return [
+          {
+            id: 'open',
+            label: t('tv.openSite'),
+            run: () => {
+              setOptions(null);
+              props.onOpenBookmark(options.bookmark);
+              setScreen({
+                kind: 'web',
+                tabId: options.bookmark.tabId,
+                bookmarkId: options.bookmark.id,
+              });
+            },
+          },
+          {
+            id: 'rename',
+            label: t('web.rename'),
+            run: () => {
+              setOptions(null);
+              props.onRenameBookmark(options.bookmark);
+            },
+          },
+          {
+            id: 'remove',
+            label: t('web.remove'),
+            run: () => {
+              setOptions(null);
+              props.onRemoveBookmark(options.bookmark);
+            },
+          },
+        ];
+      default:
+        return [];
+    }
+  };
+
+  const optionsTitle = !options
+    ? ''
+    : options.kind === 'subsection'
+      ? options.sub.name
+      : options.kind === 'bookmark'
+        ? options.bookmark.title
+        : options.item.title;
+
+  const railActive =
+    screen.kind === 'home'
+      ? 'home'
+      : screen.kind === 'search'
+        ? 'search'
+        : screen.kind === 'settings'
+          ? 'settings'
+          : screen.tabId;
+
+  return (
+    <div className="tv-shell">
+      <header className="tv-topbar">
+        <span className="tv-wordmark">nassau</span>
+        <span className="tv-topbar-section">{screenTitle}</span>
+        <span className="tv-topbar-spacer" />
+        {tvRemoteStatus?.enabled && (
+          <span className="tv-remote-status">
+            <span className="tv-remote-dot" aria-hidden="true" />
+            {(tvRemoteStatus.devices?.length ?? 0) > 0
+              ? t('tv.remoteConnected')
+              : t('tv.remoteReady')}
+          </span>
+        )}
+        <span className="tv-clock">{timeLabel}</span>
+      </header>
+
+      <div className="tv-body">
+        <nav className="tv-rail" aria-label={t('tv.navLabel')}>
+          <button
+            type="button"
+            className={`tv-rail-btn ${railActive === 'home' ? 'is-active' : ''}`}
+            data-tv-focusable="true"
+            data-tv-id="rail-home"
+            onClick={goHome}
+          >
+            <Home size={30} />
+            <span>{t('tv.home')}</span>
+          </button>
+          {tabs.map((tab) => (
+            <button
+              type="button"
+              key={tab.id}
+              className={`tv-rail-btn ${railActive === tab.id ? 'is-active' : ''}`}
+              data-tv-focusable="true"
+              data-tv-id={`rail-${tab.id}`}
+              onClick={() => goSection(tab.id, null)}
+            >
+              {renderTabIcon(tab.icon, 30)}
+              <span>{tab.name}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`tv-rail-btn ${railActive === 'search' ? 'is-active' : ''}`}
+            data-tv-focusable="true"
+            data-tv-id="rail-search"
+            onClick={() => setScreen({ kind: 'search' })}
+          >
+            <Search size={30} />
+            <span>{t('tv.search')}</span>
+          </button>
+          <button
+            type="button"
+            className={`tv-rail-btn ${railActive === 'settings' ? 'is-active' : ''}`}
+            data-tv-focusable="true"
+            data-tv-id="rail-settings"
+            onClick={() => setScreen({ kind: 'settings' })}
+          >
+            <SettingsIcon size={30} />
+            <span>{t('tv.settings')}</span>
+          </button>
+        </nav>
+
+        <main className="tv-main">
+          {screen.kind === 'home' && renderHome()}
+          {screen.kind === 'section' &&
+            renderSection(screen.tabId, screen.subsectionId)}
+          {screen.kind === 'search' && renderSearch()}
+          {screen.kind === 'settings' && renderSettings()}
+          {screen.kind === 'web' && renderWeb(screen.tabId, screen.bookmarkId)}
+        </main>
+      </div>
+
+      <footer className="tv-hints" aria-hidden="true">
+        <span>{t('tv.hintNav')}</span>
+        <span>{t('tv.hintSelect')}</span>
+        <span>{t('tv.hintBack')}</span>
+        <span>{t('tv.hintOptions')}</span>
+      </footer>
+
+      {connectOpen && (
+        <div className="tv-connect-scrim">
+          <div
+            className={`tv-connect-card ${
+              tvRemoteStatus?.pairingLocked ? 'is-locked' : ''
+            }`}
+            role="dialog"
+            aria-label={t('tv.connectTitle')}
+            ref={connectRef}
+          >
+            <div className="tv-connect-title">{t('tv.connectTitle')}</div>
+            {tvRemoteStatus?.running && tvRemoteStatus.qrDataUrl ? (
+              <img
+                className="tv-connect-qr"
+                src={tvRemoteStatus.qrDataUrl}
+                alt={t('settings.tvRemoteQrAlt')}
+              />
+            ) : (
+              <div className="tv-connect-starting">
+                {tvRemoteStatus?.pairingExpired
+                  ? t('tv.connectExpired')
+                  : t('tv.connectStarting')}
+              </div>
+            )}
+            {tvRemoteStatus?.url && (
+              <div className="tv-connect-url">{tvRemoteStatus.url}</div>
+            )}
+            {tvRemoteStatus?.pairingCode && (
+              <div
+                className="tv-connect-code"
+                aria-label={t('settings.tvRemoteCodeLabel')}
+              >
+                {tvRemoteStatus.pairingCode}
+              </div>
+            )}
+            <div
+              className={`tv-connect-hint ${
+                tvRemoteStatus?.pairingLocked ? 'is-locked' : ''
+              }`}
+              aria-live="polite"
+            >
+              {controllerNote
+                ? t('tv.controllerConnectedNote')
+                : tvRemoteStatus?.pairingLocked
+                  ? t('tv.connectLocked')
+                  : justPaired
+                  ? t('tv.connectPaired')
+                  : tvRemoteStatus?.pairingExpired
+                    ? t('tv.connectExpired')
+                    : (tvRemoteStatus?.devices?.length ?? 0) > 0
+                      ? t('tv.connectAlreadyPaired')
+                      : t('tv.connectHint')}
+            </div>
+            <div className="tv-connect-actions">
+              <button
+                type="button"
+                className="tv-action-btn tv-connect-continue"
+                data-tv-focusable="true"
+                data-tv-id="connect-continue"
+                data-tv-focus-first="true"
+                onClick={() => {
+                  connectAutoRef.current = false;
+                  setConnectOpen(false);
+                }}
+              >
+                {t('tv.connectContinue')}
+              </button>
+              {tvRemoteStatus?.running && (
+                <button
+                  type="button"
+                  className="tv-action-btn"
+                  data-tv-focusable="true"
+                  data-tv-id="connect-refresh"
+                  onClick={props.onTvRemoteRefreshPairing}
+                >
+                  <RefreshCw size={24} />
+                  <span>{t('settings.tvRemoteRefresh')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {options && (
+        <div className="tv-options-scrim">
+          <div
+            className="tv-options-sheet"
+            role="menu"
+            aria-label={optionsTitle}
+            ref={optionsSheetRef}
+          >
+            <div className="tv-options-title">{optionsTitle}</div>
+            {optionsActions().map((action, idx) => (
+              <button
+                type="button"
+                key={action.id}
+                className="tv-options-action"
+                data-tv-focusable="true"
+                data-tv-id={`opt-${action.id}`}
+                data-tv-focus-first={idx === 0 ? 'true' : undefined}
+                onClick={action.run}
+              >
+                {action.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="tv-options-action tv-options-cancel"
+              data-tv-focusable="true"
+              data-tv-id="opt-cancel"
+              onClick={closeOptions}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

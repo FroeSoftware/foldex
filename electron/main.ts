@@ -56,6 +56,14 @@ import {
 } from './iconVariant';
 import { partitionForBookmark, validateWebUrl } from './webBookmarks';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
+import {
+  lanAddress,
+  parseRemoteCommand,
+  TvRemoteServer,
+  type RemoteCommand,
+  type RemotePublicState,
+} from './tvRemote';
+import QRCode from 'qrcode';
 
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
@@ -565,6 +573,7 @@ function openPlayerWindow(payload: PlayerPayload): void {
   });
   playerWindow.on('closed', () => {
     playerWindow = null;
+    playerRemoteState = null;
     // Menu music paused for this stream resumes when the player goes
     // away (the renderer only clears its launch-pause flag, so a
     // manual pause still wins). No-op while quitting: the main
@@ -574,6 +583,16 @@ function openPlayerWindow(payload: PlayerPayload): void {
     }
   });
   loadRendererPage(playerWindow, 'player.html');
+
+  // TV mode: the player takes the whole TV. Back on the remote
+  // leaves fullscreen first, then closes (existing routing).
+  const inTvMode =
+    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+  if (inTvMode) {
+    playerWindow.once('ready-to-show', () => {
+      if (playerWindow && !playerWindow.isDestroyed()) playerWindow.setFullScreen(true);
+    });
+  }
 }
 
 /* --- Embedded web view (Web sections) ---
@@ -898,6 +917,15 @@ function createWindow(): BrowserWindow {
   });
 
   loadRendererPage(win, 'index.html');
+
+  // TV mode persists across restarts: a profile saved with TV mode on
+  // comes back fullscreen in the 10-foot layout.
+  const bootDisplay = (currentState()?.display ?? {}) as Record<string, unknown>;
+  if (bootDisplay.tvMode === true) {
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.setFullScreen(true);
+    });
+  }
 
   return win;
 }
@@ -1375,6 +1403,9 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
   if (!validated) {
     return { ok: false, error: 'State failed validation; keeping the last good save.' };
   }
+  // TV Remote pairings are main-authoritative: a renderer save must
+  // never resurrect a revoked device or drop a fresh pairing.
+  validated.tvRemote = authoritativeTvRemote();
   try {
     // Note: saving state does not register new media paths. Paths enter
     // the allowlist only via dialogs/resolvers/fetches (main-side) or
@@ -1853,6 +1884,369 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
   }
 }
 
+/* --- TV Remote (phone web remote, LAN only, opt-in) --- */
+
+const TV_REMOTE_PORT = 8123;
+
+interface TvRemoteStatusPayload {
+  enabled: boolean;
+  running: boolean;
+  url: string | null;
+  qrDataUrl: string | null;
+  pairingCode: string | null;
+  pairingOpen: boolean;
+  pairingLocked: boolean;
+  pairingExpired: boolean;
+  devices: { id: string; name: string; createdAt: number; lastSeenAt: number }[];
+}
+
+let tvRemoteEnabled = false;
+let musicReport = { musicPlaying: false, musicTitle: null as string | null, musicVolume: 0.5, view: 'library' };
+let playerRemoteState: { playing: boolean; volume: number; muted: boolean; title: string } | null = null;
+let pointerPos = { x: 0, y: 0 };
+let pointerVisible = false;
+
+const tvRemote = new TvRemoteServer({
+  onCommand: (command) => dispatchRemoteCommand(command),
+  getPublicState: () => remotePublicState(),
+  onDevicesChanged: () => {
+    persistTvRemote();
+    broadcastTvRemoteStatus();
+  },
+  onPairingChanged: () => {
+    broadcastTvRemoteStatus();
+  },
+});
+
+function remotePublicState(): RemotePublicState {
+  if (playerWindow && !playerWindow.isDestroyed() && playerRemoteState) {
+    return {
+      nowPlaying: playerRemoteState.title || pendingPlayerPayload?.title || null,
+      playing: playerRemoteState.playing,
+      volume: playerRemoteState.volume,
+      muted: playerRemoteState.muted,
+      fullscreen: playerWindow.isFullScreen(),
+      view: 'player',
+    };
+  }
+  return {
+    nowPlaying: musicReport.musicTitle,
+    playing: musicReport.musicPlaying,
+    volume: musicReport.musicVolume,
+    muted: !musicReport.musicPlaying && musicReport.musicTitle !== null ? false : false,
+    fullscreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
+    view: musicReport.view,
+  };
+}
+
+/** Main is authoritative for tvRemote in state; renderer saves can't clobber it. */
+function authoritativeTvRemote(): StateRecord {
+  return {
+    enabled: tvRemoteEnabled,
+    devices: tvRemote.pairing.devices.map((d) => ({ ...d })),
+  };
+}
+
+function persistTvRemote(): void {
+  const state = currentState();
+  if (!state) return;
+  state.tvRemote = authoritativeTvRemote();
+  saveStateToDisk(state);
+}
+
+async function tvRemoteStatus(): Promise<TvRemoteStatusPayload> {
+  const devices = tvRemote.pairing.devices.map((d) => ({
+    id: d.id,
+    name: d.name,
+    createdAt: d.createdAt,
+    lastSeenAt: d.lastSeenAt,
+  }));
+  const pairingState = {
+    pairingOpen: tvRemote.pairing.isPairingOpen,
+    pairingLocked: tvRemote.pairing.isPairingLocked,
+    pairingExpired: tvRemote.pairing.isPairingExpired,
+  };
+  if (!tvRemote.running) {
+    return {
+      enabled: tvRemoteEnabled,
+      running: false,
+      url: null,
+      qrDataUrl: null,
+      pairingCode: null,
+      ...pairingState,
+      devices,
+    };
+  }
+  const pairing = tvRemote.pairing.currentPairing();
+  const url = `http://${lanAddress()}:${tvRemote.port}/`;
+  let qrDataUrl: string | null = null;
+  if (pairing) {
+    try {
+      qrDataUrl = await QRCode.toDataURL(`${url}#pair=${pairing.qrToken}`, { width: 260, margin: 1 });
+    } catch {
+      qrDataUrl = null;
+    }
+  }
+  return {
+    enabled: tvRemoteEnabled,
+    running: true,
+    url,
+    qrDataUrl,
+    pairingCode: pairing?.code ?? null,
+    ...pairingState,
+    devices,
+  };
+}
+
+function broadcastTvRemoteStatus(): void {
+  void tvRemoteStatus().then((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('nassau:tv-remote-status', status);
+    }
+  });
+}
+
+async function setTvRemoteEnabled(enabled: boolean): Promise<TvRemoteStatusPayload> {
+  tvRemoteEnabled = enabled;
+  if (enabled && !tvRemote.running) {
+    try {
+      await tvRemote.start(TV_REMOTE_PORT);
+    } catch {
+      await tvRemote.start(0);
+    }
+  } else if (!enabled && tvRemote.running) {
+    await tvRemote.stop();
+  }
+  persistTvRemote();
+  const status = await tvRemoteStatus();
+  broadcastTvRemoteStatus();
+  return status;
+}
+
+function remoteTargetWindow(): BrowserWindow | null {
+  if (playerWindow && !playerWindow.isDestroyed() && playerWindow.isFocused()) return playerWindow;
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  return null;
+}
+
+/** The embedded web view's contents when a site is open and visible. */
+function activeWebContents(): Electron.WebContents | null {
+  if (webView && !webView.webContents.isDestroyed() && !webViewOverlayHidden) {
+    return webView.webContents;
+  }
+  return null;
+}
+
+/**
+ * Route pointer input to whichever surface is under the pointer:
+ * the embedded web view (local coords) or the window renderer.
+ */
+function sendPointerInput(type: 'mouseMove' | 'mouseDown' | 'mouseUp'): void {
+  const webContents = activeWebContents();
+  if (
+    webContents &&
+    pointerPos.x >= webViewBounds.x &&
+    pointerPos.x < webViewBounds.x + webViewBounds.width &&
+    pointerPos.y >= webViewBounds.y &&
+    pointerPos.y < webViewBounds.y + webViewBounds.height
+  ) {
+    webContents.sendInputEvent({
+      type,
+      x: pointerPos.x - webViewBounds.x,
+      y: pointerPos.y - webViewBounds.y,
+      ...(type === 'mouseMove' ? {} : { button: 'left' as const, clickCount: 1 }),
+    });
+    return;
+  }
+  const target = remoteTargetWindow();
+  if (!target) return;
+  target.webContents.sendInputEvent({
+    type,
+    x: pointerPos.x,
+    y: pointerPos.y,
+    ...(type === 'mouseMove' ? {} : { button: 'left' as const, clickCount: 1 }),
+  });
+}
+
+function sendPointerOverlay(): void {
+  const target = remoteTargetWindow();
+  if (!target || target !== mainWindow) return;
+  const [w, h] = target.getContentSize();
+  target.webContents.send('nassau:tv-remote-pointer', {
+    x: w > 0 ? pointerPos.x / w : 0,
+    y: h > 0 ? pointerPos.y / h : 0,
+    visible: pointerVisible,
+  });
+}
+
+/** Cycle the standalone player to the previous/next saved channel. */
+function cyclePlayerChannel(delta: -1 | 1): boolean {
+  if (!playerWindow || playerWindow.isDestroyed() || !pendingPlayerPayload) return false;
+  const channels = stateItems(currentState())
+    .filter(
+      (item) =>
+        item.sourceType === 'channel' &&
+        typeof item.streamUrl === 'string' &&
+        parseHttpUrl(item.streamUrl)
+    )
+    .sort((a, b) => {
+      const ao = typeof a.order === 'number' ? a.order : 0;
+      const bo = typeof b.order === 'number' ? b.order : 0;
+      return ao - bo;
+    });
+  if (channels.length < 2) return false;
+  const currentIndex = channels.findIndex(
+    (item) => item.streamUrl === pendingPlayerPayload?.streamUrl
+  );
+  const next =
+    currentIndex >= 0
+      ? channels[(currentIndex + delta + channels.length) % channels.length]
+      : channels[0];
+  const subtitle = [next.countryName, next.category]
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .join(' • ');
+  openPlayerWindow({
+    streamUrl: next.streamUrl as string,
+    title:
+      typeof next.title === 'string' ? cleanDisplayText(next.title, 200) : 'Nassau Player',
+    subtitle: subtitle || undefined,
+    language: pendingPlayerPayload.language || 'en',
+    allowPrivateHosts: next.channelOrigin === 'user',
+  });
+  return true;
+}
+
+function dispatchRemoteCommand(command: RemoteCommand): void {
+  const playerOpen = Boolean(playerWindow && !playerWindow.isDestroyed());
+  const toMain = (cmd: RemoteCommand) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('nassau:tv-remote-command', cmd);
+    }
+  };
+  const toPlayer = (action: 'playpause' | 'volume' | 'mute' | 'fullscreen', delta?: number) => {
+    if (playerOpen) playerWindow?.webContents.send('nassau:player-remote-control', { action, delta });
+  };
+
+  switch (command.type) {
+    case 'options':
+      if (!playerOpen) toMain(command);
+      return;
+    case 'section':
+      if (playerOpen && cyclePlayerChannel(command.delta)) return;
+      if (!playerOpen) toMain(command);
+      return;
+    case 'playpause':
+      if (playerOpen) toPlayer('playpause');
+      else toMain(command);
+      return;
+    case 'volume':
+      if (playerOpen) toPlayer('volume', command.delta);
+      else toMain(command);
+      return;
+    case 'mute':
+      if (playerOpen) toPlayer('mute');
+      else toMain(command);
+      return;
+    case 'fullscreen':
+      if (playerOpen) toPlayer('fullscreen');
+      else if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      }
+      return;
+    case 'nav': {
+      if (playerOpen) {
+        if (command.key === 'back') {
+          if (playerWindow?.isFullScreen()) toPlayer('fullscreen');
+          else playerWindow?.close();
+        } else if (command.key === 'select') {
+          toPlayer('playpause');
+        } else if (command.key === 'up') {
+          toPlayer('volume', 0.1);
+        } else if (command.key === 'down') {
+          toPlayer('volume', -0.1);
+        } else if (command.key === 'left') {
+          cyclePlayerChannel(-1);
+        } else if (command.key === 'right') {
+          cyclePlayerChannel(1);
+        }
+        return;
+      }
+      // An open web site takes D-pad input directly (arrows/Enter
+      // scroll and activate page elements; Back walks its history).
+      // In TV mode the renderer owns focus instead: it forwards keys
+      // to the page only while its page stop is focused, so the TV
+      // web toolbar stays D-pad reachable.
+      const webContents = activeWebContents();
+      const inTvMode =
+        ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+      if (webContents && !inTvMode) {
+        if (command.key === 'back') {
+          if (webContents.navigationHistory.canGoBack()) webContents.navigationHistory.goBack();
+          else toMain(command);
+          return;
+        }
+        const keyCode =
+          command.key === 'select'
+            ? 'Enter'
+            : `Arrow${command.key[0].toUpperCase()}${command.key.slice(1)}`;
+        webContents.sendInputEvent({ type: 'keyDown', keyCode });
+        webContents.sendInputEvent({ type: 'keyUp', keyCode });
+        return;
+      }
+      toMain(command);
+      return;
+    }
+    case 'home':
+      if (playerOpen) playerWindow?.close();
+      toMain(command);
+      return;
+    case 'text': {
+      const contents = activeWebContents() ?? remoteTargetWindow()?.webContents;
+      if (!contents) return;
+      for (const ch of command.text) {
+        contents.sendInputEvent({ type: 'char', keyCode: ch });
+      }
+      return;
+    }
+    case 'key': {
+      const contents = activeWebContents() ?? remoteTargetWindow()?.webContents;
+      if (!contents) return;
+      const keyCode = command.key === 'backspace' ? 'Backspace' : 'Enter';
+      contents.sendInputEvent({ type: 'keyDown', keyCode });
+      contents.sendInputEvent({ type: 'keyUp', keyCode });
+      return;
+    }
+    case 'pointer-show': {
+      const target = remoteTargetWindow();
+      if (!target) return;
+      const [w, h] = target.getContentSize();
+      pointerPos = { x: Math.round(w / 2), y: Math.round(h / 2) };
+      pointerVisible = true;
+      target.webContents.sendInputEvent({ type: 'mouseMove', x: pointerPos.x, y: pointerPos.y });
+      sendPointerOverlay();
+      return;
+    }
+    case 'pointer-move': {
+      const target = remoteTargetWindow();
+      if (!target) return;
+      const [w, h] = target.getContentSize();
+      pointerPos = {
+        x: Math.max(0, Math.min(w - 1, pointerPos.x + command.dx)),
+        y: Math.max(0, Math.min(h - 1, pointerPos.y + command.dy)),
+      };
+      pointerVisible = true;
+      sendPointerInput('mouseMove');
+      sendPointerOverlay();
+      return;
+    }
+    case 'pointer-click': {
+      sendPointerInput('mouseDown');
+      sendPointerInput('mouseUp');
+      return;
+    }
+  }
+}
+
 function registerIpcHandlers(): void {
   handleMain('nassau:load-state', null, async () => {
     return loadStateFromDisk();
@@ -1860,6 +2254,97 @@ function registerIpcHandlers(): void {
 
   handleMain('nassau:save-state', { ok: false }, async (_event, state: unknown) => {
     return saveStateToDisk(state);
+  });
+
+  /* --- TV mode (10-foot UI) --- */
+
+  handleMain('nassau:set-tv-fullscreen', false, async (_event, on: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.setFullScreen(on === true);
+    return mainWindow.isFullScreen();
+  });
+
+  /* --- TV Remote --- */
+
+  handleMain('nassau:tv-remote-get-status', null, async () => tvRemoteStatus());
+
+  handleMain('nassau:tv-remote-set-enabled', null, async (_event, enabled: unknown) => {
+    return setTvRemoteEnabled(enabled === true);
+  });
+
+  handleMain('nassau:tv-remote-set-pairing-open', null, async (_event, open: unknown) => {
+    tvRemote.pairing.setPairingOpen(open === true);
+    const status = await tvRemoteStatus();
+    broadcastTvRemoteStatus();
+    return status;
+  });
+
+  handleMain('nassau:tv-remote-refresh-pairing', null, async () => {
+    if (tvRemote.running) tvRemote.pairing.refreshPairing();
+    const status = await tvRemoteStatus();
+    broadcastTvRemoteStatus();
+    return status;
+  });
+
+  handleMain('nassau:tv-remote-revoke', null, async (_event, deviceId: unknown) => {
+    if (typeof deviceId === 'string') {
+      tvRemote.pairing.revoke(deviceId);
+      persistTvRemote();
+    }
+    return tvRemoteStatus();
+  });
+
+  /* Gamepad commands enter the exact phone-remote dispatch path.
+     The renderer polls only while focused; main re-checks focus so
+     a launched game keeps its controller. */
+  handleMain('nassau:gamepad-command', { ok: false }, async (_event, raw: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) {
+      return { ok: false };
+    }
+    const command = parseRemoteCommand(raw);
+    if (!command) return { ok: false };
+    dispatchRemoteCommand(command);
+    return { ok: true };
+  });
+
+  handlePlayer('nassau:player-gamepad-command', { ok: false }, async (_event, raw: unknown) => {
+    if (!playerWindow || playerWindow.isDestroyed() || !playerWindow.isFocused()) {
+      return { ok: false };
+    }
+    const command = parseRemoteCommand(raw);
+    if (!command) return { ok: false };
+    dispatchRemoteCommand(command);
+    return { ok: true };
+  });
+
+  ipcMain.on('nassau:tv-remote-report-state', (event, report: unknown) => {
+    if (!isMainSender(event)) return;
+    if (!report || typeof report !== 'object') return;
+    const r = report as Record<string, unknown>;
+    musicReport = {
+      musicPlaying: r.musicPlaying === true,
+      musicTitle: typeof r.musicTitle === 'string' ? r.musicTitle.slice(0, 200) : null,
+      musicVolume:
+        typeof r.musicVolume === 'number' && Number.isFinite(r.musicVolume)
+          ? Math.max(0, Math.min(1, r.musicVolume))
+          : musicReport.musicVolume,
+      view: typeof r.view === 'string' ? r.view.slice(0, 40) : 'library',
+    };
+  });
+
+  ipcMain.on('nassau:player-remote-state', (event, state: unknown) => {
+    if (!isPlayerSender(event)) return;
+    if (!state || typeof state !== 'object') return;
+    const s = state as Record<string, unknown>;
+    playerRemoteState = {
+      playing: s.playing === true,
+      volume:
+        typeof s.volume === 'number' && Number.isFinite(s.volume)
+          ? Math.max(0, Math.min(1, s.volume))
+          : 0.9,
+      muted: s.muted === true,
+      title: typeof s.title === 'string' ? s.title.slice(0, 200) : '',
+    };
   });
 
   /* --- Embedded web view (Web sections) --- */
@@ -1911,6 +2396,36 @@ function registerIpcHandlers(): void {
     // no-ops in this Electron build (verified live against
     // renderer history.length); offset traversal works.
     wc.navigationHistory.goToOffset(-1);
+    return { ok: true };
+  });
+
+  handleMain('nassau:web-send-key', { ok: false }, async (_event, key: unknown) => {
+    // TV mode forwards D-pad keys to the page while its page stop is
+    // focused. Allowlist only — the renderer cannot inject arbitrary
+    // input into web content.
+    const allowed = new Set([
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ',
+      'PageUp', 'PageDown', 'Home', 'End', 'Tab',
+    ]);
+    const wc = webView?.webContents;
+    if (!wc || wc.isDestroyed() || typeof key !== 'string' || !allowed.has(key)) {
+      return { ok: false };
+    }
+    // Arrow keys scroll via wheel events: synthetic key events do not
+    // reliably scroll a page that never took keyboard focus, and
+    // focusing the page would steal Escape/Back from the renderer.
+    if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'PageDown' || key === 'PageUp') {
+      const step = key.startsWith('Page') ? 600 : 240;
+      wc.sendInputEvent({
+        type: 'mouseWheel',
+        x: Math.round(webViewBounds.width / 2),
+        y: Math.round(webViewBounds.height / 2),
+        deltaY: key === 'ArrowDown' || key === 'PageDown' ? -step : step,
+      });
+      return { ok: true };
+    }
+    wc.sendInputEvent({ type: 'keyDown', keyCode: key });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: key });
     return { ok: true };
   });
 
@@ -2533,6 +3048,21 @@ app.whenReady().then(async () => {
   // the taskbar/launcher icons are right from launch.
   const bootState = loadStateFromDisk();
   applyIconVariant((bootState?.display as StateRecord | undefined)?.iconVariant);
+  // TV Remote: restore pairings; start the server only if the user
+  // left it enabled (off by default on fresh profiles).
+  {
+    const savedRemote = bootState?.tvRemote as StateRecord | undefined;
+    const savedDevices = Array.isArray(savedRemote?.devices) ? savedRemote.devices : [];
+    tvRemote.pairing.devices = savedDevices as typeof tvRemote.pairing.devices;
+    tvRemoteEnabled = savedRemote?.enabled === true;
+    if (tvRemoteEnabled) {
+      try {
+        await tvRemote.start(TV_REMOTE_PORT);
+      } catch {
+        await tvRemote.start(0).catch(() => {});
+      }
+    }
+  }
   registerNetworkGuards();
   setCoverHostResolver(resolveHostAddresses);
   registerMediaProtocol();

@@ -83,6 +83,7 @@ contextBridge.exposeInMainWorld('nassau', {
   webSetBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke('nassau:web-set-bounds', bounds),
   webBack: () => ipcRenderer.invoke('nassau:web-back'),
+  webSendKey: (key: string) => ipcRenderer.invoke('nassau:web-send-key', key),
   webForward: () => ipcRenderer.invoke('nassau:web-forward'),
   webSetOverlayHidden: (hidden: boolean) =>
     ipcRenderer.invoke('nassau:web-set-overlay-hidden', hidden),
@@ -97,4 +98,29 @@ contextBridge.exposeInMainWorld('nassau', {
     ipcRenderer.on('nassau:web-download', listener);
     return () => ipcRenderer.removeListener('nassau:web-download', listener);
   },
+  tvRemoteGetStatus: () => ipcRenderer.invoke('nassau:tv-remote-get-status'),
+  tvRemoteSetEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('nassau:tv-remote-set-enabled', enabled),
+  tvRemoteSetPairingOpen: (open: boolean) =>
+    ipcRenderer.invoke('nassau:tv-remote-set-pairing-open', open),
+  tvRemoteRefreshPairing: () => ipcRenderer.invoke('nassau:tv-remote-refresh-pairing'),
+  tvRemoteRevoke: (deviceId: string) => ipcRenderer.invoke('nassau:tv-remote-revoke', deviceId),
+  tvRemoteReportState: (report: unknown) => ipcRenderer.send('nassau:tv-remote-report-state', report),
+  onTvRemoteCommand: (cb: (command: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, command: unknown) => cb(command);
+    ipcRenderer.on('nassau:tv-remote-command', listener);
+    return () => ipcRenderer.removeListener('nassau:tv-remote-command', listener);
+  },
+  onTvRemoteStatus: (cb: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown) => cb(status);
+    ipcRenderer.on('nassau:tv-remote-status', listener);
+    return () => ipcRenderer.removeListener('nassau:tv-remote-status', listener);
+  },
+  onTvRemotePointer: (cb: (pos: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, pos: unknown) => cb(pos);
+    ipcRenderer.on('nassau:tv-remote-pointer', listener);
+    return () => ipcRenderer.removeListener('nassau:tv-remote-pointer', listener);
+  },
+  setTvFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:set-tv-fullscreen', on),
+  gamepadCommand: (command: unknown) => ipcRenderer.invoke('nassau:gamepad-command', command),
 });

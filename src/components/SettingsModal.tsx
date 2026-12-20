@@ -10,6 +10,8 @@ import {
   Monitor,
   Music,
   Plus,
+  RefreshCw,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -29,6 +31,7 @@ import {
   SystemEmulatorOptionsInfo,
   TrimColorOption,
   TrimSettings,
+  TvRemoteStatus,
   VisualStyle,
 } from '../types';
 
@@ -61,6 +64,10 @@ interface SettingsModalProps {
   launchFullscreen: boolean;
   onUpdateLaunchFullscreen: (fullscreen: boolean) => void;
   onRecheckEmulators: () => void;
+  tvRemoteStatus: TvRemoteStatus | null;
+  onTvRemoteSetEnabled: (enabled: boolean) => void;
+  onTvRemoteRefreshPairing: () => void;
+  onTvRemoteRevoke: (deviceId: string) => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -104,6 +111,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   launchFullscreen,
   onUpdateLaunchFullscreen,
   onRecheckEmulators,
+  tvRemoteStatus,
+  onTvRemoteSetEnabled,
+  onTvRemoteRefreshPairing,
+  onTvRemoteRevoke,
 }) => {
   const t = useT();
   const [clearedKind, setClearedKind] = useState<string | null>(null);
@@ -114,7 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (res?.ok) setClearedKind(kind);
   };
   const [section, setSection] = React.useState<
-    'display' | 'audio' | 'emulators' | 'about'
+    'display' | 'audio' | 'emulators' | 'tvremote' | 'about'
   >(initialSection);
 
   React.useEffect(() => {
@@ -162,6 +173,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button
               type="button"
+              className={`settings-nav-item ${section === 'tvremote' ? 'active' : ''}`}
+              onClick={() => setSection('tvremote')}
+            >
+              <Smartphone size={17} />
+              <span>{t('settings.tvRemote')}</span>
+            </button>
+            <button
+              type="button"
               className={`settings-nav-item ${section === 'about' ? 'active' : ''}`}
               onClick={() => setSection('about')}
             >
@@ -181,7 +200,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? t('settings.audioTitle')
                     : section === 'emulators'
                       ? t('settings.emulatorsTitle')
-                      : t('settings.about')}
+                      : section === 'tvremote'
+                        ? t('settings.tvRemoteTitle')
+                        : t('settings.about')}
             </h2>
             <button type="button" className="close-x-btn" onClick={onClose} aria-label={t('settings.close')}>
               <X size={18} />
@@ -574,6 +595,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="pref-row">
                     <div>
+                      <div className="pref-title">{t('settings.tvMode')}</div>
+                      <div className="pref-desc">{t('settings.tvModeDesc')}</div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={display.tvMode === true}
+                        aria-label={t('settings.tvMode')}
+                        onChange={(e) => onUpdateDisplay({ tvMode: e.target.checked })}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+
+                  <div className="pref-row">
+                    <div>
                       <div className="pref-title">{t('settings.autoFetchCovers')}</div>
                       <div className="pref-desc">{t('settings.autoFetchCoversDesc')}</div>
                     </div>
@@ -936,6 +973,123 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {t('settings.recheckButton')}
                     </button>
                   </div>
+                </div>
+              </>
+            )}
+
+            {section === 'tvremote' && (
+              <>
+                <div className="pref-group-label">{t('settings.tvRemoteGroup')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.tvRemoteEnable')}</div>
+                      <div className="pref-desc">{t('settings.tvRemoteEnableDesc')}</div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={tvRemoteStatus?.enabled === true}
+                        aria-label={t('settings.tvRemoteEnable')}
+                        onChange={(e) => onTvRemoteSetEnabled(e.target.checked)}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
+                </div>
+
+                {tvRemoteStatus?.enabled && display.tvMode !== true && (
+                  <div className="pref-card">
+                    <div className="pref-row">
+                      <div className="pref-desc">{t('settings.tvRemoteTvModeNote')}</div>
+                    </div>
+                  </div>
+                )}
+
+                {tvRemoteStatus?.running && !tvRemoteStatus.pairingOpen && (
+                  <>
+                    <div className="pref-group-label">{t('settings.tvRemotePairGroup')}</div>
+                    <div className="pref-card">
+                      <div className="pref-row">
+                        <div className="pref-desc">{t('settings.tvRemotePairClosed')}</div>
+                        <button
+                          type="button"
+                          className="ubuntu-btn primary"
+                          onClick={() => onUpdateDisplay({ tvMode: true })}
+                        >
+                          {t('settings.tvRemoteOpenTvMode')}
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {tvRemoteStatus?.running && tvRemoteStatus.pairingOpen && (
+                  <>
+                    <div className="pref-group-label">{t('settings.tvRemotePairGroup')}</div>
+                    <div className="pref-card tvremote-pair-card">
+                      <div className="tvremote-pair-row">
+                        {tvRemoteStatus.qrDataUrl && (
+                          <img
+                            className="tvremote-qr"
+                            src={tvRemoteStatus.qrDataUrl}
+                            alt={t('settings.tvRemoteQrAlt')}
+                          />
+                        )}
+                        <div className="tvremote-pair-info">
+                          <div className="pref-title">{t('settings.tvRemotePairTitle')}</div>
+                          <div className="pref-desc">
+                            {tvRemoteStatus.pairingLocked
+                              ? t('tv.connectLocked')
+                              : tvRemoteStatus.pairingExpired
+                                ? t('tv.connectExpired')
+                                : t('settings.tvRemotePairDesc')}
+                          </div>
+                          <div className="tvremote-code" aria-label={t('settings.tvRemoteCodeLabel')}>
+                            {tvRemoteStatus.pairingCode}
+                          </div>
+                          <div className="pref-desc tvremote-url">{tvRemoteStatus.url}</div>
+                          <button
+                            type="button"
+                            className="ubuntu-btn"
+                            onClick={onTvRemoteRefreshPairing}
+                          >
+                            <RefreshCw size={14} />
+                            <span>{t('settings.tvRemoteRefresh')}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="pref-group-label">{t('settings.tvRemoteDevicesGroup')}</div>
+                <div className="pref-card">
+                  {(tvRemoteStatus?.devices ?? []).length === 0 ? (
+                    <div className="pref-row">
+                      <div className="pref-desc">{t('settings.tvRemoteNoDevices')}</div>
+                    </div>
+                  ) : (
+                    (tvRemoteStatus?.devices ?? []).map((device) => (
+                      <div className="pref-row" key={device.id}>
+                        <div>
+                          <div className="pref-title">{device.name}</div>
+                          <div className="pref-desc">
+                            {t('settings.tvRemotePairedOn', {
+                              date: new Date(device.createdAt).toLocaleDateString(),
+                            })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="ubuntu-btn danger"
+                          onClick={() => onTvRemoteRevoke(device.id)}
+                        >
+                          {t('settings.tvRemoteRevoke')}
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
               </>
             )}

@@ -10,9 +10,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { PlayerPayload } from '../types';
+import { PlayerPayload, TvRemoteCommand } from '../types';
 import { attachStream } from '../utils/iptvEngine';
 import { useT } from '../i18n';
+import { useGamepadCommands } from '../hooks/useGamepad';
 
 /**
  * The standalone IPTV player window. It owns playback only; channel
@@ -121,6 +122,52 @@ export const PlayerApp: React.FC<{ payload: PlayerPayload }> = ({ payload }) => 
   const toggleFullscreen = useCallback(() => {
     window.nassauPlayer?.setFullscreen(!isFullscreenRef.current).catch(() => {});
   }, []);
+
+  /* TV Remote: playback commands from a paired phone arrive via main;
+     playback state is reported back for the phone's display. */
+  useEffect(() => {
+    const off = window.nassauPlayer?.onRemoteControl((control) => {
+      const video = videoRef.current;
+      if (control.action === 'playpause') {
+        togglePlay();
+      } else if (control.action === 'volume' && video) {
+        const v = Math.max(0, Math.min(1, video.volume + (control.delta ?? 0)));
+        video.volume = v;
+        video.muted = v === 0;
+        setVolume(v);
+        setMuted(v === 0);
+      } else if (control.action === 'mute' && video) {
+        video.muted = !video.muted;
+        setMuted(video.muted);
+      } else if (control.action === 'fullscreen') {
+        toggleFullscreen();
+      }
+      wakeControls();
+    });
+    return () => off?.();
+    // togglePlay/toggleFullscreen/wakeControls are stable enough for
+    // this subscription; re-subscribing per render would churn IPC.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* Gamepad input while the player window is focused. Commands go
+     to main's shared remote dispatch (channel cycling, volume,
+     Back-to-close), exactly like the phone remote. */
+  useGamepadCommands(
+    useCallback((command: TvRemoteCommand) => {
+      void window.nassauPlayer?.gamepadCommand(command);
+    }, []),
+    true
+  );
+
+  useEffect(() => {
+    window.nassauPlayer?.reportRemoteState({
+      playing,
+      volume,
+      muted,
+      title: payload.title,
+    });
+  }, [playing, volume, muted, payload.title]);
 
   /* Window fullscreen doesn't exit on Esc by itself — handle it here
      so Esc and the button stay in sync through the same IPC path. */
