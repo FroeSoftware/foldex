@@ -638,8 +638,15 @@ class X11Backend implements InputBackend {
     const state = this.state;
     if (!state) return;
     const code = button === 'left' ? 1 : 3;
-    state.xtest.FakeInput(state.xtest.ButtonPress, code, 0, state.root, 0, 0);
-    state.xtest.FakeInput(state.xtest.ButtonRelease, code, 0, state.root, 0, 0);
+    // Root None (0) = deliver at the current pointer position, the
+    // XTestFakeButtonEvent semantics xdotool uses. Release after a
+    // short press duration so press/release carry distinct
+    // timestamps like a real click (zero-duration pairs are dropped
+    // by some toolkits' click detection).
+    state.xtest.FakeInput(state.xtest.ButtonPress, code, 0, 0, 0, 0);
+    setTimeout(() => {
+      state.xtest.FakeInput(state.xtest.ButtonRelease, code, 0, 0, 0, 0);
+    }, 40);
   }
 
   pointerScroll(dy: number): void {
@@ -653,8 +660,8 @@ class X11Backend implements InputBackend {
     const state = this.state;
     if (!state) return;
     for (let i = 0; i < notches; i += 1) {
-      state.xtest.FakeInput(state.xtest.ButtonPress, code, 0, state.root, 0, 0);
-      state.xtest.FakeInput(state.xtest.ButtonRelease, code, 0, state.root, 0, 0);
+      state.xtest.FakeInput(state.xtest.ButtonPress, code, 0, 0, 0, 0);
+      state.xtest.FakeInput(state.xtest.ButtonRelease, code, 0, 0, 0, 0);
     }
   }
 
