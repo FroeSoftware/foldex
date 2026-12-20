@@ -537,6 +537,9 @@ export const ar: Record<string, string> = {
   'tv.systemMouseInApp': "مؤشر داخل التطبيق فقط",
 
   'tv.systemChecking': "جارٍ التحقق…",
+  'tv.systemBackendPortal': "بوابة Wayland",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "الهاتف متصل",
   'tv.remoteReady': "التحكم جاهز",
   'tv.connectTitle': "صل هاتفك",

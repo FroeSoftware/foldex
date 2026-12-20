@@ -31,6 +31,7 @@ import {
   TabItem,
   TvRemoteCommand,
   TvRemoteStatus,
+  TvSystemStatus,
   WebBookmark,
   WebNavState,
 } from '../../types';
@@ -65,13 +66,6 @@ const ICON_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
 };
 
 type OptionsTarget = TvOptionsTarget;
-
-/** Shape returned by the (parallel) getTvSystemStatus bridge call. */
-interface TvSystemStatus {
-  input: { backend: string; available: boolean; reason?: string };
-  volume: { available: boolean; tool?: string };
-  mpris: { available: boolean; player?: string };
-}
 
 export interface TvShellProps {
   state: NassauState;
@@ -238,24 +232,14 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
   }, [connectOpen, tvRemoteStatus?.pairingLocked]);
   const [query, setQuery] = useState('');
   const [clock, setClock] = useState(() => new Date());
-  /* System-control status (system mouse/volume, external player).
-     The bridge method lands with a parallel piece; until then the
-     section shows its fallback values. */
+  /* System-control status (system mouse/volume, external player),
+     fetched from main each time TV settings opens. */
   const [systemStatus, setSystemStatus] = useState<TvSystemStatus | null>(null);
   const [systemStatusLoaded, setSystemStatusLoaded] = useState(false);
   useEffect(() => {
     if (screen.kind !== 'settings') return;
     let cancelled = false;
-    const api = (
-      window.nassau as unknown as {
-        getTvSystemStatus?: () => Promise<TvSystemStatus>;
-      }
-    )?.getTvSystemStatus;
-    if (!api) {
-      setSystemStatusLoaded(true);
-      return;
-    }
-    api()
+    (window.nassau?.getTvSystemStatus() ?? Promise.resolve(null))
       .then((status) => {
         if (!cancelled) setSystemStatus(status);
       })
@@ -1237,7 +1221,13 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               {!systemStatusLoaded
                 ? t('tv.systemChecking')
                 : systemStatus?.input.available
-                  ? systemStatus.input.backend
+                  ? t(
+                      systemStatus.input.backend === 'portal'
+                        ? 'tv.systemBackendPortal'
+                        : systemStatus.input.backend === 'x11'
+                          ? 'tv.systemBackendX11'
+                          : 'tv.systemBackendYdotool',
+                    )
                   : t('tv.systemMouseInApp')}
             </span>
           </div>

@@ -537,6 +537,9 @@ export const ja: Record<string, string> = {
   'tv.systemMouseInApp': "アプリ内ポインターのみ",
 
   'tv.systemChecking': "確認中…",
+  'tv.systemBackendPortal': "Wayland ポータル",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "スマホ接続済み",
   'tv.remoteReady': "リモート準備完了",
   'tv.connectTitle': "スマホを接続",

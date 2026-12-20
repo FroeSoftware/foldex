@@ -537,6 +537,9 @@ export const zh: Record<string, string> = {
   'tv.systemMouseInApp': "仅应用内指针",
 
   'tv.systemChecking': "检查中…",
+  'tv.systemBackendPortal': "Wayland 门户",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "手机已连接",
   'tv.remoteReady': "遥控器就绪",
   'tv.connectTitle': "连接手机",

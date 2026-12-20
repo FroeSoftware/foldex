@@ -537,6 +537,9 @@ export const nl: Record<string, string> = {
   'tv.systemMouseInApp': "Alleen aanwijzer in app",
 
   'tv.systemChecking': "Controleren…",
+  'tv.systemBackendPortal': "Wayland-portaal",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "Telefoon verbonden",
   'tv.remoteReady': "Afstandsbediening klaar",
   'tv.connectTitle': "Verbind je telefoon",

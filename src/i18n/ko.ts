@@ -537,6 +537,9 @@ export const ko: Record<string, string> = {
   'tv.systemMouseInApp': "앱 내 포인터만",
 
   'tv.systemChecking': "확인 중…",
+  'tv.systemBackendPortal': "Wayland 포털",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "휴대폰 연결됨",
   'tv.remoteReady': "리모컨 준비됨",
   'tv.connectTitle': "휴대폰 연결",

@@ -537,6 +537,9 @@ export const de: Record<string, string> = {
   'tv.systemMouseInApp': "Nur Zeiger in der App",
 
   'tv.systemChecking': "Wird geprüft…",
+  'tv.systemBackendPortal': "Wayland-Portal",
+  'tv.systemBackendX11': "X11",
+  'tv.systemBackendYdotool': "ydotool",
   'tv.remoteConnected': "Handy verbunden",
   'tv.remoteReady': "Fernbedienung bereit",
   'tv.connectTitle': "Handy verbinden",
