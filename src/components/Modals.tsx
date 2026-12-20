@@ -112,7 +112,15 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
           onSubmit={(e) => {
             e.preventDefault();
             if (!name.trim()) return;
-            onSave(name.trim(), kind === 'iptv' && icon === 'folder' ? 'antenna' : icon, kind);
+            onSave(
+              name.trim(),
+              kind === 'iptv' && icon === 'folder'
+                ? 'antenna'
+                : kind === 'web' && icon === 'folder'
+                  ? 'globe'
+                  : icon,
+              kind
+            );
             onClose();
           }}
         >
@@ -135,8 +143,10 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
             >
               <option value="library">{t('tabModal.typeLibrary')}</option>
               <option value="iptv">{t('tabModal.typeIptv')}</option>
+              <option value="web">{t('tabModal.typeWeb')}</option>
             </select>
             {kind === 'iptv' && <p className="form-hint">{t('tabModal.typeIptvHint')}</p>}
+            {kind === 'web' && <p className="form-hint">{t('tabModal.typeWebHint')}</p>}
           </div>
           <div className="form-field">
             <label>{t('tabModal.icon')}</label>
@@ -151,6 +161,7 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, onSave }) => 
               <option value="tv">{t('tabModal.iconShows')}</option>
               <option value="music">{t('tabModal.iconMusic')}</option>
               <option value="antenna">{t('tabModal.iconIptv')}</option>
+              <option value="globe">{t('tabModal.iconWeb')}</option>
               <option value="sparkles">{t('tabModal.iconSpecial')}</option>
             </select>
           </div>

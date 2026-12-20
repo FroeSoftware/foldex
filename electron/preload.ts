@@ -77,4 +77,22 @@ contextBridge.exposeInMainWorld('nassau', {
   clearData: (kind: string) => ipcRenderer.invoke('nassau:clear-data', kind),
   setIconVariant: (variant: string) => ipcRenderer.invoke('nassau:set-icon-variant', variant),
   getIconVariant: () => ipcRenderer.invoke('nassau:get-icon-variant'),
+  webOpen: (payload: { tabId: string; bookmarkId: string }) =>
+    ipcRenderer.invoke('nassau:web-open', payload),
+  webClose: () => ipcRenderer.invoke('nassau:web-close'),
+  webSetBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
+    ipcRenderer.invoke('nassau:web-set-bounds', bounds),
+  webBack: () => ipcRenderer.invoke('nassau:web-back'),
+  webForward: () => ipcRenderer.invoke('nassau:web-forward'),
+  webGetState: () => ipcRenderer.invoke('nassau:web-get-state'),
+  onWebNavState: (cb: (state: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);
+    ipcRenderer.on('nassau:web-nav-state', listener);
+    return () => ipcRenderer.removeListener('nassau:web-nav-state', listener);
+  },
+  onWebDownload: (cb: (event: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, event: unknown) => cb(event);
+    ipcRenderer.on('nassau:web-download', listener);
+    return () => ipcRenderer.removeListener('nassau:web-download', listener);
+  },
 });

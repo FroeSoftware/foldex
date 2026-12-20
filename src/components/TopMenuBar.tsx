@@ -32,6 +32,8 @@ interface TopMenuBarProps {
   onScanFolder: () => void;
   /** True when the active tab is an IPTV section (Library menu adapts). */
   isIptvTab?: boolean;
+  /** True when the active tab is a Web section (Library menu adapts). */
+  isWebTab?: boolean;
   /** Selected app-icon variant; the wordmark palm follows it. */
   iconVariant: IconVariant;
 }
@@ -54,6 +56,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onScanSteam,
   onScanFolder,
   isIptvTab = false,
+  isWebTab = false,
   iconVariant,
 }) => {
   const t = useT();
@@ -104,9 +107,15 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   }}
                 >
                   <Plus size={15} />
-                  <span>{isIptvTab ? t('menu.addChannelUrl') : t('menu.addItem')}</span>
+                  <span>
+                    {isIptvTab
+                      ? t('menu.addChannelUrl')
+                      : isWebTab
+                        ? t('web.addBookmark')
+                        : t('menu.addItem')}
+                  </span>
                 </button>
-                {!isIptvTab && (
+                {!isIptvTab && !isWebTab && (
                 <button
                   type="button"
                   className="dropdown-item"
@@ -130,7 +139,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                   <Plus size={15} />
                   <span>{t('menu.newTab')}</span>
                 </button>
-                {!isIptvTab && (
+                {!isIptvTab && !isWebTab && (
                   <>
                 <div className="dropdown-sep" />
                 <button

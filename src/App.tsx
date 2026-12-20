@@ -19,6 +19,8 @@ import {
   TabKind,
   TrimColorOption,
   TrimSettings,
+  WebBookmark,
+  WebNavState,
 } from './types';
 import { fileBaseName, isVideoPath, toMediaUrl } from './utils/mediaUrl';
 import { TopMenuBar } from './components/TopMenuBar';
@@ -34,6 +36,8 @@ import {
   ScanPreviewModal,
 } from './components/ScanPreviewModal';
 import { IptvView } from './components/IptvView';
+import { WebView } from './components/WebView';
+import { WebBookmarkModal } from './components/WebBookmarkModal';
 import { ChannelFormData, ChannelModal, PlaylistModal } from './components/IptvModals';
 import { LocaleProvider, languageDir, makeTranslate } from './i18n';
 import {
@@ -199,6 +203,7 @@ export const App: React.FC = () => {
             ...saved,
             tabs: migratedTabs,
             iptvSeeded,
+            webBookmarks: Array.isArray(saved.webBookmarks) ? saved.webBookmarks : [],
             recent,
             subsections: sanitizeSubsectionParents(
               Array.isArray(saved.subsections) ? saved.subsections : []
@@ -428,9 +433,136 @@ export const App: React.FC = () => {
     return [entry, ...filtered].slice(0, 12);
   };
 
+  /* --- Web sections --- */
+  const [expandedWebTabId, setExpandedWebTabId] = useState<string | null>(null);
+  const [activeWebBookmarkId, setActiveWebBookmarkId] = useState<string | null>(null);
+  const [webNav, setWebNav] = useState<WebNavState | null>(null);
+  const [bookmarkModal, setBookmarkModal] = useState<{
+    tabId: string;
+    editing: WebBookmark | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const off = window.nassau?.onWebNavState((nav) => setWebNav(nav));
+    const offDownload = window.nassau?.onWebDownload((event) => {
+      showToast(
+        event.status === 'completed'
+          ? t('web.downloadSaved', { name: event.filename })
+          : t('web.downloadFailed', { name: event.filename })
+      );
+    });
+    return () => {
+      off?.();
+      offDownload?.();
+    };
+  }, [t]);
+
+  const webBookmarks = state.webBookmarks ?? [];
+  const activeWebBookmark =
+    webBookmarks.find((b) => b.id === activeWebBookmarkId) ?? null;
+
+  /** Unload the embedded site completely and resume launch-paused music. */
+  const closeWebView = useCallback(() => {
+    setActiveWebBookmarkId(null);
+    setWebNav(null);
+    setPausedByLaunch(false);
+    void window.nassau?.webClose();
+  }, []);
+
+  const openWebBookmark = useCallback(
+    async (bookmark: WebBookmark) => {
+      setExpandedWebTabId(bookmark.tabId);
+      setActiveWebBookmarkId(bookmark.id);
+      // Same treatment as launching a stream: menu music pauses.
+      if (stateRef.current.audio.enabled && stateRef.current.audio.pauseOnLaunch) {
+        setPausedByLaunch(true);
+      }
+      setState((prev) => ({ ...prev, activeTabId: bookmark.tabId, activeSubsectionId: null }));
+      // Main resolves the URL from saved state, so flush first — a
+      // just-added bookmark must exist there before it can open.
+      await window.nassau?.saveState(stateRef.current);
+      const res = await window.nassau?.webOpen({
+        tabId: bookmark.tabId,
+        bookmarkId: bookmark.id,
+      });
+      if (!res?.ok) {
+        setActiveWebBookmarkId(null);
+        setPausedByLaunch(false);
+        showToast(t('web.openFailed'));
+      }
+    },
+    [t]
+  );
+
+  const handleToggleWebTab = (tabId: string) => {
+    if (activeTab.id !== tabId) {
+      // Switching sections unloads any loaded site.
+      if (activeWebBookmarkId) closeWebView();
+      setState((prev) => ({ ...prev, activeTabId: tabId, activeSubsectionId: null }));
+      setExpandedWebTabId(tabId);
+    } else {
+      setExpandedWebTabId((prev) => (prev === tabId ? null : tabId));
+    }
+  };
+
+  const handleSaveBookmark = (data: { title: string; url: string }) => {
+    if (!bookmarkModal) return;
+    const { tabId, editing } = bookmarkModal;
+    if (editing) {
+      const urlChanged = editing.url !== data.url;
+      setState((prev) => ({
+        ...prev,
+        webBookmarks: (prev.webBookmarks ?? []).map((b) =>
+          b.id === editing.id ? { ...b, title: data.title, url: data.url } : b
+        ),
+      }));
+      if (urlChanged && activeWebBookmarkId === editing.id) {
+        // Reload the open site at its new address.
+        window.setTimeout(() => {
+          void openWebBookmark({ ...editing, title: data.title, url: data.url });
+        }, 250);
+      }
+    } else {
+      const now = Date.now();
+      const bookmark: WebBookmark = {
+        id: `web-${now}-${Math.floor(Math.random() * 1e6)}`,
+        tabId,
+        title: data.title,
+        url: data.url,
+        order: webBookmarks.filter((b) => b.tabId === tabId).length,
+        createdAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        webBookmarks: [...(prev.webBookmarks ?? []), bookmark],
+      }));
+      showToast(t('web.bookmarkAdded', { name: data.title }));
+    }
+    setBookmarkModal(null);
+  };
+
+  const handleRemoveBookmark = (bookmark: WebBookmark) => {
+    setConfirmState({
+      title: t('web.removeBookmarkTitle', { name: bookmark.title }),
+      message: t('web.removeBookmarkMessage'),
+      confirmLabel: t('web.remove'),
+      onConfirm: () => {
+        if (activeWebBookmarkId === bookmark.id) closeWebView();
+        setState((prev) => ({
+          ...prev,
+          webBookmarks: (prev.webBookmarks ?? []).filter((b) => b.id !== bookmark.id),
+        }));
+        setConfirmState(null);
+      },
+    });
+  };
+
   const handleSelectTab = (tabId: string) => {
     const tab = state.tabs.find((t) => t.id === tabId);
     if (!tab) return;
+    // Clicking away from a loaded site unloads it.
+    if (activeWebBookmark && activeWebBookmark.tabId !== tabId) closeWebView();
+    setExpandedWebTabId(tab.kind === 'web' ? tabId : expandedWebTabId);
     setState((prev) => ({
       ...prev,
       activeTabId: tabId,
@@ -439,6 +571,7 @@ export const App: React.FC = () => {
   };
 
   const handleOpenSubsection = (sub: SubsectionItem) => {
+    if (activeWebBookmarkId) closeWebView();
     const parentTab = state.tabs.find((t) => t.id === sub.tabId);
     const parentSub = sub.parentId
       ? state.subsections.find((s) => s.id === sub.parentId) ?? null
@@ -459,6 +592,7 @@ export const App: React.FC = () => {
   };
 
   const handleSelectRecent = (entry: RecentEntry) => {
+    if (activeWebBookmarkId) closeWebView();
     setState((prev) => ({
       ...prev,
       activeTabId: entry.tabId,
@@ -474,6 +608,7 @@ export const App: React.FC = () => {
       icon,
       kind,
     };
+    if (kind === 'web') setExpandedWebTabId(newTab.id);
     setState((prev) => ({
       ...prev,
       tabs: [...prev.tabs, newTab],
@@ -492,6 +627,7 @@ export const App: React.FC = () => {
           state.items.filter((i) => i.tabId === tab.id),
           state.items.filter((i) => i.tabId !== tab.id)
         );
+        if (activeWebBookmark && activeWebBookmark.tabId === tab.id) closeWebView();
         setState((prev) => {
           const remainingTabs = prev.tabs.filter((t) => t.id !== tab.id);
           const nextActiveTab =
@@ -501,6 +637,7 @@ export const App: React.FC = () => {
             tabs: remainingTabs,
             subsections: prev.subsections.filter((s) => s.tabId !== tab.id),
             items: prev.items.filter((i) => i.tabId !== tab.id),
+            webBookmarks: (prev.webBookmarks ?? []).filter((b) => b.tabId !== tab.id),
             recent: prev.recent.filter((r) => r.tabId !== tab.id),
             activeTabId: nextActiveTab,
             activeSubsectionId: prev.activeTabId === tab.id ? null : prev.activeSubsectionId,
@@ -1177,6 +1314,7 @@ export const App: React.FC = () => {
 
   /* --- IPTV --- */
   const isIptvTab = activeTab.kind === 'iptv';
+  const isWebTab = activeTab.kind === 'web';
   const [iptvHealth, setIptvHealth] = useState<IptvHealthMap>({});
   const [iptvHealthProgress, setIptvHealthProgress] = useState<{ done: number; total: number } | null>(null);
   const [healthConsentOpen, setHealthConsentOpen] = useState(false);
@@ -1682,6 +1820,8 @@ export const App: React.FC = () => {
           onAddItem={() => {
             if (isIptvTab) {
               setChannelModalOpen(true);
+            } else if (isWebTab) {
+              setBookmarkModal({ tabId: activeTab.id, editing: null });
             } else {
               setEditingItem(null);
               setItemModalOpen(true);
@@ -1695,6 +1835,7 @@ export const App: React.FC = () => {
           onScanSteam={handleScanSteam}
           onScanFolder={handleScanFolder}
           isIptvTab={isIptvTab}
+          isWebTab={isWebTab}
         />
 
         <div className="workspace-body">
@@ -1703,10 +1844,20 @@ export const App: React.FC = () => {
             activeTabId={activeTab.id}
             activeSubsectionId={activeSubsection?.id ?? null}
             recent={state.recent}
+            webBookmarks={webBookmarks}
+            activeWebBookmarkId={activeWebBookmarkId}
+            expandedWebTabId={expandedWebTabId}
             onSelectTab={handleSelectTab}
             onAddTab={() => setTabModalOpen(true)}
             onRequestDeleteTab={handleRequestDeleteTab}
             onSelectRecent={handleSelectRecent}
+            onToggleWebTab={handleToggleWebTab}
+            onOpenBookmark={(bookmark) => void openWebBookmark(bookmark)}
+            onAddBookmark={(tabId) => setBookmarkModal({ tabId, editing: null })}
+            onRenameBookmark={(bookmark) =>
+              setBookmarkModal({ tabId: bookmark.tabId, editing: bookmark })
+            }
+            onRemoveBookmark={handleRemoveBookmark}
             footerSlot={
               <MiniAudioBar
                 audio={state.audio}
@@ -1729,7 +1880,15 @@ export const App: React.FC = () => {
             }
           />
 
-          {isIptvTab ? (
+          {isWebTab ? (
+            <WebView
+              bookmark={activeWebBookmark}
+              navState={webNav}
+              onBack={() => void window.nassau?.webBack()}
+              onForward={() => void window.nassau?.webForward()}
+              onAddBookmark={() => setBookmarkModal({ tabId: activeTab.id, editing: null })}
+            />
+          ) : isIptvTab ? (
             <IptvView
               tab={activeTab}
               channels={tabChannels}
@@ -1901,6 +2060,13 @@ export const App: React.FC = () => {
         open={tabModalOpen}
         onClose={() => setTabModalOpen(false)}
         onSave={handleAddTab}
+      />
+
+      <WebBookmarkModal
+        open={bookmarkModal !== null}
+        editing={bookmarkModal?.editing ?? null}
+        onClose={() => setBookmarkModal(null)}
+        onSave={handleSaveBookmark}
       />
 
       <ChannelModal
