@@ -514,14 +514,29 @@ export const es: Record<string, string> = {
   'tv.settingsDesktopNote': "Más ajustes (fondo, audio, emuladores) están en el modo escritorio. Sal del Modo TV para cambiarlos.",
   'tv.webPage': "Página",
   'tv.webHint': "El D-pad desplaza la página. El trackpad del teléfono mueve el puntero.",
-  'tv.optionsFor': "Opciones de {name}",
   'tv.playChannel': "Reproducir canal",
   'tv.openFolder': "Abrir carpeta",
   'tv.openSite': "Abrir sitio",
   'tv.hintNav': "D-pad: mover",
   'tv.hintSelect': "Seleccionar: abrir",
   'tv.hintBack': "Atrás: volver",
-  'tv.hintOptions': "•••: opciones",
+  'tv.hintOptions': "••• (mando), Y u O: opciones",
+
+  'tv.systemControl': "Control del sistema",
+
+  'tv.systemMouse': "Ratón del sistema",
+
+  'tv.systemVolume': "Volumen del sistema",
+
+  'tv.externalPlayer': "Reproductor externo",
+
+  'tv.systemUnavailable': "No disponible",
+
+  'tv.systemNoneDetected': "Ninguno detectado",
+
+  'tv.systemMouseInApp': "Solo puntero en la app",
+
+  'tv.systemChecking': "Comprobando…",
   'tv.remoteConnected': "Teléfono conectado",
   'tv.remoteReady': "Control listo",
   'tv.connectTitle': "Conecta tu teléfono",

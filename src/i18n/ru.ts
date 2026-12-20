@@ -514,14 +514,29 @@ export const ru: Record<string, string> = {
   'tv.settingsDesktopNote': "Другие настройки (фон, звук, эмуляторы) находятся в режиме рабочего стола. Выйдите из режима ТВ, чтобы изменить их.",
   'tv.webPage': "Страница",
   'tv.webHint': "D-pad прокручивает страницу. Трекпад телефона двигает указатель.",
-  'tv.optionsFor': "Параметры: {name}",
   'tv.playChannel': "Смотреть канал",
   'tv.openFolder': "Открыть папку",
   'tv.openSite': "Открыть сайт",
   'tv.hintNav': "D-pad: движение",
   'tv.hintSelect': "Выбор: открыть",
   'tv.hintBack': "Назад: вернуться",
-  'tv.hintOptions': "•••: параметры",
+  'tv.hintOptions': "••• (пульт), Y или O: параметры",
+
+  'tv.systemControl': "Управление системой",
+
+  'tv.systemMouse': "Системная мышь",
+
+  'tv.systemVolume': "Громкость системы",
+
+  'tv.externalPlayer': "Внешний плеер",
+
+  'tv.systemUnavailable': "Недоступно",
+
+  'tv.systemNoneDetected': "Не обнаружен",
+
+  'tv.systemMouseInApp': "Только указатель в приложении",
+
+  'tv.systemChecking': "Проверка…",
   'tv.remoteConnected': "Телефон подключён",
   'tv.remoteReady': "Пульт готов",
   'tv.connectTitle': "Подключите телефон",

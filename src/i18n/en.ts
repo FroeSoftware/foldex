@@ -539,14 +539,29 @@ export const en: Record<string, string> = {
   'tv.settingsDesktopNote': "More settings (background, audio, emulators) live in desktop mode. Exit TV Mode to change them.",
   'tv.webPage': "Page",
   'tv.webHint': "D-pad scrolls the page. The phone trackpad moves the pointer.",
-  'tv.optionsFor': "Options for {name}",
   'tv.playChannel': "Play Channel",
   'tv.openFolder': "Open Folder",
   'tv.openSite': "Open Site",
   'tv.hintNav': "D-pad: move",
   'tv.hintSelect': "Select: open",
   'tv.hintBack': "Back: go back",
-  'tv.hintOptions': "•••: options",
+  'tv.hintOptions': "••• (remote), Y or O: options",
+
+  'tv.systemControl': "System control",
+
+  'tv.systemMouse': "System mouse",
+
+  'tv.systemVolume': "System volume",
+
+  'tv.externalPlayer': "External player",
+
+  'tv.systemUnavailable': "Unavailable",
+
+  'tv.systemNoneDetected': "None detected",
+
+  'tv.systemMouseInApp': "In-app pointer only",
+
+  'tv.systemChecking': "Checking…",
   'tv.remoteConnected': "Phone connected",
   'tv.remoteReady': "Remote ready",
   'tv.connectTitle': "Connect Your Phone",

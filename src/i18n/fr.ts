@@ -514,14 +514,29 @@ export const fr: Record<string, string> = {
   'tv.settingsDesktopNote': "D’autres réglages (fond, audio, émulateurs) se trouvent en mode bureau. Quittez le Mode TV pour les modifier.",
   'tv.webPage': "Page",
   'tv.webHint': "Le D-pad fait défiler la page. Le trackpad du téléphone déplace le pointeur.",
-  'tv.optionsFor': "Options pour {name}",
   'tv.playChannel': "Lire la chaîne",
   'tv.openFolder': "Ouvrir le dossier",
   'tv.openSite': "Ouvrir le site",
   'tv.hintNav': "D-pad : déplacer",
   'tv.hintSelect': "Sélectionner : ouvrir",
   'tv.hintBack': "Retour : revenir",
-  'tv.hintOptions': "••• : options",
+  'tv.hintOptions': "••• (télécommande), Y ou O : options",
+
+  'tv.systemControl': "Contrôle du système",
+
+  'tv.systemMouse': "Souris du système",
+
+  'tv.systemVolume': "Volume du système",
+
+  'tv.externalPlayer': "Lecteur externe",
+
+  'tv.systemUnavailable': "Indisponible",
+
+  'tv.systemNoneDetected': "Aucun détecté",
+
+  'tv.systemMouseInApp': "Pointeur dans l'app uniquement",
+
+  'tv.systemChecking': "Vérification…",
   'tv.remoteConnected': "Téléphone connecté",
   'tv.remoteReady': "Télécommande prête",
   'tv.connectTitle': "Connectez votre téléphone",

@@ -514,14 +514,29 @@ export const ko: Record<string, string> = {
   'tv.settingsDesktopNote': "기타 설정(배경, 오디오, 에뮬레이터)은 데스크톱 모드에 있습니다. 변경하려면 TV 모드를 종료하세요.",
   'tv.webPage': "페이지",
   'tv.webHint': "D-패드로 페이지를 스크롤합니다. 휴대폰 트랙패드로 포인터를 움직입니다.",
-  'tv.optionsFor': "{name} 옵션",
   'tv.playChannel': "채널 재생",
   'tv.openFolder': "폴더 열기",
   'tv.openSite': "사이트 열기",
   'tv.hintNav': "D-패드: 이동",
   'tv.hintSelect': "선택: 열기",
   'tv.hintBack': "뒤로: 돌아가기",
-  'tv.hintOptions': "•••: 옵션",
+  'tv.hintOptions': "•••(리모컨), Y 또는 O: 옵션",
+
+  'tv.systemControl': "시스템 제어",
+
+  'tv.systemMouse': "시스템 마우스",
+
+  'tv.systemVolume': "시스템 볼륨",
+
+  'tv.externalPlayer': "외부 플레이어",
+
+  'tv.systemUnavailable': "사용 불가",
+
+  'tv.systemNoneDetected': "감지된 항목 없음",
+
+  'tv.systemMouseInApp': "앱 내 포인터만",
+
+  'tv.systemChecking': "확인 중…",
   'tv.remoteConnected': "휴대폰 연결됨",
   'tv.remoteReady': "리모컨 준비됨",
   'tv.connectTitle': "휴대폰 연결",

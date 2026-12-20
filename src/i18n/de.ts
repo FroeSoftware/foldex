@@ -514,14 +514,29 @@ export const de: Record<string, string> = {
   'tv.settingsDesktopNote': "Weitere Einstellungen (Hintergrund, Audio, Emulatoren) gibt es im Desktop-Modus. Verlasse den TV-Modus, um sie zu ändern.",
   'tv.webPage': "Seite",
   'tv.webHint': "Das D-Pad scrollt die Seite. Das Handy-Trackpad bewegt den Zeiger.",
-  'tv.optionsFor': "Optionen für {name}",
   'tv.playChannel': "Sender abspielen",
   'tv.openFolder': "Ordner öffnen",
   'tv.openSite': "Seite öffnen",
   'tv.hintNav': "D-Pad: bewegen",
   'tv.hintSelect': "Auswählen: öffnen",
   'tv.hintBack': "Zurück: zurückgehen",
-  'tv.hintOptions': "•••: Optionen",
+  'tv.hintOptions': "••• (Fernbedienung), Y oder O: Optionen",
+
+  'tv.systemControl': "Systemsteuerung",
+
+  'tv.systemMouse': "Systemmaus",
+
+  'tv.systemVolume': "Systemlautstärke",
+
+  'tv.externalPlayer': "Externer Player",
+
+  'tv.systemUnavailable': "Nicht verfügbar",
+
+  'tv.systemNoneDetected': "Keiner erkannt",
+
+  'tv.systemMouseInApp': "Nur Zeiger in der App",
+
+  'tv.systemChecking': "Wird geprüft…",
   'tv.remoteConnected': "Handy verbunden",
   'tv.remoteReady': "Fernbedienung bereit",
   'tv.connectTitle': "Handy verbinden",

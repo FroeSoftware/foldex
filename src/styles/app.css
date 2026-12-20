@@ -2659,6 +2659,14 @@ select {
   z-index: 6;
 }
 
+/* Rail buttons sit close to the rail's clipped right edge, so
+   their ring draws inside the button instead of around it. */
+.tv-shell .tv-rail .tv-focus {
+  outline-offset: -5px;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 10px 24px rgba(0, 0, 0, 0.35);
+}
+
 .tv-topbar {
   display: flex;
   align-items: center;
@@ -2712,22 +2720,25 @@ select {
 }
 
 /* Slim left rail: a vertical list matches D-pad up/down on one axis
-   and leaves the full width for content rows. */
+   and leaves the full width for content rows. The rail is narrow
+   (196px) so the card section sits ~1.5cm further left; the icon
+   column itself stays at 48px (30px rail padding + 18px button
+   padding), only right-side space was given up. */
 .tv-rail {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: 248px;
+  width: 196px;
   flex: none;
-  padding: 18px 14px 18px 30px;
+  padding: 18px 6px 18px 30px;
   overflow-y: auto;
 }
 
 .tv-rail-btn {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 16px 18px;
+  gap: 12px;
+  padding: 16px 8px 16px 18px;
   border: 0;
   border-radius: 16px;
   background: transparent;
@@ -2749,7 +2760,11 @@ select {
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 44px 30px 14px;
+  /* Card section sits ~1.5cm lower than before (53px top padding,
+     plus deeper row/grid top padding below) so focused cards keep
+     their full ring clear of the top edge. */
+  padding: 53px 44px 30px 6px;
+  scroll-padding-top: 28px;
 }
 
 .tv-hints {
@@ -2769,14 +2784,19 @@ select {
 .tv-row-title {
   font-size: 30px;
   font-weight: 750;
-  margin: 14px 0 16px 4px;
+  margin: 14px 0 16px 17px;
 }
 
 .tv-row-cards {
   display: flex;
   gap: 22px;
   overflow-x: auto;
-  padding: 20px 8px 22px;
+  /* Padding gives the focus ring (scale + outline + shadow ≈ 26px
+     vertically, 22px horizontally from the card box) room inside
+     this clipping container on every side. */
+  padding: 34px 8px 28px 17px;
+  scroll-padding-left: 24px;
+  scroll-padding-right: 24px;
   scrollbar-width: none;
 }
 
@@ -2879,26 +2899,6 @@ select {
   background: rgba(0, 0, 0, 0.55);
 }
 
-.tv-options-btn {
-  position: absolute;
-  right: 10px;
-  /* Vertically centered on the card so D-pad Right from the card
-     lands here (same row band), not on the next card. */
-  top: 50%;
-  margin-top: -26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.62);
-  color: #fff;
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-
 .tv-seeall-card,
 .tv-add-card {
   align-items: center;
@@ -2928,6 +2928,7 @@ select {
   align-items: center;
   gap: 10px;
   margin: 8px 0 20px;
+  padding-left: 17px;
   color: var(--text-muted);
 }
 
@@ -2947,7 +2948,8 @@ select {
   display: flex;
   flex-wrap: wrap;
   gap: 22px;
-  padding: 14px 6px 20px;
+  /* Same focus-ring headroom as the home rows. */
+  padding: 28px 6px 26px 17px;
 }
 
 /* Search */
@@ -2993,6 +2995,7 @@ select {
   flex-direction: column;
   gap: 12px;
   max-width: 1100px;
+  padding: 8px 0 8px 12px;
 }
 
 .tv-key-row {
@@ -3047,6 +3050,11 @@ select {
   font-weight: 650;
 }
 
+.tv-settings-value {
+  font-size: 21px;
+  color: var(--text-secondary);
+}
+
 .tv-settings-note {
   font-size: 19px;
   color: var(--text-muted);
@@ -3060,7 +3068,7 @@ select {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  padding: 10px 6px;
+  padding: 14px 6px 14px 14px;
 }
 
 .tv-icon-choice {
@@ -3236,7 +3244,7 @@ select {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 8px 6px 16px;
+  padding: 14px 6px 16px 14px;
   flex: none;
 }
 

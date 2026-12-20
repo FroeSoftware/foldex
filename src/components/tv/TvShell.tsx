@@ -6,7 +6,6 @@ import {
   Folder,
   Globe,
   Home,
-  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -48,6 +47,11 @@ import {
   tvBackAction,
   tvFocusables,
 } from '../../utils/tvFocus';
+import {
+  TvOptionsTarget,
+  resolveOptionsTarget,
+  shouldCloseWeb,
+} from '../../utils/tvNavigation';
 import { renderTabIcon } from '../TabIcon';
 import { WebView } from '../WebView';
 import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
@@ -60,11 +64,14 @@ const ICON_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
   gold: { thumb: iconGold, labelKey: 'settings.iconGold' },
 };
 
-type OptionsTarget =
-  | { kind: 'item'; item: LibraryEntry }
-  | { kind: 'subsection'; sub: SubsectionItem }
-  | { kind: 'channel'; item: LibraryEntry }
-  | { kind: 'bookmark'; bookmark: WebBookmark };
+type OptionsTarget = TvOptionsTarget;
+
+/** Shape returned by the (parallel) getTvSystemStatus bridge call. */
+interface TvSystemStatus {
+  input: { backend: string; available: boolean; reason?: string };
+  volume: { available: boolean; tool?: string };
+  mpris: { available: boolean; player?: string };
+}
 
 export interface TvShellProps {
   state: NassauState;
@@ -231,6 +238,37 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
   }, [connectOpen, tvRemoteStatus?.pairingLocked]);
   const [query, setQuery] = useState('');
   const [clock, setClock] = useState(() => new Date());
+  /* System-control status (system mouse/volume, external player).
+     The bridge method lands with a parallel piece; until then the
+     section shows its fallback values. */
+  const [systemStatus, setSystemStatus] = useState<TvSystemStatus | null>(null);
+  const [systemStatusLoaded, setSystemStatusLoaded] = useState(false);
+  useEffect(() => {
+    if (screen.kind !== 'settings') return;
+    let cancelled = false;
+    const api = (
+      window.nassau as unknown as {
+        getTvSystemStatus?: () => Promise<TvSystemStatus>;
+      }
+    )?.getTvSystemStatus;
+    if (!api) {
+      setSystemStatusLoaded(true);
+      return;
+    }
+    api()
+      .then((status) => {
+        if (!cancelled) setSystemStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setSystemStatus(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSystemStatusLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [screen.kind]);
   const optionsReturnIdRef = useRef<string | null>(null);
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -273,9 +311,42 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     [state.items]
   );
 
-  const goSection = useCallback((tabId: string, subsectionId: string | null) => {
-    setScreen({ kind: 'section', tabId, subsectionId });
-  }, []);
+  /* Every screen change goes through here so an open web page is
+     unloaded before anything else paints — the native view would
+     otherwise keep covering the new screen. Web destinations are
+     the one exception: opening a bookmark replaces the view
+     atomically via onOpenBookmark, so those clicks setScreen
+     directly. */
+  const navigate = useCallback(
+    (next: TvScreen) => {
+      if (
+        shouldCloseWeb(
+          screenRef.current,
+          next,
+          props.activeWebBookmark != null
+        )
+      ) {
+        props.onCloseWebView();
+      }
+      setScreen(next);
+    },
+    [props]
+  );
+
+  /* Safety net: no non-web screen may coexist with a live web view,
+     whatever path set the screen. */
+  useEffect(() => {
+    if (screen.kind !== 'web' && props.activeWebBookmark) {
+      props.onCloseWebView();
+    }
+  }, [screen, props]);
+
+  const goSection = useCallback(
+    (tabId: string, subsectionId: string | null) => {
+      navigate({ kind: 'section', tabId, subsectionId });
+    },
+    [navigate]
+  );
 
   const activateItem = useCallback(
     (item: LibraryEntry) => {
@@ -318,6 +389,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       parentSubsectionId
     );
     switch (action) {
+      // navigate() below unloads any open web page on the way home.
       case 'close-connect':
         connectAutoRef.current = false;
         setConnectOpen(false);
@@ -343,22 +415,21 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       }
       case 'go-home':
         setQuery('');
-        setScreen({ kind: 'home' });
+        navigate({ kind: 'home' });
         return;
       case 'stay':
       default:
         return;
     }
-  }, [closeOptions, goSection, parentSubsectionId, props]);
+  }, [closeOptions, goSection, navigate, parentSubsectionId, props]);
 
   const goHome = useCallback(() => {
     connectAutoRef.current = false;
     setConnectOpen(false);
     setOptions(null);
     setQuery('');
-    if (props.activeWebBookmark) props.onCloseWebView();
-    setScreen({ kind: 'home' });
-  }, [props]);
+    navigate({ kind: 'home' });
+  }, [navigate]);
 
   const activateFocused = useCallback(() => {
     const list = tvFocusables();
@@ -370,8 +441,10 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     current.click();
   }, []);
 
-  /* Y / Triangle (gamepad Options): toggle the focused card's
-     options sheet through its existing ••• stop. */
+  /* Options (remote •••, gamepad Y, O / ContextMenu keys): cards
+     carry no ••• stop of their own, so resolve the target from
+     the focused card's tv id. Focus anywhere else (rail, toolbar,
+     see-all) is a no-op. */
   const handleOptionsCommand = useCallback(() => {
     if (connectOpenRef.current) return;
     if (optionsRef.current) {
@@ -379,11 +452,13 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       return;
     }
     const current = currentTvFocus(tvFocusables());
-    const optBtn = current?.classList.contains('tv-options-btn')
-      ? current
-      : current?.closest('.tv-card-wrap')?.querySelector<HTMLElement>('.tv-options-btn');
-    optBtn?.click();
-  }, [closeOptions]);
+    const target = resolveOptionsTarget(current?.dataset.tvId ?? null, {
+      items: state.items,
+      subsections: state.subsections,
+      bookmarks,
+    });
+    if (target && current) openOptions(target, current.dataset.tvId as string);
+  }, [bookmarks, closeOptions, openOptions, state.items, state.subsections]);
 
   /* Bumpers: previous/next section in sidebar order. */
   const cycleSection = useCallback(
@@ -502,16 +577,16 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           }
           return;
         case 'ContextMenu':
-        case 'o':
-        case 'O': {
-          const el = currentTvFocus(tvFocusables());
-          const optBtn = el?.closest('.tv-card-wrap')?.querySelector<HTMLElement>('.tv-options-btn');
-          if (optBtn) {
-            e.preventDefault();
-            optBtn.click();
-          }
+          e.preventDefault();
+          handleOptionsCommand();
           return;
-        }
+        case 'o':
+        case 'O':
+          // In search, O is a typed character, not a command.
+          if (screenRef.current.kind === 'search') return;
+          e.preventDefault();
+          handleOptionsCommand();
+          return;
         default:
           return;
       }
@@ -528,7 +603,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keypress', onKeyPress);
     };
-  }, [handleNav]);
+  }, [handleNav, handleOptionsCommand]);
 
   /* Land focus deterministically whenever the screen changes. */
   useEffect(() => {
@@ -564,26 +639,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
 
   /* --- Card renderers --- */
 
-  const optionsButton = (target: OptionsTarget, id: string) => (
-    <button
-      type="button"
-      className="tv-options-btn"
-      data-tv-focusable="true"
-      data-tv-id={`${id}-options`}
-      aria-label={t('tv.optionsFor', {
-        name:
-          target.kind === 'subsection'
-            ? target.sub.name
-            : target.kind === 'bookmark'
-              ? target.bookmark.title
-              : target.item.title,
-      })}
-      onClick={() => openOptions(target, id)}
-    >
-      <MoreHorizontal size={26} />
-    </button>
-  );
-
   const itemCard = (item: LibraryEntry, first = false) => {
     const id = `item-${item.id}`;
     const isChannel = item.sourceType === 'channel';
@@ -616,10 +671,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           <span className="tv-card-title">{item.title}</span>
           {item.subtitle && <span className="tv-card-sub">{item.subtitle}</span>}
         </button>
-        {optionsButton(
-          isChannel ? { kind: 'channel', item } : { kind: 'item', item },
-          id
-        )}
       </div>
     );
   };
@@ -659,7 +710,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             })}
           </span>
         </button>
-        {optionsButton({ kind: 'subsection', sub }, id)}
       </div>
     );
   };
@@ -700,7 +750,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           <span className="tv-card-title">{bookmark.title}</span>
           <span className="tv-card-sub">{hostOf(bookmark.url)}</span>
         </button>
-        {optionsButton({ kind: 'bookmark', bookmark }, id)}
       </div>
     );
   };
@@ -1180,6 +1229,46 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           </div>
         </section>
 
+        <section className="tv-settings-group" data-tv-system-control="true">
+          <h2 className="tv-row-title">{t('tv.systemControl')}</h2>
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{t('tv.systemMouse')}</span>
+            <span className="tv-settings-value">
+              {!systemStatusLoaded
+                ? t('tv.systemChecking')
+                : systemStatus?.input.available
+                  ? systemStatus.input.backend
+                  : t('tv.systemMouseInApp')}
+            </span>
+          </div>
+          {systemStatusLoaded &&
+            systemStatus &&
+            !systemStatus.input.available &&
+            systemStatus.input.reason && (
+              <p className="tv-settings-note">{systemStatus.input.reason}</p>
+            )}
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{t('tv.systemVolume')}</span>
+            <span className="tv-settings-value">
+              {!systemStatusLoaded
+                ? t('tv.systemChecking')
+                : systemStatus?.volume.available
+                  ? (systemStatus.volume.tool ?? t('tv.systemUnavailable'))
+                  : t('tv.systemUnavailable')}
+            </span>
+          </div>
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{t('tv.externalPlayer')}</span>
+            <span className="tv-settings-value">
+              {!systemStatusLoaded
+                ? t('tv.systemChecking')
+                : systemStatus?.mpris.available && systemStatus.mpris.player
+                  ? systemStatus.mpris.player
+                  : t('tv.systemNoneDetected')}
+            </span>
+          </div>
+        </section>
+
         <section className="tv-settings-group">
           <button
             type="button"
@@ -1439,7 +1528,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             className={`tv-rail-btn ${railActive === 'search' ? 'is-active' : ''}`}
             data-tv-focusable="true"
             data-tv-id="rail-search"
-            onClick={() => setScreen({ kind: 'search' })}
+            onClick={() => navigate({ kind: 'search' })}
           >
             <Search size={30} />
             <span>{t('tv.search')}</span>
@@ -1449,7 +1538,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             className={`tv-rail-btn ${railActive === 'settings' ? 'is-active' : ''}`}
             data-tv-focusable="true"
             data-tv-id="rail-settings"
-            onClick={() => setScreen({ kind: 'settings' })}
+            onClick={() => navigate({ kind: 'settings' })}
           >
             <SettingsIcon size={30} />
             <span>{t('tv.settings')}</span>
