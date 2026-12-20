@@ -1257,6 +1257,10 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
                   : t('tv.systemNoneDetected')}
             </span>
           </div>
+          <p className="tv-settings-note">{t('tv.systemScope')}</p>
+          {systemStatusLoaded && systemStatus?.routing.quiet && (
+            <p className="tv-settings-note">{t('tv.systemHandedOff')}</p>
+          )}
         </section>
 
         <section className="tv-settings-group">

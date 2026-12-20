@@ -540,6 +540,8 @@ export const zh: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland 门户",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "仅电视模式 · 让位于游戏",
+  'tv.systemHandedOff': "已让位于游戏 — 除主页外手机静默",
   'tv.remoteConnected': "手机已连接",
   'tv.remoteReady': "遥控器就绪",
   'tv.connectTitle': "连接手机",

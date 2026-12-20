@@ -565,6 +565,8 @@ export const en: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland portal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "TV mode only · hands off to games",
+  'tv.systemHandedOff': "Handed off to game — phone quiet except Home",
   'tv.remoteConnected': "Phone connected",
   'tv.remoteReady': "Remote ready",
   'tv.connectTitle': "Connect Your Phone",

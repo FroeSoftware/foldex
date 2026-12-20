@@ -540,6 +540,8 @@ export const nl: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland-portaal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Alleen in tv-modus · geeft games de controle",
+  'tv.systemHandedOff': "Controle aan game gegeven — telefoon stil behalve Home",
   'tv.remoteConnected': "Telefoon verbonden",
   'tv.remoteReady': "Afstandsbediening klaar",
   'tv.connectTitle': "Verbind je telefoon",

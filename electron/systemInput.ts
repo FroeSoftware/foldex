@@ -181,6 +181,8 @@ export class DeltaCoalescer {
 interface InputBackend {
   readonly kind: SystemInputBackend;
   ensure(): Promise<void>;
+  /** Best-effort teardown (portal session close, X11 disconnect). */
+  close(): void;
   pointerMove(dx: number, dy: number): void;
   pointerClick(button: 'left' | 'right'): void;
   pointerScroll(dy: number): void;
@@ -398,6 +400,28 @@ class PortalBackend implements InputBackend {
     this.opts.log('portal RemoteDesktop session ready');
   }
 
+  close(): void {
+    const handle = this.sessionHandle;
+    this.sessionHandle = null;
+    this.dead = true;
+    if (!handle) return;
+    // Fire-and-forget: the portal frees the session; a failure here
+    // only means the compositor reaps it when our bus name drops.
+    void (async () => {
+      try {
+        const bus = await getSessionBus();
+        const obj = await bus.getProxyObject(PORTAL_DEST, handle, SESSION_XML);
+        const session = obj.getInterface('org.freedesktop.portal.Session') as unknown as {
+          Close: () => Promise<void>;
+        };
+        await session.Close();
+        this.opts.log('portal RemoteDesktop session closed (suspend)');
+      } catch {
+        /* best-effort */
+      }
+    })();
+  }
+
   private send(fn: (iface: RemoteDesktopInterface, session: string) => Promise<void>): void {
     if (!this.iface || !this.sessionHandle || this.dead) return;
     fn(this.iface, this.sessionHandle).catch((err: unknown) => {
@@ -495,6 +519,16 @@ class X11Backend implements InputBackend {
     private xdotoolPath: string | null,
     private log: LogFn
   ) {}
+
+  close(): void {
+    try {
+      this.state?.X.terminate();
+    } catch {
+      /* connection already gone */
+    }
+    this.state = null;
+    this.xdotool = null;
+  }
 
   async ensure(): Promise<void> {
     if (this.state || this.xdotool) return;
@@ -775,6 +809,11 @@ class YdotoolBackend implements InputBackend {
     // Spawn-based and stateless; a missing ydotoold surfaces on use.
   }
 
+  close(): void {
+    // Stateless spawns: nothing to tear down. The suspended flag in
+    // createSystemInput stops further spawns.
+  }
+
   private run(args: string[]): void {
     execFile(this.binary, args, { timeout: 3000 }, (err) => {
       if (err) this.log(`ydotool failed: ${err.message}`);
@@ -828,6 +867,12 @@ export interface SystemInputOptions {
 export interface SystemInput {
   status: () => SystemInputStatus;
   ensureSession: () => Promise<void>;
+  /**
+   * Tear the session down so no system input can flow (TV mode
+   * exited). ensureSession() brings it back. While suspended,
+   * status().available is false and commands are dropped.
+   */
+  suspend: () => void;
   pointerMove: (dx: number, dy: number) => void;
   pointerClick: (button: 'left' | 'right') => void;
   pointerScroll: (dy: number) => void;
@@ -846,6 +891,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   const coalescer = new DeltaCoalescer();
 
   let active: InputBackend | null = null;
+  let suspended = false;
   let activeReason = '';
   let failureReason = '';
   let lastFailureAt = 0;
@@ -881,6 +927,16 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       if (!backend) continue;
       try {
         await backend.ensure();
+        if (suspended) {
+          // Suspended while the ladder was running (TV mode exited
+          // mid-consent): don't go live.
+          try {
+            backend.close();
+          } catch {
+            /* best-effort */
+          }
+          return;
+        }
         backend.onDead = () => {
           if (active === backend) {
             active = null;
@@ -912,7 +968,24 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
     queuedActions.length = 0;
   }
 
+  function suspend(): void {
+    suspended = true;
+    if (active) {
+      try {
+        active.close();
+      } catch {
+        /* teardown is best-effort */
+      }
+      active = null;
+    }
+    ensurePromise = null;
+    coalescer.clear();
+    queuedActions.length = 0;
+    log('system input suspended');
+  }
+
   function ensureSession(): Promise<void> {
+    suspended = false;
     if (active) return Promise.resolve();
     // After a failed ladder (e.g. declined portal consent), don't
     // re-prompt on every trackpad swipe; retry at most every 30s.
@@ -946,6 +1019,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   }
 
   function dispatch(action: (backend: InputBackend) => void): void {
+    if (suspended) return;
     if (active) {
       action(active);
       return;
@@ -956,6 +1030,14 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
 
   return {
     status(): SystemInputStatus {
+      if (suspended) {
+        const candidate = selectBackend(probes);
+        return {
+          backend: candidate.backend,
+          available: false,
+          reason: 'system input off (TV mode inactive)',
+        };
+      }
       if (active) {
         return { backend: active.kind, available: true, reason: activeReason };
       }
@@ -972,7 +1054,9 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       };
     },
     ensureSession,
+    suspend,
     pointerMove(dx: number, dy: number): void {
+      if (suspended) return;
       coalescer.add(dx, dy);
       if (active) scheduleFlush();
       else void ensureSession();

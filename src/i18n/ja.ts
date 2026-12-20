@@ -540,6 +540,8 @@ export const ja: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland ポータル",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "TVモードのみ · ゲームに譲ります",
+  'tv.systemHandedOff': "ゲームに譲渡中 — ホーム以外は静止",
   'tv.remoteConnected': "スマホ接続済み",
   'tv.remoteReady': "リモート準備完了",
   'tv.connectTitle': "スマホを接続",

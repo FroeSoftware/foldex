@@ -540,6 +540,8 @@ export const de: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland-Portal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Nur im TV-Modus · überlässt Spielen die Kontrolle",
+  'tv.systemHandedOff': "Kontrolle an Spiel übergeben — Handy still außer Home",
   'tv.remoteConnected': "Handy verbunden",
   'tv.remoteReady': "Fernbedienung bereit",
   'tv.connectTitle': "Handy verbinden",

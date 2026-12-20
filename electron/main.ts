@@ -73,6 +73,7 @@ import {
   type RemotePublicState,
 } from './tvRemote';
 import { createSystemInput } from './systemInput';
+import { decideTvRouting } from './tvRouting';
 import {
   adjustSystemVolume,
   getSystemVolume,
@@ -598,6 +599,9 @@ function openPlayerWindow(payload: PlayerPayload): void {
   playerWindow.on('leave-full-screen', () => {
     playerWindow?.webContents.send('nassau:player-fullscreen-changed', false);
   });
+  playerWindow.on('focus', () => {
+    gameLaunch = null;
+  });
   playerWindow.on('closed', () => {
     playerWindow = null;
     playerRemoteState = null;
@@ -934,6 +938,10 @@ function createWindow(): BrowserWindow {
   Menu.setApplicationMenu(null);
 
   mainWindow = win;
+  // Nassau back in front ends any game handoff (TV-remote scope).
+  win.on('focus', () => {
+    gameLaunch = null;
+  });
   // Keep the embedded web view glued to the content area (and to the
   // full window while a site is in HTML5 fullscreen).
   win.on('resize', applyWebViewBounds);
@@ -1983,6 +1991,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         return { ok: false, message: `"${title}" doesn't have a valid Steam game ID.` };
       }
       await shell.openExternal(url);
+      gameLaunch = { at: Date.now(), title };
       return { ok: true, message: `Launched ${title}` };
     }
 
@@ -2023,6 +2032,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         fullscreen,
         extracted.launchArgs
       );
+      if (result.ok) gameLaunch = { at: Date.now(), title };
       return { ...result, updatedTargetPath: extracted.extractedPath };
     }
 
@@ -2030,11 +2040,15 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
       if (!lower.endsWith('.exe')) {
         return { ok: false, message: `"${title}" is not a Windows .exe file.` };
       }
-      return launchExeTarget(item, target);
+      const result = await launchExeTarget(item, target);
+      if (result.ok) gameLaunch = { at: Date.now(), title };
+      return result;
     }
 
     if (sourceType === 'emulator') {
-      return launchEmulatorTarget(target, item, defaults, fullscreen);
+      const result = await launchEmulatorTarget(target, item, defaults, fullscreen);
+      if (result.ok) gameLaunch = { at: Date.now(), title };
+      return result;
     }
 
     // Movies, music, native and custom items open with the system
@@ -2094,6 +2108,15 @@ let pointerVisible = false;
 
 let portalRestoreToken: string | null = null;
 let lastExternalLaunch: LastExternalLaunch | null = null;
+/**
+ * Game handoff (TV-remote scope): set when Nassau launches a game
+ * (Steam, .exe/Proton, emulator, zipped ROM). While set and Nassau
+ * is unfocused, the phone goes quiet except Home. Cleared when a
+ * Nassau window regains focus or Home is pressed. Media launches
+ * (shell.openPath) and http(s) opens never set it. A game focused
+ * manually, not launched by Nassau, is not detected.
+ */
+let gameLaunch: { at: number; title: string } | null = null;
 
 const systemInput = createSystemInput({
   getRestoreToken: () => portalRestoreToken ?? undefined,
@@ -2164,19 +2187,42 @@ function refreshMprisTarget(force = false): Promise<MprisPlayerInfo | null> {
   return mprisRefresh;
 }
 
+/** Current TV-remote routing scope (TV mode only, hand off to games). */
+function currentTvRouting() {
+  void refreshMprisTarget();
+  return decideTvRouting({
+    tvMode:
+      ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true,
+    gameActive: gameLaunch !== null,
+    mprisPlaying: mprisCache?.target?.playbackStatus === 'Playing',
+    nassauFocused: Boolean(
+      (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) ||
+        (playerWindow && !playerWindow.isDestroyed() && playerWindow.isFocused())
+    ),
+  });
+}
+
 async function tvSystemStatus(): Promise<{
   input: { backend: 'portal' | 'x11' | 'ydotool' | 'fallback'; available: boolean; reason: string };
   volume: { available: boolean; tool: 'wpctl' | 'pactl' | null };
   mpris: { available: boolean; player: string | null };
+  routing: { tvMode: boolean; gameActive: boolean; quiet: boolean };
 }> {
   const [volume, mpris] = await Promise.all([
     refreshSystemVolume(),
     getMprisStatus(lastExternalLaunch),
   ]);
+  const routing = currentTvRouting();
   return {
     input: systemInput.status(),
     volume: { available: volume.available, tool: volume.tool },
     mpris,
+    routing: {
+      tvMode:
+        ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true,
+      gameActive: gameLaunch !== null,
+      quiet: routing.quiet,
+    },
   };
 }
 
@@ -2193,12 +2239,17 @@ const tvRemote = new TvRemoteServer({
 });
 
 function remotePublicState(): RemotePublicState {
-  // Keep the system caches warm for the next poll; this call itself
-  // stays synchronous and cheap (refreshes throttle to one per 2s).
-  void refreshSystemVolume();
-  void refreshMprisTarget();
+  // System volume / MPRIS readout is TV-mode scope; the desktop
+  // remote keeps the legacy internal readout. Keep the caches warm
+  // in TV mode only (refreshes throttle to one per 2s).
+  const inTvMode =
+    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+  if (inTvMode) {
+    void refreshSystemVolume();
+    void refreshMprisTarget();
+  }
   const sysVol =
-    systemVolumeCache && systemVolumeCache.state.available
+    inTvMode && systemVolumeCache && systemVolumeCache.state.available
       ? systemVolumeCache.state
       : null;
 
@@ -2215,7 +2266,7 @@ function remotePublicState(): RemotePublicState {
     };
   }
 
-  const mprisTarget = mprisCache?.target ?? null;
+  const mprisTarget = inTvMode ? (mprisCache?.target ?? null) : null;
   const mprisActive =
     mprisTarget &&
     (mprisTarget.playbackStatus === 'Playing' ||
@@ -2324,6 +2375,7 @@ async function setTvRemoteEnabled(enabled: boolean): Promise<TvRemoteStatusPaylo
   }
   persistTvRemote();
   if (enabled) maybeEnsureSystemInput();
+  else systemInput.suspend();
   const status = await tvRemoteStatus();
   broadcastTvRemoteStatus();
   return status;
@@ -2432,10 +2484,18 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   const toPlayer = (action: 'playpause' | 'volume' | 'mute' | 'fullscreen', delta?: number) => {
     if (playerOpen) playerWindow?.webContents.send('nassau:player-remote-control', { action, delta });
   };
-  // System input drives the real desktop when a backend session is
-  // live. While a session is still starting (portal consent), kick
-  // it off and keep the in-app behavior for this command.
+  // Scope (user's pick): system control is TV-mode only, and the
+  // phone goes quiet while a Nassau-launched game is in front —
+  // every command except Home is dropped. Home ends the handoff.
+  const routing = currentTvRouting();
+  if (routing.quiet && command.type !== 'home') return;
+
+  // System input drives the real desktop when the scope allows it
+  // and a backend session is live. While a session is still
+  // starting (portal consent), kick it off and keep the in-app
+  // behavior for this command.
   const sysInputActive = (): boolean => {
+    if (!routing.systemInput) return false;
     const status = systemInput.status();
     if (status.available) return true;
     if (status.backend !== 'fallback') void systemInput.ensureSession();
@@ -2501,6 +2561,10 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
         toPlayer('playpause');
         return;
       }
+      if (!routing.mprisRouting) {
+        toMain(command);
+        return;
+      }
       void refreshMprisTarget(true).then((target) => {
         if (target) {
           void mprisPlayPause(target.busName).then(() => refreshMprisTarget(true));
@@ -2512,6 +2576,11 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
     }
     case 'volume': {
       const delta = command.delta;
+      if (!routing.systemVolume) {
+        if (playerOpen) toPlayer('volume', delta);
+        else toMain(command);
+        return;
+      }
       void adjustSystemVolume(delta).then((state) => {
         systemVolumeCache = { state, at: Date.now() };
         if (!state.available) {
@@ -2522,6 +2591,11 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'mute': {
+      if (!routing.systemVolume) {
+        if (playerOpen) toPlayer('mute');
+        else toMain(command);
+        return;
+      }
       void toggleSystemMute().then((state) => {
         systemVolumeCache = { state, at: Date.now() };
         if (!state.available) {
@@ -2534,6 +2608,14 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
     case 'fullscreen': {
       if (playerOpen) {
         toPlayer('fullscreen');
+        return;
+      }
+      if (!routing.mprisRouting) {
+        // Desktop scope: legacy main-window toggle. (TV mode with
+        // routing off only happens while quiet, handled above.)
+        if (!inTvMode() && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        }
         return;
       }
       void refreshMprisTarget(true).then((target) => {
@@ -2578,6 +2660,8 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'home': {
+      // Home always works and ends any game handoff.
+      gameLaunch = null;
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
@@ -2673,8 +2757,10 @@ function registerIpcHandlers(): void {
     mainWindow.setFullScreen(on === true);
     // Entering TV mode: start the system-input session now so any
     // portal consent dialog appears while the user is at the TV,
-    // not on the first trackpad swipe.
+    // not on the first trackpad swipe. Exiting tears it down —
+    // system input is TV-mode only.
     if (on === true && tvRemoteEnabled) void systemInput.ensureSession();
+    if (on !== true) systemInput.suspend();
     return mainWindow.isFullScreen();
   });
 

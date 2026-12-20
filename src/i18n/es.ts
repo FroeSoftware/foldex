@@ -540,6 +540,8 @@ export const es: Record<string, string> = {
   'tv.systemBackendPortal': "Portal Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "Solo en modo TV · cede el control a los juegos",
+  'tv.systemHandedOff': "Control cedido al juego — teléfono en silencio salvo Inicio",
   'tv.remoteConnected': "Teléfono conectado",
   'tv.remoteReady': "Control listo",
   'tv.connectTitle': "Conecta tu teléfono",

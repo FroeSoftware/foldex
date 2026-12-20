@@ -361,6 +361,8 @@ export interface TvSystemStatus {
   };
   volume: { available: boolean; tool: 'wpctl' | 'pactl' | null };
   mpris: { available: boolean; player: string | null };
+  /** Scope state: system control is TV-mode only and hands off to games. */
+  routing: { tvMode: boolean; gameActive: boolean; quiet: boolean };
 }
 
 /** Playback state the main window reports for the remote's display. */

@@ -540,6 +540,8 @@ export const ko: Record<string, string> = {
   'tv.systemBackendPortal': "Wayland 포털",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
+  'tv.systemScope': "TV 모드 전용 · 게임에 양보",
+  'tv.systemHandedOff': "게임에 양보 중 — 홈 외에는 조용함",
   'tv.remoteConnected': "휴대폰 연결됨",
   'tv.remoteReady': "리모컨 준비됨",
   'tv.connectTitle': "휴대폰 연결",
