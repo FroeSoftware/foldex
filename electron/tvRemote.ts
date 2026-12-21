@@ -1,6 +1,8 @@
 import * as crypto from 'node:crypto';
 import * as http from 'node:http';
+import * as net from 'node:net';
 import * as os from 'node:os';
+import { stripBidiControls } from './security';
 
 /**
  * TV Remote: a LAN-only HTTP server that serves a self-contained
@@ -13,7 +15,15 @@ import * as os from 'node:os';
  *   per-device token. Pairing attempts are rejected while the
  *   popup is closed, and 10 failed tries lock pairing until the
  *   user refreshes the code or reopens the popup.
- * - Device tokens are stored only as SHA-256 hashes in state.
+ * - Device tokens are stored only as SHA-256 hashes in state,
+ *   expire 30 days after issue, and rotate on re-pairing: a fresh
+ *   pairing for the same device identity (the phone page's stored
+ *   device key) invalidates the previous token immediately.
+ * - Requests must carry a LAN Host header and, when an Origin
+ *   header is present, a same-origin one; pairing failures all
+ *   return one generic response so the endpoint is not an oracle
+ *   for popup/lockout state. Control commands are rate-limited
+ *   per device.
  * - Unpaired clients can reach only the remote page shell and the
  *   pairing endpoint; control/state endpoints require a valid
  *   device token. Pairing attempts are rate-limited per address.
@@ -27,6 +37,16 @@ export interface RemoteDeviceRecord {
   tokenHash: string;
   createdAt: number;
   lastSeenAt: number;
+  /** When the current token was issued (rotates on re-pairing). */
+  issuedAt: number;
+  /** When the current token stops working (issuedAt + 30 days). */
+  expiresAt: number;
+  /**
+   * SHA-256 of the phone page's stable device key, when the phone
+   * presented one. Re-pairing with the same key rotates this
+   * device's token instead of adding a second record.
+   */
+  deviceKeyHash?: string;
 }
 
 export type RemoteCommand =
@@ -78,6 +98,35 @@ export type PairingResult =
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_LEN = 500;
 
+/** Paired-device tokens live 30 days, then the phone re-pairs. */
+export const DEVICE_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** In-memory device cap, matching the persisted state cap. */
+export const MAX_REMOTE_DEVICES = 16;
+/** Per-device /api/control budget: 30 commands/s, burst of 60. */
+export const CONTROL_RATE_PER_SEC = 30;
+export const CONTROL_RATE_BURST = 60;
+const MAX_CONNECTIONS = 32;
+
+/** One generic pairing failure for every HTTP pair rejection. */
+export const GENERIC_PAIR_ERROR =
+  'Pairing failed. Check the code on the TV and try again.';
+
+function positiveFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+/** Device name as stored/shown: bidi + control chars stripped. */
+export function sanitizeDeviceName(name: unknown): string {
+  if (typeof name !== 'string') return 'Phone';
+  const cleaned = stripBidiControls(name)
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 60);
+  return cleaned || 'Phone';
+}
+
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
@@ -119,6 +168,65 @@ export class PairingManager {
   devices: RemoteDeviceRecord[] = [];
 
   constructor(private now: () => number = Date.now) {}
+
+  /**
+   * Load persisted devices, migrating legacy records that predate
+   * token expiry. Migration rule: issued-at is the stored
+   * issuedAt, else createdAt (the original pairing time), else
+   * load time; expiry is issued-at + 30 days unless a stored
+   * expiresAt says otherwise. A legacy token paired more than
+   * 30 days ago is therefore already expired and dropped here —
+   * that phone simply re-pairs. Names are re-sanitized, expired
+   * records dropped, and the list capped to the most recently
+   * seen MAX_REMOTE_DEVICES. Returns true when anything changed
+   * (caller should re-persist).
+   */
+  loadDevices(devices: RemoteDeviceRecord[]): boolean {
+    const now = this.now();
+    let changed = false;
+    const migrated: RemoteDeviceRecord[] = [];
+    for (const d of devices ?? []) {
+      if (!d || typeof d.id !== 'string' || typeof d.tokenHash !== 'string') {
+        changed = true;
+        continue;
+      }
+      const issuedAt =
+        positiveFinite(d.issuedAt) ?? positiveFinite(d.createdAt) ?? now;
+      const expiresAt = positiveFinite(d.expiresAt) ?? issuedAt + DEVICE_TOKEN_TTL_MS;
+      if (expiresAt <= now) {
+        changed = true;
+        continue;
+      }
+      const record: RemoteDeviceRecord = {
+        ...d,
+        name: sanitizeDeviceName(d.name),
+        issuedAt,
+        expiresAt,
+      };
+      if (
+        record.name !== d.name ||
+        record.issuedAt !== d.issuedAt ||
+        record.expiresAt !== d.expiresAt
+      ) {
+        changed = true;
+      }
+      migrated.push(record);
+    }
+    migrated.sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+    this.devices = migrated.slice(0, MAX_REMOTE_DEVICES);
+    if (this.devices.length !== migrated.length) changed = true;
+    return changed;
+  }
+
+  /** Drop devices whose tokens have expired. True when any dropped. */
+  pruneExpired(): boolean {
+    const now = this.now();
+    const before = this.devices.length;
+    this.devices = this.devices.filter(
+      (d) => (positiveFinite(d.expiresAt) ?? Number.POSITIVE_INFINITY) > now
+    );
+    return this.devices.length !== before;
+  }
 
   get isPairingOpen(): boolean {
     return this.pairingOpen;
@@ -202,7 +310,8 @@ export class PairingManager {
   pair(
     address: string,
     credential: { code?: string; qrToken?: string },
-    deviceName: string
+    deviceName: string,
+    deviceKey?: string
   ): PairingResult {
     if (!this.pairingOpen) {
       return {
@@ -262,14 +371,46 @@ export class PairingManager {
     }
 
     const token = generateDeviceToken();
-    const device: RemoteDeviceRecord = {
-      id: `dev-${crypto.randomBytes(6).toString('hex')}`,
-      name: (deviceName || 'Phone').slice(0, 60),
-      tokenHash: hashToken(token),
-      createdAt: this.now(),
-      lastSeenAt: this.now(),
-    };
-    this.devices.push(device);
+    const now = this.now();
+    this.pruneExpired();
+    const deviceKeyHash =
+      typeof deviceKey === 'string' && deviceKey.length > 0
+        ? hashToken(deviceKey.slice(0, 128))
+        : undefined;
+    // Rotation: re-pairing the same device identity replaces its
+    // token in place, so the previous token stops working the
+    // moment the new one is issued.
+    let device = deviceKeyHash
+      ? this.devices.find((d) => d.deviceKeyHash === deviceKeyHash)
+      : undefined;
+    if (device) {
+      device.name = sanitizeDeviceName(deviceName);
+      device.tokenHash = hashToken(token);
+      device.issuedAt = now;
+      device.expiresAt = now + DEVICE_TOKEN_TTL_MS;
+      device.lastSeenAt = now;
+    } else {
+      device = {
+        id: `dev-${crypto.randomBytes(6).toString('hex')}`,
+        name: sanitizeDeviceName(deviceName),
+        tokenHash: hashToken(token),
+        createdAt: now,
+        lastSeenAt: now,
+        issuedAt: now,
+        expiresAt: now + DEVICE_TOKEN_TTL_MS,
+        ...(deviceKeyHash ? { deviceKeyHash } : {}),
+      };
+      // In-memory cap matches the persisted cap: evict the least
+      // recently seen device rather than growing without bound.
+      if (this.devices.length >= MAX_REMOTE_DEVICES) {
+        let lru = 0;
+        for (let i = 1; i < this.devices.length; i += 1) {
+          if (this.devices[i].lastSeenAt < this.devices[lru].lastSeenAt) lru = i;
+        }
+        this.devices.splice(lru, 1);
+      }
+      this.devices.push(device);
+    }
     // One popup opening pairs one device. Consume the credentials;
     // reopening the popup or pressing New code creates the next pair.
     this.pending = null;
@@ -278,13 +419,29 @@ export class PairingManager {
     return { ok: true, token, deviceId: device.id };
   }
 
-  /** Resolve a bearer token to its device, or null. Updates lastSeen. */
+  /**
+   * Resolve a bearer token to its device, or null. Updates
+   * lastSeen. An expired token resolves to null and its record
+   * is dropped, so a sniffed or stale token cannot come back.
+   */
   authenticate(token: string | null | undefined): RemoteDeviceRecord | null {
     if (!token || typeof token !== 'string' || token.length > 256) return null;
     const hash = hashToken(token);
     const device = this.devices.find((d) => timingSafeEqualStr(d.tokenHash, hash));
     if (!device) return null;
-    device.lastSeenAt = this.now();
+    const now = this.now();
+    // Defensive migration for any record that reached us without
+    // expiry fields (loadDevices normally handles this).
+    if (!positiveFinite(device.expiresAt)) {
+      device.issuedAt =
+        positiveFinite(device.issuedAt) ?? positiveFinite(device.createdAt) ?? now;
+      device.expiresAt = device.issuedAt + DEVICE_TOKEN_TTL_MS;
+    }
+    if (now >= device.expiresAt) {
+      this.devices = this.devices.filter((d) => d !== device);
+      return null;
+    }
+    device.lastSeenAt = now;
     return device;
   }
 
@@ -364,6 +521,131 @@ export function parseRemoteCommand(raw: unknown): RemoteCommand | null {
   }
 }
 
+/**
+ * Per-device token bucket for /api/control. Each device may burst
+ * `capacity` commands, refilling at `refillPerSec`; a flooded or
+ * stolen token gets 429s instead of unbounded desktop input.
+ * `now` is injectable for tests.
+ */
+export class CommandRateLimiter {
+  private buckets = new Map<string, { tokens: number; updatedAt: number }>();
+
+  constructor(
+    private capacity: number = CONTROL_RATE_BURST,
+    private refillPerSec: number = CONTROL_RATE_PER_SEC,
+    private now: () => number = Date.now
+  ) {}
+
+  allow(deviceId: string): boolean {
+    const now = this.now();
+    let bucket = this.buckets.get(deviceId);
+    if (!bucket) {
+      bucket = { tokens: this.capacity, updatedAt: now };
+      this.buckets.set(deviceId, bucket);
+    }
+    const elapsedSec = Math.max(0, (now - bucket.updatedAt) / 1000);
+    bucket.tokens = Math.min(
+      this.capacity,
+      bucket.tokens + elapsedSec * this.refillPerSec
+    );
+    bucket.updatedAt = now;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    // Bound memory: revoked/expired devices leave stale buckets.
+    if (this.buckets.size > 64) {
+      for (const [id, b] of this.buckets) {
+        if (now - b.updatedAt > 60_000) this.buckets.delete(id);
+      }
+    }
+    return true;
+  }
+
+  forget(deviceId: string): void {
+    this.buckets.delete(deviceId);
+  }
+}
+
+/* --- Host / Origin validation (DNS-rebinding + cross-site POSTs) --- */
+
+const LAN_HOST_SUFFIXES = ['.local', '.lan', '.home', '.internal', '.home.arpa', '.localdomain'];
+const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Hostname from a Host header (lowercase, no port/brackets), or null. */
+export function parseHostHeader(host: string | undefined): string | null {
+  if (typeof host !== 'string') return null;
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 300 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  let hostname: string;
+  if (trimmed.startsWith('[')) {
+    const close = trimmed.indexOf(']');
+    if (close < 0) return null;
+    hostname = trimmed.slice(1, close);
+    const rest = trimmed.slice(close + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return null;
+  } else {
+    const colon = trimmed.lastIndexOf(':');
+    if (colon >= 0) {
+      if (!/^\d{1,5}$/.test(trimmed.slice(colon + 1))) return null;
+      hostname = trimmed.slice(0, colon);
+    } else {
+      hostname = trimmed;
+    }
+  }
+  if (hostname.endsWith('.')) hostname = hostname.slice(0, -1);
+  return hostname || null;
+}
+
+function hostHeaderPort(host: string | undefined): number {
+  if (typeof host !== 'string') return 80;
+  const trimmed = host.trim();
+  const match = trimmed.startsWith('[')
+    ? /^\[[^\]]*\]:(\d{1,5})$/.exec(trimmed)
+    : /:(\d{1,5})$/.exec(trimmed);
+  return match ? Number(match[1]) : 80;
+}
+
+/**
+ * The remote is a LAN server: accept only IP literals, localhost,
+ * single-label LAN names, and known LAN suffixes. A public DNS
+ * name in Host is a rebinding/cross-site attempt, not a phone.
+ */
+export function isAllowedHostHeader(host: string | undefined): boolean {
+  const hostname = parseHostHeader(host);
+  if (!hostname) return false;
+  if (hostname === 'localhost') return true;
+  if (net.isIP(hostname) !== 0) return true;
+  const labels = hostname.split('.');
+  if (!labels.every((label) => HOST_LABEL_RE.test(label))) return false;
+  if (labels.length === 1) return true;
+  return LAN_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
+/**
+ * Browsers send Origin on POSTs; the phone page is same-origin,
+ * so a present Origin must name this server's own host:port.
+ * Absent Origin (non-browser clients) is allowed — the bearer
+ * token still gates control/state, and pairing stays generic.
+ */
+export function isAllowedOriginHeader(
+  origin: string | undefined,
+  host: string | undefined
+): boolean {
+  if (origin === undefined) return true;
+  if (typeof origin !== 'string' || origin === 'null') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:') return false;
+  const originHost = parseHostHeader(parsed.host);
+  const requestHost = parseHostHeader(host);
+  if (!originHost || !requestHost || originHost !== requestHost) return false;
+  const originPort = parsed.port ? Number(parsed.port) : 80;
+  return originPort === hostHeaderPort(host);
+}
+
 /** First non-internal IPv4 address, for the pairing URL. */
 export function lanAddress(): string {
   const nets = os.networkInterfaces();
@@ -383,11 +665,23 @@ export interface RemoteServerHooks {
 }
 
 export class TvRemoteServer {
-  readonly pairing = new PairingManager();
+  readonly pairing: PairingManager;
+  private readonly rateLimiter: CommandRateLimiter;
   private server: http.Server | null = null;
+  private sockets = new Set<net.Socket>();
   port = 0;
 
-  constructor(private hooks: RemoteServerHooks) {}
+  constructor(
+    private hooks: RemoteServerHooks,
+    now: () => number = Date.now
+  ) {
+    this.pairing = new PairingManager(now);
+    this.rateLimiter = new CommandRateLimiter(
+      CONTROL_RATE_BURST,
+      CONTROL_RATE_PER_SEC,
+      now
+    );
+  }
 
   get running(): boolean {
     return this.server !== null;
@@ -400,6 +694,21 @@ export class TvRemoteServer {
         if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Server error.' }));
       });
+    });
+    // Slow-loris / connection-flood guards: bounded header and
+    // request lifetimes, and a hard cap on live sockets (a phone
+    // plus a few polls is single digits; 32 is generous).
+    server.headersTimeout = 10_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 5_000;
+    server.maxConnections = MAX_CONNECTIONS;
+    server.on('connection', (socket) => {
+      if (this.sockets.size >= MAX_CONNECTIONS) {
+        socket.destroy();
+        return;
+      }
+      this.sockets.add(socket);
+      socket.on('close', () => this.sockets.delete(socket));
     });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -417,6 +726,8 @@ export class TvRemoteServer {
     this.port = 0;
     this.pairing.setPairingOpen(false);
     if (!server) return;
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
@@ -457,6 +768,15 @@ export class TvRemoteServer {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const address = req.socket.remoteAddress ?? 'unknown';
 
+    // LAN-only surface: reject public-DNS Host headers (rebinding)
+    // and cross-origin browser POSTs before any route runs.
+    if (
+      !isAllowedHostHeader(req.headers.host) ||
+      !isAllowedOriginHeader(req.headers.origin, req.headers.host)
+    ) {
+      return this.json(res, 403, { ok: false, error: 'Forbidden.' });
+    }
+
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -469,35 +789,43 @@ export class TvRemoteServer {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pair') {
+      // Every pairing failure — popup closed, wrong code, expired,
+      // used, locked, rate-limited, malformed body — returns the
+      // same status and body, so the endpoint cannot be probed
+      // for popup or lockout state. Lockout behavior is unchanged.
+      const fail = () => this.json(res, 403, { ok: false, error: GENERIC_PAIR_ERROR });
       const body = await this.readBody(req);
-      if (!body) return this.json(res, 400, { ok: false, error: 'Bad request.' });
+      if (!body) return fail();
       const result = this.pairing.pair(
         address,
         {
           code: typeof body.code === 'string' ? body.code : undefined,
           qrToken: typeof body.qrToken === 'string' ? body.qrToken : undefined,
         },
-        typeof body.name === 'string' ? body.name : 'Phone'
+        typeof body.name === 'string' ? body.name : 'Phone',
+        typeof body.deviceKey === 'string' ? body.deviceKey : undefined
       );
       if (!result.ok) {
         if (result.errorCode !== 'not-open') this.hooks.onPairingChanged?.();
-        const status =
-          result.errorCode === 'not-open' || result.errorCode === 'locked'
-            ? 403
-            : result.errorCode === 'rate-limited'
-              ? 429
-              : 401;
-        return this.json(res, status, result);
+        return fail();
       }
       this.hooks.onDevicesChanged();
       return this.json(res, 200, { ok: true, token: result.token, deviceId: result.deviceId });
     }
 
     // Everything below requires a paired device token.
+    const deviceCountBefore = this.pairing.devices.length;
     const device = this.pairing.authenticate(this.bearer(req));
+    if (this.pairing.devices.length !== deviceCountBefore) {
+      // authenticate() dropped an expired record; persist that.
+      this.hooks.onDevicesChanged();
+    }
     if (!device) return this.json(res, 401, { ok: false, error: 'Not paired.' });
 
     if (req.method === 'POST' && url.pathname === '/api/control') {
+      if (!this.rateLimiter.allow(device.id)) {
+        return this.json(res, 429, { ok: false, error: 'Too many commands. Slow down.' });
+      }
       const body = await this.readBody(req);
       const command = parseRemoteCommand(body);
       if (!command) return this.json(res, 400, { ok: false, error: 'Unknown command.' });
@@ -628,6 +956,19 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
 (function () {
   var tokenKey = 'nassau-remote-token';
   var token = localStorage.getItem(tokenKey) || '';
+  // Stable per-phone identity (kept across token expiry) so
+  // re-pairing rotates this phone's token instead of piling up
+  // device records. randomUUID needs a secure context, which a
+  // LAN http:// page is not — getRandomValues works there.
+  var deviceKeyName = 'nassau-remote-device-key';
+  var deviceKey = localStorage.getItem(deviceKeyName) || '';
+  if (!deviceKey) {
+    var bytes = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    deviceKey = Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+    localStorage.setItem(deviceKeyName, deviceKey);
+  }
   var dot = document.getElementById('dot');
   var statusText = document.getElementById('statusText');
   var pairing = document.getElementById('pairing');
@@ -683,6 +1024,8 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     if (!token) { setStatus(false, 'Not paired'); return; }
     api('/api/control', cmd).then(function (res) {
       if (res.status === 401) { token = ''; localStorage.removeItem(tokenKey); setStatus(false, 'Not paired'); return; }
+      // 429 = rate-limited burst; the pairing is still valid.
+      if (res.status === 429) { setStatus(true, 'Connected'); return; }
       setStatus(true, 'Connected');
       applyState(res.body.state);
     }).catch(function () { setStatus(false, 'Connection lost'); });
@@ -703,7 +1046,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     fetch('/api/pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ name: deviceName() }, credential))
+      body: JSON.stringify(Object.assign({ name: deviceName(), deviceKey: deviceKey }, credential))
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (j.ok && j.token) {
         token = j.token;
@@ -767,6 +1110,29 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
   var lastX = null, lastY = null, startX = 0, startY = 0, moved = 0;
   var longPressTimer = null, longPressFired = false;
   var twoFinger = false, lastTwoY = null, scrollAccum = 0;
+  // Pointer moves/scrolls are accumulated and flushed at most
+  // every 33ms: touchmove can fire 60+/s, and the server rate-
+  // limits commands per device. Deltas sum, so motion is exact.
+  var pendingDx = 0, pendingDy = 0, pendingScroll = 0, moveTimer = null;
+  function flushMoves() {
+    moveTimer = null;
+    if (pendingDx !== 0 || pendingDy !== 0) {
+      send({ type: 'pointer-move', dx: Math.round(pendingDx), dy: Math.round(pendingDy) });
+      pendingDx = 0; pendingDy = 0;
+    }
+    if (pendingScroll !== 0) {
+      send({ type: 'pointer-scroll', dy: Math.round(pendingScroll) });
+      pendingScroll = 0;
+    }
+  }
+  function queueMove(dx, dy) {
+    pendingDx += dx; pendingDy += dy;
+    if (moveTimer === null) moveTimer = setTimeout(flushMoves, 33);
+  }
+  function queueScroll(dy) {
+    pendingScroll += dy;
+    if (moveTimer === null) moveTimer = setTimeout(flushMoves, 33);
+  }
   function cancelLongPress() {
     if (longPressTimer !== null) { clearTimeout(longPressTimer); longPressTimer = null; }
   }
@@ -775,6 +1141,8 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     tp.classList.remove('holding');
     lastX = null; lastY = null; moved = 0;
     longPressFired = false; twoFinger = false; lastTwoY = null; scrollAccum = 0;
+    pendingDx = 0; pendingDy = 0; pendingScroll = 0;
+    if (moveTimer !== null) { clearTimeout(moveTimer); moveTimer = null; }
   }
   tp.addEventListener('touchstart', function (e) {
     if (e.touches.length === 2) {
@@ -799,6 +1167,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
       longPressFired = true;
       tp.classList.add('holding');
       if (navigator.vibrate) navigator.vibrate(25);
+      flushMoves();
       send({ type: 'pointer-click', button: 'right' });
     }, 500);
   }, { passive: true });
@@ -811,7 +1180,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
         var dy = Math.round(scrollAccum);
         if (dy !== 0) {
           scrollAccum -= dy;
-          send({ type: 'pointer-scroll', dy: dy });
+          queueScroll(dy);
         }
       }
       lastTwoY = midY;
@@ -823,7 +1192,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     if (moved >= 12) cancelLongPress();
     if (lastX !== null) {
       var dx = (t.clientX - lastX) * 2.2, dy2 = (t.clientY - lastY) * 2.2;
-      send({ type: 'pointer-move', dx: Math.round(dx), dy: Math.round(dy2) });
+      queueMove(dx, dy2);
     }
     lastX = t.clientX; lastY = t.clientY;
   }, { passive: true });
@@ -836,6 +1205,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     }
     cancelLongPress();
     tp.classList.remove('holding');
+    flushMoves();
     if (!longPressFired && moved < 12) send({ type: 'pointer-click', button: 'left' });
     lastX = null; lastY = null; longPressFired = false;
   });

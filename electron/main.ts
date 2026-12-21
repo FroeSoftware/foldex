@@ -3139,6 +3139,7 @@ async function tvRemoteStatus(): Promise<TvRemoteStatusPayload> {
     name: d.name,
     createdAt: d.createdAt,
     lastSeenAt: d.lastSeenAt,
+    expiresAt: d.expiresAt,
   }));
   const pairingState = {
     pairingOpen: tvRemote.pairing.isPairingOpen,
@@ -4745,7 +4746,13 @@ app.whenReady().then(async () => {
   {
     const savedRemote = bootState?.tvRemote as StateRecord | undefined;
     const savedDevices = Array.isArray(savedRemote?.devices) ? savedRemote.devices : [];
-    tvRemote.pairing.devices = savedDevices as typeof tvRemote.pairing.devices;
+    // loadDevices migrates pre-expiry records (issued-at from
+    // createdAt, +30 days), drops already-expired tokens, and
+    // re-sanitizes names; re-persist when it changed anything.
+    const devicesMigrated = tvRemote.pairing.loadDevices(
+      savedDevices as typeof tvRemote.pairing.devices
+    );
+    if (devicesMigrated) persistTvRemote();
     tvRemoteEnabled = savedRemote?.enabled === true;
     const savedSystem = bootState?.tvRemoteSystem as StoredRestoreToken | undefined;
     const decoded = decodeRestoreToken(savedSystem, restoreTokenCrypto());

@@ -9,6 +9,7 @@ import {
 import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 import { validateItemMetadata, validateProtonDbInfo } from './metadataParse';
 import { validateAchievementData } from './achievementsParse';
+import { DEVICE_TOKEN_TTL_MS } from './tvRemote';
 
 /**
  * Schema validation for nassau-state.json (H3/L1).
@@ -654,13 +655,29 @@ function validateTvRemote(raw: unknown): Json | null {
       const tokenHash = typeof d.tokenHash === 'string' ? d.tokenHash : '';
       if (!id || seen.has(id) || !TOKEN_HASH_RE.test(tokenHash)) continue;
       seen.add(id);
-      devices.push({
+      // Token expiry fields. Legacy records without them migrate
+      // here: issued-at falls back to createdAt, expiry to
+      // issued-at + 30 days (0 when neither is known — the
+      // pairing manager then treats the token as issued at load).
+      const createdAt = finiteNumber(d.createdAt, 0, 0);
+      const issuedRaw = finiteNumber(d.issuedAt, 0, 0);
+      const issuedAt = issuedRaw > 0 ? issuedRaw : createdAt;
+      const expiresRaw = finiteNumber(d.expiresAt, 0, 0);
+      const expiresAt =
+        expiresRaw > 0 ? expiresRaw : issuedAt > 0 ? issuedAt + DEVICE_TOKEN_TTL_MS : 0;
+      const device: Json = {
         id,
         name: displayStr(d.name, 60) || 'Phone',
         tokenHash,
-        createdAt: finiteNumber(d.createdAt, 0, 0),
+        createdAt,
         lastSeenAt: finiteNumber(d.lastSeenAt, 0, 0),
-      });
+        issuedAt,
+        expiresAt,
+      };
+      if (typeof d.deviceKeyHash === 'string' && TOKEN_HASH_RE.test(d.deviceKeyHash)) {
+        device.deviceKeyHash = d.deviceKeyHash;
+      }
+      devices.push(device);
     }
   }
   return { enabled: raw.enabled === true, devices };

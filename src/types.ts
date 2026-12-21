@@ -531,6 +531,12 @@ export interface RemoteDeviceInfo {
   tokenHash: string;
   createdAt: number;
   lastSeenAt: number;
+  /** When the current token was issued (rotates on re-pairing). */
+  issuedAt: number;
+  /** When the current token stops working (issuedAt + 30 days). */
+  expiresAt: number;
+  /** Hash of the phone page's stable device key, when presented. */
+  deviceKeyHash?: string;
 }
 
 export interface TvRemoteSettings {
@@ -554,7 +560,7 @@ export interface TvRemoteStatus {
   pairingLocked: boolean;
   /** True when the open popup's code has passed its short TTL. */
   pairingExpired: boolean;
-  devices: { id: string; name: string; createdAt: number; lastSeenAt: number }[];
+  devices: { id: string; name: string; createdAt: number; lastSeenAt: number; expiresAt: number }[];
 }
 
 /** A control command from a paired phone, forwarded by main. */
