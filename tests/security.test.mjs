@@ -746,6 +746,39 @@ await check('state validation sanitizes hostile state', () => {
   assert.equal(validateState({ tabs: [], items: [] }), null);
 });
 
+await check('audio track containment is symlink-aware (B23)', () => {
+  const folder = path.join(tmp, 'playlist');
+  const outside = path.join(tmp, 'outside.mp3');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(outside, 'x');
+  fs.writeFileSync(path.join(folder, 'real.mp3'), 'x');
+  fs.symlinkSync(outside, path.join(folder, 'escape.mp3'));
+  const validated = validateState({
+    tabs: [{ id: 'music', name: 'Music', icon: 'music' }],
+    subsections: [],
+    items: [],
+    recent: [],
+    activeTabId: 'music',
+    activeSubsectionId: null,
+    sortMode: 'custom',
+    display: { baseMode: 'dark' },
+    trim: {},
+    audio: {
+      playlistFolder: folder,
+      tracks: [
+        { id: 't1', name: 'Real', path: path.join(folder, 'real.mp3') },
+        { id: 't2', name: 'Escape', path: path.join(folder, 'escape.mp3') },
+        { id: 't3', name: 'Outside', path: outside },
+      ],
+    },
+  });
+  assert.ok(validated);
+  assert.deepEqual(
+    validated.audio.tracks.map((t) => t.id),
+    ['t1']
+  );
+});
+
 await check('health map validation drops junk', () => {
   const map = validateHealthMap({
     'https://a.example/x.m3u8': { ok: true, checkedAt: 123 },

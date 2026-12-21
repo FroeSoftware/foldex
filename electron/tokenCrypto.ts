@@ -11,8 +11,8 @@
 export interface TokenCrypto {
   /** True when a real keyring backend can encrypt (not basic_text). */
   available: boolean;
-  /** Encrypt plaintext -> `enc:v1:` + base64 blob. */
-  encrypt: (plain: string) => string;
+  /** Encrypt plaintext -> `enc:v1:` + base64 blob; null on keyring failure. */
+  encrypt: (plain: string) => string | null;
   /** Decrypt an `enc:v1:` blob; null when undecryptable. */
   decrypt: (blob: string) => string | null;
 }
@@ -37,7 +37,10 @@ export function encodeRestoreToken(
 ): StoredRestoreToken {
   if (!token) return {};
   if (crypto.available) {
-    return { portalRestoreTokenEnc: crypto.encrypt(token) };
+    const enc = crypto.encrypt(token);
+    if (enc) return { portalRestoreTokenEnc: enc };
+    // Keyring failed mid-session: same documented plaintext
+    // fallback as no keyring, never a broken save.
   }
   return { portalRestoreToken: token };
 }

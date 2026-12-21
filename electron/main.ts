@@ -173,8 +173,15 @@ import QRCode from 'qrcode';
 // AppImage mounts cannot use the setuid sandbox helper, and Ubuntu 24.04+
 // restricts the unprivileged user namespaces Electron's sandbox needs, so
 // AppImage launches fail silently on double-click. The .deb install keeps
-// the sandbox; only the portable AppImage runs without it.
-if (process.env.APPIMAGE) {
+// the sandbox; only the portable AppImage runs without it. Gate on the
+// real AppImage shape (audit C L-9/A14): the runtime sets APPIMAGE and
+// APPDIR and the binary runs from inside the mount — a stray APPIMAGE
+// env var alone no longer disables the sandbox.
+if (
+  process.env.APPIMAGE &&
+  process.env.APPDIR &&
+  process.execPath.startsWith(process.env.APPDIR + path.sep)
+) {
   app.commandLine.appendSwitch('no-sandbox');
 }
 
@@ -2015,6 +2022,14 @@ async function initEncryption(): Promise<void> {
     encryptionReady =
       (await safeStorage.isAsyncEncryptionAvailable()) &&
       safeStorage.getSelectedStorageBackend() !== 'basic_text';
+    if (encryptionReady) {
+      // Probe a real round-trip: a locked keyring reports
+      // available but throws on encrypt, which must not take
+      // every state save down with it (second-pass hunt).
+      const probe = safeStorage.encryptString('nassau-encryption-probe');
+      encryptionReady =
+        safeStorage.decryptString(probe) === 'nassau-encryption-probe';
+    }
   } catch {
     encryptionReady = false;
   }
@@ -2024,8 +2039,14 @@ function encryptionAvailable(): boolean {
   return encryptionReady;
 }
 
-function encryptSecret(plain: string): string {
-  return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64');
+/** Encrypt, or null when the keyring fails mid-session. */
+function encryptSecret(plain: string): string | null {
+  try {
+    return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64');
+  } catch {
+    encryptionReady = false;
+    return null;
+  }
 }
 
 function decryptSecret(value: string): string | null {
@@ -2085,10 +2106,10 @@ function encryptStateSecrets(state: StateRecord): StateRecord {
   if (encryptionAvailable()) {
     for (const item of stateItems(copy)) {
       if (typeof item.streamUrl === 'string' && item.streamUrl) {
-        item.streamUrl = encryptSecret(item.streamUrl);
+        item.streamUrl = encryptSecret(item.streamUrl) ?? item.streamUrl;
       }
       if (typeof item.logoUrl === 'string' && item.logoUrl.startsWith('http')) {
-        item.logoUrl = encryptSecret(item.logoUrl);
+        item.logoUrl = encryptSecret(item.logoUrl) ?? item.logoUrl;
       }
     }
   }
@@ -2101,11 +2122,13 @@ function encryptStateSecrets(state: StateRecord): StateRecord {
   delete diskSettings.raKeySet;
   delete diskSettings.steamKeySet;
   if (detailKeys.ra) {
-    if (encryptionAvailable()) diskSettings.raApiKeyEnc = encryptSecret(detailKeys.ra);
+    const enc = encryptionAvailable() ? encryptSecret(detailKeys.ra) : null;
+    if (enc) diskSettings.raApiKeyEnc = enc;
     else diskSettings.raApiKey = detailKeys.ra;
   }
   if (detailKeys.steam) {
-    if (encryptionAvailable()) diskSettings.steamApiKeyEnc = encryptSecret(detailKeys.steam);
+    const enc = encryptionAvailable() ? encryptSecret(detailKeys.steam) : null;
+    if (enc) diskSettings.steamApiKeyEnc = enc;
     else diskSettings.steamApiKey = detailKeys.steam;
   }
   copy.detailSettings = diskSettings;
@@ -2702,8 +2725,11 @@ function loadHealthFromDisk(): Record<string, { ok: boolean; checkedAt: number }
 function saveHealthToDisk(map: unknown): { ok: boolean } {
   try {
     const validated = validateHealthMap(map);
-    if (encryptionAvailable()) {
-      const enc = encryptSecret(JSON.stringify(validated)).slice(ENC_PREFIX.length);
+    const encBlob = encryptionAvailable()
+      ? encryptSecret(JSON.stringify(validated))
+      : null;
+    if (encBlob) {
+      const enc = encBlob.slice(ENC_PREFIX.length);
       writePrivateFileSync(getIptvHealthPath(), JSON.stringify({ nassauHealthEnc: enc }));
     } else {
       writePrivateFileSync(getIptvHealthPath(), JSON.stringify(validated));

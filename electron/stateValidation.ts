@@ -504,8 +504,10 @@ function validateAudio(raw: unknown): Json {
       // at arbitrary media files elsewhere on disk.
       if (!AUDIO_EXTS.has(path.extname(trackPath).toLowerCase())) continue;
       if (playlistFolder) {
-        const rel = path.relative(path.resolve(playlistFolder), path.resolve(trackPath));
-        if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+        // Symlink-aware containment (audit B23): a track symlink
+        // inside the folder pointing outside it is dropped, not
+        // just lexical `..` escapes.
+        if (!isPathWithinDir(trackPath, playlistFolder)) continue;
       }
       tracks.push({ id, name: displayStr(t.name, 300) || 'Track', path: trackPath });
     }
