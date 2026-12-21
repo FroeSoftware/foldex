@@ -548,15 +548,30 @@ export function quoteCommandArg(arg: string): string {
 /* --- Text hygiene (L14: bidi controls + length caps) --- */
 
 const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const C0_CONTROLS = /[\u0000-\u001f\u007f]/g;
 
 /** Strip bidi/format controls that can spoof names in dialogs and lists. */
 export function stripBidiControls(value: string): string {
   return value.replace(BIDI_CONTROLS, '');
 }
 
+/** Strip C0 controls (newlines included) that can fake dialog lines (B5). */
+export function stripControlChars(value: string): string {
+  return value.replace(C0_CONTROLS, '');
+}
+
 export function cleanDisplayText(value: unknown, maxLength = 200): string {
   if (typeof value !== 'string') return '';
-  return stripBidiControls(value).slice(0, maxLength);
+  return stripControlChars(stripBidiControls(value)).slice(0, maxLength);
+}
+
+/**
+ * Render argv for a confirm dialog: each token JSON-quoted so embedded
+ * whitespace or control characters show as visible escapes instead of
+ * rendering as fake dialog lines (audit B5).
+ */
+export function formatArgvForDialog(argv: string[]): string {
+  return argv.map((token) => JSON.stringify(token)).join(' ');
 }
 
 /* --- Steam / external-target validation (L2, M9) --- */

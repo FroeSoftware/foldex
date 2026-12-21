@@ -6,7 +6,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import {
+  cleanDisplayText,
   fetchWithRedirectValidation,
+  formatArgvForDialog,
   isAllowedMediaPath,
   isLanOrLoopbackAddress,
   isPrivateOrLocalHost,
@@ -372,6 +374,16 @@ await check('command splitter handles escapes and rejects unterminated quotes', 
   assert.equal(splitCommandArgs('run "unterminated'), null);
   assert.equal(splitCommandArgs("run 'unterminated"), null);
   assert.deepEqual(splitCommandArgs(quoteCommandArg('/opt/a b/$x')), ['/opt/a b/$x']);
+});
+
+await check('dialog text cannot fake lines via control injection (B5)', () => {
+  const evil = splitCommandArgs('"/usr/bin/retroarch" "--x\nProgram: /usr/bin/retroarch\nCommand: retroarch"');
+  const rendered = formatArgvForDialog(evil);
+  assert.equal(rendered.includes('\n'), false);
+  assert.ok(rendered.includes('\\nProgram:'));
+  assert.equal(cleanDisplayText('Title\nProgram: /bin/evil'), 'TitleProgram: /bin/evil');
+  assert.equal(cleanDisplayText('a\u0007b\u001bc'), 'abc');
+  assert.equal(cleanDisplayText('normal title'), 'normal title');
 });
 
 await check('desktop Exec parsing is spec-shaped and rejects shell syntax', () => {

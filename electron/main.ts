@@ -53,6 +53,7 @@ import {
   canonicalPath,
   chmodPrivateFile,
   cleanDisplayText,
+  formatArgvForDialog,
   ensurePrivateDir,
   fetchWithRedirectValidation,
   isAllowedMediaPath,
@@ -1443,19 +1444,13 @@ function decryptSecret(value: string): string | null {
   }
 }
 
-/** Stream URLs can carry paid-IPTV credentials in userinfo or query params. */
-function urlHasCredentials(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.username || u.password) return true;
-    for (const key of u.searchParams.keys()) {
-      if (/token|pass|passwd|key|auth|user|login|secret/i.test(key)) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
+/**
+ * Stream and logo URLs can carry paid-IPTV credentials in userinfo,
+ * query params, or path segments (Xtream `/live/user/pass/…`). Rather
+ * than detecting credential shapes — the path style evaded detection
+ * (audit B4) — every stream/logo URL is encrypted at rest whenever a
+ * keyring exists; the enc:v1: round-trip handles arbitrary URLs.
+ */
 
 function stateItems(state: StateRecord | null): StateRecord[] {
   if (!state || !Array.isArray(state.items)) return [];
@@ -1473,7 +1468,7 @@ function rebuildUserStreamHosts(state: StateRecord | null): void {
   }
 }
 
-/** Decrypt credential-bearing stream URLs in a freshly parsed state. */
+/** Decrypt encrypted stream/logo URLs in a freshly parsed state. */
 function decryptStateSecrets(parsed: unknown): void {
   if (!parsed || typeof parsed !== 'object') return;
   const items = (parsed as StateRecord).items;
@@ -1481,21 +1476,27 @@ function decryptStateSecrets(parsed: unknown): void {
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as StateRecord;
-    if (typeof rec.streamUrl === 'string' && rec.streamUrl.startsWith(ENC_PREFIX)) {
-      const plain = decryptSecret(rec.streamUrl);
-      if (plain) rec.streamUrl = plain;
-      else delete rec.streamUrl;
+    for (const field of ['streamUrl', 'logoUrl'] as const) {
+      const value = rec[field];
+      if (typeof value === 'string' && value.startsWith(ENC_PREFIX)) {
+        const plain = decryptSecret(value);
+        if (plain) rec[field] = plain;
+        else delete rec[field];
+      }
     }
   }
 }
 
-/** Encrypt credential-bearing stream URLs for writing (0600 fallback when no keyring). */
+/** Encrypt stream/logo URLs for writing (0600 fallback when no keyring). */
 function encryptStateSecrets(state: StateRecord): StateRecord {
   const copy: StateRecord = { ...state, items: stateItems(state).map((i) => ({ ...i })) };
   if (encryptionAvailable()) {
     for (const item of stateItems(copy)) {
-      if (typeof item.streamUrl === 'string' && urlHasCredentials(item.streamUrl)) {
+      if (typeof item.streamUrl === 'string' && item.streamUrl) {
         item.streamUrl = encryptSecret(item.streamUrl);
+      }
+      if (typeof item.logoUrl === 'string' && item.logoUrl.startsWith('http')) {
+        item.logoUrl = encryptSecret(item.logoUrl);
       }
     }
   }
@@ -2102,7 +2103,7 @@ async function launchEmulatorTarget(
         : 'This is a custom launch command.';
     const approved = await confirmLaunch(
       `Launch "${title}" with ${displayName}?`,
-      `${where}\n\nProgram: ${commandPath}\nCommand: ${argv.join(' ')}\nGame file: ${target}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
+      `${where}\n\nProgram: ${cleanDisplayText(commandPath, 500)}\nCommand: ${formatArgvForDialog(argv)}\nGame file: ${cleanDisplayText(target, 500)}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
     recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
@@ -2212,7 +2213,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
   if (!isTrustedLaunch(trustArgv)) {
     const approved = await confirmLaunch(
       `Run "${title}" with ${displayName}?`,
-      `Windows program: ${target}\nRunner: ${argv[0]}\n\nNassau will remember this exact file. If the file changes, Nassau will ask again.`
+      `Windows program: ${cleanDisplayText(target, 500)}\nRunner: ${cleanDisplayText(argv[0], 500)}\nArguments: ${formatArgvForDialog(extraArgs)}\n\nNassau will remember this exact file and arguments. If either changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
     recordTrustedLaunch(trustArgv, `${title} (${target})`);
