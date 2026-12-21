@@ -1016,6 +1016,8 @@ export interface WebNavState {
   loading: boolean;
   /** Current page title (falls back to the bookmark title). */
   title: string;
+  /** Current page URL (http/https only; '' before first commit). */
+  url: string;
   /** True while the view is hidden behind an app overlay (page kept alive). */
   overlayHidden: boolean;
   /** Views destroyed since launch — unload evidence for tests. */

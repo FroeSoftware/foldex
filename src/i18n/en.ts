@@ -207,6 +207,9 @@ export const en: Record<string, string> = {
   'web.back': "Back",
   'web.forward': "Forward",
   'web.loading': "Loading…",
+  'web.differentHost': 'This page is on a different site than the bookmark ({host})',
+  'web.insecureConnection': 'Not secure (HTTP)',
+  'web.secureConnection': 'Secure connection (HTTPS)',
   'web.emptyTitle': "Pick a bookmark",
   'web.emptyHint': "Choose a site from the Web menu in the sidebar, or add a new bookmark.",
 

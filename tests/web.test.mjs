@@ -2,6 +2,7 @@
 import assert from 'node:assert';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from '../electron/downloads.ts';
+import { webHostInfo } from '../src/utils/webHost.ts';
 import { validateState } from '../electron/stateValidation.ts';
 import {
   orphanPartitions,
@@ -263,6 +264,52 @@ await checkAsync('wipeWebPartitions keeps going after one partition fails', asyn
   assert.deepEqual(cleared, [partitionForBookmark('good')]);
   assert.equal(logged.length, 1);
   assert.equal(await wipeWebPartitions([], deps), true);
+});
+
+/* --- A6: web toolbar host display --- */
+
+check('webHostInfo reports host and scheme', () => {
+  assert.deepEqual(webHostInfo('https://www.youtube.com/watch?v=1', 'https://www.youtube.com/'), {
+    host: 'www.youtube.com',
+    secure: true,
+    differentHost: false,
+    bookmarkHost: 'www.youtube.com',
+  });
+  const http = webHostInfo('http://example.com:8080/a', 'http://example.com/');
+  assert.equal(http.host, 'example.com:8080');
+  assert.equal(http.secure, false);
+  assert.equal(http.differentHost, false);
+});
+
+check('webHostInfo flags a different host but not a www redirect', () => {
+  assert.equal(
+    webHostInfo('https://www.youtube.com/', 'https://youtube.com/').differentHost,
+    false
+  );
+  assert.equal(
+    webHostInfo('https://accounts.youtube.com/', 'https://www.youtube.com/').differentHost,
+    true
+  );
+  const lookalike = webHostInfo('https://youtube-login.example.com/', 'https://www.youtube.com/');
+  assert.equal(lookalike.differentHost, true);
+  assert.equal(lookalike.bookmarkHost, 'www.youtube.com');
+  // Scheme downgrade on the same host: not a host change, but insecure.
+  const downgrade = webHostInfo('http://www.youtube.com/', 'https://www.youtube.com/');
+  assert.equal(downgrade.differentHost, false);
+  assert.equal(downgrade.secure, false);
+});
+
+check('webHostInfo keeps punycode and rejects non-web URLs', () => {
+  const idn = webHostInfo('https://xn--ypal-43d9g.example/', 'https://paypal.example/');
+  assert.equal(idn.host, 'xn--ypal-43d9g.example');
+  assert.equal(idn.differentHost, true);
+  assert.equal(webHostInfo('', 'https://example.com/'), null);
+  assert.equal(webHostInfo(null, 'https://example.com/'), null);
+  assert.equal(webHostInfo('about:blank', 'https://example.com/'), null);
+  assert.equal(webHostInfo('file:///etc/passwd', 'https://example.com/'), null);
+  assert.equal(webHostInfo('not a url', null), null);
+  // No bookmark to compare against: host still shows, no flag.
+  assert.equal(webHostInfo('https://example.com/', null).differentHost, false);
 });
 
 console.log(`web: ${passed} checks passed`);

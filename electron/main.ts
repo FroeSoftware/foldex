@@ -971,6 +971,8 @@ function webNavState(): {
   canGoForward: boolean;
   loading: boolean;
   title: string;
+  /** Current page URL (http/https only; '' before first commit). */
+  url: string;
   overlayHidden: boolean;
   destroyedCount: number;
 } {
@@ -988,6 +990,10 @@ function webNavState(): {
       : false,
     loading: alive ? wc!.isLoading() : false,
     title: (alive ? wc!.getTitle() : '') || webViewBookmarkTitle,
+    // Audit A6: the renderer shows the current host + scheme in the
+    // web toolbar, so a redirect to a look-alike site is visible.
+    // Only http/https URLs cross; anything else reports ''.
+    url: alive && parseHttpUrl(wc!.getURL()) ? wc!.getURL() : '',
     overlayHidden: alive ? webViewOverlayHidden : false,
     destroyedCount: webViewDestroyedCount,
   };

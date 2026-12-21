@@ -72,7 +72,7 @@ import {
   tvThemeLayoutKeys,
 } from '../../utils/tvTheme';
 import { TvThemeEditor } from './TvThemeEditor';
-import { WebView } from '../WebView';
+import { WebHostChip, WebView } from '../WebView';
 import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
 import { channelMatchesTvLanguage } from '../../utils/m3u';
 import { useIsolatedPreview } from '../../hooks/useIsolatedPreview';
@@ -2414,6 +2414,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             {t('tv.webPage')}
           </button>
           <span className="tv-web-title">{bookmark?.title ?? ''}</span>
+          <WebHostChip currentUrl={props.webNav?.url} bookmarkUrl={bookmark?.url} />
           <span className="tv-web-hint">{t('tv.webHint')}</span>
         </div>
         <div className="tv-web-host">
