@@ -439,6 +439,7 @@ export const nl: Record<string, string> = {
   "iptv.addPlaylistButton": "Playlist toevoegen",
   "iptv.healthConsentTitle": "Controleren welke zenders werken?",
   "iptv.healthConsentMessage": "Nassau neemt contact op met zenderservers om te controleren welke streams werken en dode streams te verbergen. Die servers kunnen je IP-adres zien, zoals bij elke streaming-app.",
+  "iptv.healthConsentCatalogNote": "De standaard kanaalcatalogus wordt ook automatisch gedownload, en kanaalvoorbeeldsnapshots nemen ook contact op met streamservers. Die servers kunnen je IP-adres zien.",
   "iptv.healthConsentStart": "Controles starten",
   "iptv.healthConsentNotNow": "Nu niet",
   "iptv.logoUrlInvalid": "De logo-URL moet beginnen met http://, https:// of data:image/.",

@@ -439,6 +439,7 @@ export const pt: Record<string, string> = {
   "iptv.addPlaylistButton": "Adicionar playlist",
   "iptv.healthConsentTitle": "Verificar quais canais funcionam?",
   "iptv.healthConsentMessage": "O Nassau contactará os servidores dos canais para verificar quais transmissões funcionam e ocultar as mortas. Esses servidores podem ver o seu endereço IP, como qualquer app de streaming.",
+  "iptv.healthConsentCatalogNote": "O catálogo de canais predefinido também é transferido automaticamente, e as capturas de pré-visualização dos canais também contactam os servidores de transmissão. Esses servidores podem ver o seu endereço IP.",
   "iptv.healthConsentStart": "Iniciar verificações",
   "iptv.healthConsentNotNow": "Agora não",
   "iptv.logoUrlInvalid": "O URL do logótipo deve começar com http://, https:// ou data:image/.",

@@ -439,6 +439,7 @@ export const ja: Record<string, string> = {
   "iptv.addPlaylistButton": "プレイリストを追加",
   "iptv.healthConsentTitle": "どのチャンネルが再生できるか確認しますか？",
   "iptv.healthConsentMessage": "Nassau はチャンネルのサーバーに接続して、再生できるストリームを確認し、再生できないものを非表示にします。他のストリーミングアプリと同様、それらのサーバーにはあなたの IP アドレスが見えます。",
+  "iptv.healthConsentCatalogNote": "デフォルトのチャンネルカタログも自動的にダウンロードされ、チャンネルのプレビュースナップショットもストリームサーバーに接続します。それらのサーバーにはあなたの IP アドレスが見えます。",
   "iptv.healthConsentStart": "確認を開始",
   "iptv.healthConsentNotNow": "今はしない",
   "iptv.logoUrlInvalid": "ロゴ URL は http://、https://、data:image/ のいずれかで始まる必要があります。",

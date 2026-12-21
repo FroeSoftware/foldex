@@ -439,6 +439,7 @@ export const ar: Record<string, string> = {
   "iptv.addPlaylistButton": "إضافة قائمة تشغيل",
   "iptv.healthConsentTitle": "فحص القنوات التي تعمل؟",
   "iptv.healthConsentMessage": "سيتصل Nassau بخوادم القنوات للتحقق من البثوث التي تعمل وإخفاء الميتة. يمكن لتلك الخوادم رؤية عنوان IP الخاص بك، مثل أي تطبيق بث.",
+  "iptv.healthConsentCatalogNote": "يتم أيضًا تنزيل كتالوج القنوات الافتراضي تلقائيًا، كما تتصل لقطات معاينة القنوات بخوادم البث أيضًا. يمكن لتلك الخوادم رؤية عنوان IP الخاص بك.",
   "iptv.healthConsentStart": "بدء الفحوصات",
   "iptv.healthConsentNotNow": "ليس الآن",
   "iptv.logoUrlInvalid": "يجب أن يبدأ عنوان URL للشعار بـ http:// أو https:// أو data:image/.",

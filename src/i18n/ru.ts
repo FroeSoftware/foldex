@@ -439,6 +439,7 @@ export const ru: Record<string, string> = {
   "iptv.addPlaylistButton": "Добавить плейлист",
   "iptv.healthConsentTitle": "Проверить, какие каналы работают?",
   "iptv.healthConsentMessage": "Nassau обратится к серверам каналов, чтобы проверить, какие потоки работают, и скрыть мёртвые. Эти серверы видят ваш IP-адрес, как в любом стриминговом приложении.",
+  "iptv.healthConsentCatalogNote": "Каталог каналов по умолчанию также загружается автоматически, а снимки предпросмотра каналов тоже обращаются к серверам потоков. Эти серверы могут видеть ваш IP-адрес.",
   "iptv.healthConsentStart": "Начать проверки",
   "iptv.healthConsentNotNow": "Не сейчас",
   "iptv.logoUrlInvalid": "URL логотипа должен начинаться с http://, https:// или data:image/.",

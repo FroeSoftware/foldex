@@ -2846,7 +2846,7 @@ export const App: React.FC = () => {
       <ConfirmDialog
         open={healthConsentOpen}
         title={t('iptv.healthConsentTitle')}
-        message={t('iptv.healthConsentMessage')}
+        message={`${t('iptv.healthConsentMessage')} ${t('iptv.healthConsentCatalogNote')}`}
         confirmLabel={t('iptv.healthConsentStart')}
         cancelLabel={t('iptv.healthConsentNotNow')}
         confirmClassName="primary"

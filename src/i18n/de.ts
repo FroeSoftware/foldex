@@ -439,6 +439,7 @@ export const de: Record<string, string> = {
   "iptv.addPlaylistButton": "Playlist hinzufügen",
   "iptv.healthConsentTitle": "Prüfen, welche Sender funktionieren?",
   "iptv.healthConsentMessage": "Nassau kontaktiert Senderserver, um zu prüfen, welche Streams funktionieren, und blendet tote aus. Diese Server können deine IP-Adresse sehen, wie bei jeder Streaming-App.",
+  "iptv.healthConsentCatalogNote": "Der Standard-Kanalkatalog wird ebenfalls automatisch heruntergeladen, und Kanal-Vorschaubilder kontaktieren auch die Stream-Server. Diese Server können Ihre IP-Adresse sehen.",
   "iptv.healthConsentStart": "Prüfungen starten",
   "iptv.healthConsentNotNow": "Nicht jetzt",
   "iptv.logoUrlInvalid": "Die Logo-URL muss mit http://, https:// oder data:image/ beginnen.",

@@ -439,6 +439,7 @@ export const zh: Record<string, string> = {
   "iptv.addPlaylistButton": "添加播放列表",
   "iptv.healthConsentTitle": "检查哪些频道可以播放？",
   "iptv.healthConsentMessage": "Nassau 将联系频道服务器，检查哪些流可以播放并隐藏失效的流。与任何流媒体应用一样，这些服务器可以看到你的 IP 地址。",
+  "iptv.healthConsentCatalogNote": "默认频道目录也会自动下载，频道预览快照也会联系流媒体服务器。那些服务器可以看到您的 IP 地址。",
   "iptv.healthConsentStart": "开始检查",
   "iptv.healthConsentNotNow": "暂不",
   "iptv.logoUrlInvalid": "徽标 URL 必须以 http://、https:// 或 data:image/ 开头。",
