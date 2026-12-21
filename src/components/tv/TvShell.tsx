@@ -812,12 +812,16 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
 
   /* Store metadata: fetched once per Steam item when the detail
      page opens and cover consent is on; cached via onPatchItem
-     (state validation bounds it again in main). */
+     (state validation bounds it again in main). Metadata cached
+     before B19 carried remote art URLs, which validation now
+     drops — refetch once per session when local fanart is missing
+     so those pages heal instead of losing art for good. */
   const detailItemId = screen.kind === 'detail' ? screen.itemId : undefined;
   useEffect(() => {
     if (!detailItemId) return;
     const item = state.items.find((i) => i.id === detailItemId);
-    if (!item || item.metadata || !steamAppIdOf(item)) return;
+    if (!item || !steamAppIdOf(item)) return;
+    if (item.metadata && (item.metadata.fanartUrl || item.metadata.source !== 'steam')) return;
     if (state.display.coverFetchConsent !== true) return;
     if (metadataAttemptedRef.current.has(item.id)) return;
     metadataAttemptedRef.current.add(item.id);
