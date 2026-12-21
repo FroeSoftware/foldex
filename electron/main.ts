@@ -52,6 +52,7 @@ import {
   webCoverExtension,
   webCoverNeedsFetch,
 } from './webCover';
+import { resolveCoverFetchRequest } from './coverFetchPolicy';
 import {
   canonicalPath,
   chmodPrivateFile,
@@ -5172,15 +5173,15 @@ function registerIpcHandlers(): void {
     return detectProtonVersions();
   });
 
-  handleMain('nassau:fetch-cover', { ok: false }, async (_event, title: unknown, sourceType: unknown, force?: unknown) => {
-    if (typeof title !== 'string' || title.trim().length < 2) {
-      return { ok: false };
-    }
-    const result = await fetchCoverArt(
-      title,
-      typeof sourceType === 'string' ? sourceType : 'game',
-      force === true
-    );
+  handleMain('nassau:fetch-cover', { ok: false }, async (_event, payload: unknown) => {
+    // Audit B7: main authorizes the lookup. Automatic fetches are
+    // itemId-bound with title/kind read from validated state and
+    // the consent gate checked here; only an explicit manual force
+    // (the editor's Fetch Cover button) may name a title, since
+    // that item can be unsaved or just renamed.
+    const request = resolveCoverFetchRequest(currentState(), payload);
+    if (!request) return { ok: false };
+    const result = await fetchCoverArt(request.title, request.kind, request.force);
     if (result.coverPath) registerMediaPath(result.coverPath);
     return result;
   });

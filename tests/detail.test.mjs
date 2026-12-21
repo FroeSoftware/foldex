@@ -46,6 +46,7 @@ import {
   validateAchievementData,
 } from '../electron/achievementsParse.ts';
 import { buildMameArgv, cps2SetName, mameSetName } from '../electron/resolvers.ts';
+import { coverKindFor, resolveCoverFetchRequest } from '../electron/coverFetchPolicy.ts';
 import { BUILTIN_THEMES, resolveTheme } from '../electron/themePacks.ts';
 
 let passed = 0;
@@ -593,6 +594,82 @@ check('consolized builtin theme: top rail, portrait, focused backdrop', () => {
   assert.equal(theme.tokens.backdrop, 'focused');
   assert.equal(resolveTheme(BUILTIN_THEMES, 'consolized').id, 'consolized');
   assert.equal(resolveTheme(BUILTIN_THEMES, 'nope').id, 'default');
+});
+
+/* --- B7: fetch-cover authorization --- */
+
+const coverState = (display) => ({
+  tabs: [
+    { id: 'games', name: 'Games' },
+    { id: 'films', name: 'Movies' },
+  ],
+  items: [
+    { id: 'item-1', tabId: 'games', title: 'Skyrim', sourceType: 'steam' },
+    { id: 'item-2', tabId: 'films', title: 'Dune', sourceType: 'movie' },
+  ],
+  display,
+});
+
+check('coverKindFor derives kind from tab then source type', () => {
+  assert.equal(coverKindFor('games', 'Games', 'steam'), 'game');
+  assert.equal(coverKindFor('films', 'Movies', 'file'), 'movie');
+  assert.equal(coverKindFor('x', 'TV Shows', 'file'), 'show');
+  assert.equal(coverKindFor('x', 'Music', 'file'), 'music');
+  assert.equal(coverKindFor('x', 'Stuff', 'movie'), 'movie');
+  assert.equal(coverKindFor(null, null, null), 'game');
+});
+
+check('automatic cover fetch is itemId-bound and consent-gated in main', () => {
+  const consented = coverState({ coverFetchConsent: true });
+  assert.deepEqual(resolveCoverFetchRequest(consented, { itemId: 'item-1' }), {
+    title: 'Skyrim',
+    kind: 'game',
+    force: false,
+  });
+  assert.deepEqual(resolveCoverFetchRequest(consented, { itemId: 'item-2' }), {
+    title: 'Dune',
+    kind: 'movie',
+    force: false,
+  });
+  // Renderer-supplied title/kind are ignored on the automatic path.
+  assert.deepEqual(
+    resolveCoverFetchRequest(consented, { itemId: 'item-1', title: 'Arbitrary', kind: 'music' }),
+    { title: 'Skyrim', kind: 'game', force: false }
+  );
+  // No consent / consent declined / auto-fetch off: refused.
+  assert.equal(resolveCoverFetchRequest(coverState({}), { itemId: 'item-1' }), null);
+  assert.equal(
+    resolveCoverFetchRequest(coverState({ coverFetchConsent: false }), { itemId: 'item-1' }),
+    null
+  );
+  assert.equal(
+    resolveCoverFetchRequest(
+      coverState({ coverFetchConsent: true, autoFetchCovers: false }),
+      { itemId: 'item-1' }
+    ),
+    null
+  );
+  // Unknown item / title-only payloads: refused.
+  assert.equal(resolveCoverFetchRequest(consented, { itemId: 'ghost' }), null);
+  assert.equal(resolveCoverFetchRequest(consented, { title: 'Skyrim' }), null);
+  assert.equal(resolveCoverFetchRequest(null, { itemId: 'item-1' }), null);
+  assert.equal(resolveCoverFetchRequest(consented, 'Skyrim'), null);
+});
+
+check('manual cover fetch requires explicit force and a real title', () => {
+  const noConsent = coverState({});
+  assert.deepEqual(
+    resolveCoverFetchRequest(noConsent, { force: true, title: 'Unsaved Game', kind: 'game' }),
+    { title: 'Unsaved Game', kind: 'game', force: true }
+  );
+  // Junk kind falls back to game; junk title is refused.
+  assert.equal(
+    resolveCoverFetchRequest(noConsent, { force: true, title: 'Dune', kind: 'evil' }).kind,
+    'game'
+  );
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: true, title: 'x' }), null);
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: true }), null);
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: 'yes', title: 'Dune' }), null);
 });
 
 console.log(`\n${passed} detail checks passed`);

@@ -39,8 +39,14 @@ contextBridge.exposeInMainWorld('nassau', {
   listProtons: () => ipcRenderer.invoke('nassau:list-protons'),
   openExternal: (url: string) => ipcRenderer.invoke('nassau:open-external', url),
   launchItem: (payload: LaunchPayload) => ipcRenderer.invoke('nassau:launch-item', payload),
-  fetchCover: (title: string, sourceType: string, force?: boolean) =>
-    ipcRenderer.invoke('nassau:fetch-cover', title, sourceType, force),
+  // Automatic fetch sends an itemId only (main reads title/kind from
+  // state and checks consent); manual Fetch Cover sends force+title.
+  fetchCover: (payload: {
+    itemId?: string;
+    force?: boolean;
+    title?: string;
+    kind?: string;
+  }) => ipcRenderer.invoke('nassau:fetch-cover', payload),
   fetchIptvCatalog: (force?: boolean) => ipcRenderer.invoke('nassau:fetch-iptv-catalog', force),
   fetchPlaylist: (url: string) => ipcRenderer.invoke('nassau:fetch-playlist', url),
   fetchIptvLanguagePlaylist: (language: string) =>

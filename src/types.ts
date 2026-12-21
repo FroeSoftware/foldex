@@ -790,11 +790,17 @@ declare global {
         updatedTargetPath?: string;
         updatedLaunchArgs?: string;
       }>;
-      fetchCover: (
-        title: string,
-        sourceType: string,
-        force?: boolean
-      ) => Promise<{ ok: boolean; coverPath?: string }>;
+      /**
+       * Fetch cover art. Automatic: itemId only — main reads the
+       * title/kind from state and checks consent. Manual (editor
+       * button): force + title, since the item may be unsaved.
+       */
+      fetchCover: (payload: {
+        itemId?: string;
+        force?: boolean;
+        title?: string;
+        kind?: string;
+      }) => Promise<{ ok: boolean; coverPath?: string }>;
       /** Fetch the iptv-org catalog M3U (cached on disk by the main process). */
       fetchIptvCatalog: (force?: boolean) => Promise<{
         ok: boolean;

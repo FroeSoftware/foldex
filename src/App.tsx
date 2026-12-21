@@ -419,14 +419,24 @@ export const App: React.FC = () => {
   const [coverConsentOpen, setCoverConsentOpen] = useState(false);
   const coverConsentAskedRef = useRef(false);
 
-  const fetchAndApplyCover = async (itemId: string, title: string, kind: string) => {
+  const fetchAndApplyCover = async (itemId: string) => {
     // Auto-fetch only: the Settings toggle is honored strictly, including
     // mid-backfill. (The manual Fetch Cover button is a separate,
-    // user-initiated path.)
+    // user-initiated path.) Main re-checks consent and reads the
+    // title/kind from its validated state (audit B7) — only the
+    // itemId crosses.
     if (!autoFetchCoversRef.current) return;
     if (!coverConsentRef.current) return;
     if (!window.nassau?.fetchCover) return;
-    const res = await window.nassau.fetchCover(title, kind);
+    let res = await window.nassau.fetchCover({ itemId });
+    if (!res?.ok) {
+      // A just-added item may not be in main's state yet (saves are
+      // debounced); one retry after the save lands. A genuine
+      // no-cover result hits main's negative cache, so this is cheap.
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+      if (!autoFetchCoversRef.current || !coverConsentRef.current) return;
+      res = await window.nassau.fetchCover({ itemId });
+    }
     if (!autoFetchCoversRef.current) return;
     if (!res?.ok || !res.coverPath) return;
     const coverPath = res.coverPath;
@@ -459,12 +469,7 @@ export const App: React.FC = () => {
       const queue = state.items.filter(needsAutoCover);
       for (const item of queue) {
         if (cancelled || !autoFetchCoversRef.current) break;
-        const tab = state.tabs.find((t) => t.id === item.tabId);
-        await fetchAndApplyCover(
-          item.id,
-          item.title,
-          coverKindFor(item.tabId, tab?.name, item.sourceType)
-        );
+        await fetchAndApplyCover(item.id);
       }
     })();
     return () => {
@@ -992,11 +997,7 @@ export const App: React.FC = () => {
       state.display.autoFetchCovers !== false &&
       (!data.coverImage || data.coverImage.startsWith('data:image/svg+xml'))
     ) {
-      void fetchAndApplyCover(
-        savedItemId,
-        data.title,
-        coverKindFor(activeTab.id, activeTab.name, data.sourceType)
-      );
+      void fetchAndApplyCover(savedItemId);
     }
   };
 
@@ -1059,11 +1060,13 @@ export const App: React.FC = () => {
     sourceType: SourceType
   ): Promise<string | null> => {
     if (!window.nassau?.fetchCover) return null;
-    const res = await window.nassau.fetchCover(
+    // Manual button = explicit force: the item may be unsaved or
+    // just renamed in the editor, so the title comes from here.
+    const res = await window.nassau.fetchCover({
+      force: true,
       title,
-      coverKindFor(activeTab.id, activeTab.name, sourceType),
-      true
-    );
+      kind: coverKindFor(activeTab.id, activeTab.name, sourceType),
+    });
     return res?.ok && res.coverPath ? res.coverPath : null;
   };
 
@@ -1262,12 +1265,7 @@ export const App: React.FC = () => {
       void (async () => {
         for (const item of newItems) {
           if (needsAutoCover(item)) {
-            const tab = state.tabs.find((t) => t.id === item.tabId);
-            await fetchAndApplyCover(
-              item.id,
-              item.title,
-              coverKindFor(item.tabId, tab?.name, item.sourceType)
-            );
+            await fetchAndApplyCover(item.id);
           }
         }
       })();
@@ -1372,7 +1370,7 @@ export const App: React.FC = () => {
       void (async () => {
         for (const entry of newEntries) {
           if (needsAutoCover(entry)) {
-            await fetchAndApplyCover(entry.id, entry.title, 'game');
+            await fetchAndApplyCover(entry.id);
           }
         }
       })();
