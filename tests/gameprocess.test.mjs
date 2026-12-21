@@ -192,10 +192,16 @@ check('findMediaProcesses + findGroupRepresentative against a fake /proc', () =>
   assert.equal(findGroupRepresentative(9999, ['vlc'], root), null);
   // Re-exec shapes (Flatpak/bwrap): argv[0] changed, but the
   // target-path needle still identifies the group member.
-  write(9001, 'bwrap', 9000, '114', 'bwrap\\0--ro-bind\\0/app\\0/app\\0/app/bin/pcsx2\\0/games/rom.iso\\0');
+  write(9001, 'bwrap', 9000, '114', 'bwrap\0--ro-bind\0/app\0/app\0/app/bin/pcsx2\0/games/rom.iso\0');
   const rep2 = findGroupRepresentative(9000, ['flatpak', '/games/rom.iso'], root);
   assert.equal(rep2?.pid, 9001);
   assert.equal(findGroupRepresentative(9000, ['flatpak', '/games/other.iso'], root), null);
+  // Substring needles do not adopt: rom.iso must not match rom.iso.bak (B16).
+  write(9002, 'pcsx2', 9100, '115', '/app/bin/pcsx2\0/games/rom.iso.bak\0');
+  assert.equal(findGroupRepresentative(9100, ['/games/rom.iso'], root), null);
+  // Members that started before the launch are not adopted (recycled pgid).
+  assert.equal(findGroupRepresentative(7000, ['vlc'], root, '200'), null);
+  assert.equal(findGroupRepresentative(7000, ['vlc'], root, '111')?.pid, 7001);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -622,17 +622,30 @@ export function mameSetName(targetPath: string): string {
 }
 
 /**
+ * A set name MAME may receive as an argv token. Real set names are
+ * lowercase alphanumerics (plus `-`/`_`); anything else — above all
+ * a leading dash (`-record.zip` → MAME option injection, audit B6)
+ * — is refused rather than passed through.
+ */
+export function isSafeMameSetName(setName: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]*$/.test(setName);
+}
+
+/**
  * MAME launch argv: `mame <set>` — the set name replaces the file
  * path (MAME resolves sets from its rompath; the caller runs it
  * with the set's folder as cwd). Fullscreen adds -window off via
- * the documented -nowindow switch.
+ * the documented -nowindow switch. Null when the set name is not
+ * safe to pass as a token.
  */
 export function buildMameArgv(
   baseArgv: string[],
   targetPath: string,
   fullscreen = false
-): string[] {
-  return [...baseArgv, mameSetName(targetPath), ...(fullscreen ? ['-nowindow'] : [])];
+): string[] | null {
+  const setName = mameSetName(targetPath);
+  if (!isSafeMameSetName(setName)) return null;
+  return [...baseArgv, setName, ...(fullscreen ? ['-nowindow'] : [])];
 }
 
 const SYSTEM_BY_ID = new Map(SYSTEM_DEFS.map((s) => [s.id, s]));
@@ -1018,7 +1031,13 @@ interface DesktopCandidate {
 }
 
 function isUnderHome(dir: string, home: string): boolean {
-  const resolved = path.resolve(dir);
+  let resolved = path.resolve(dir);
+  try {
+    // A symlinked PATH dir pointing into home is a home dir.
+    resolved = fs.realpathSync(dir);
+  } catch {
+    /* nonexistent: lexical check */
+  }
   return resolved === home || resolved.startsWith(home + path.sep);
 }
 
@@ -1113,8 +1132,9 @@ function collectExecutableCandidates(): {
   const rawPathDirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
     .split(':')
     .filter(Boolean);
-  const systemPathDirs = rawPathDirs.filter((d) => !isUnderHome(d, home));
-  const userPathDirs = rawPathDirs.filter((d) => isUnderHome(d, home));
+  // Relative PATH entries resolve against the cwd: never trusted.
+  const systemPathDirs = rawPathDirs.filter((d) => path.isAbsolute(d) && !isUnderHome(d, home));
+  const userPathDirs = rawPathDirs.filter((d) => path.isAbsolute(d) && isUnderHome(d, home));
   userPathDirs.push(path.join(home, '.local', 'bin'));
 
   for (const [dirs, trust] of [
@@ -3115,7 +3135,7 @@ export function resolveSystemProgram(name: string): string | null {
   const home = os.homedir();
   const dirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
     .split(':')
-    .filter((d) => d && !isUnderHome(d, home));
+    .filter((d) => d && path.isAbsolute(d) && !isUnderHome(d, home));
   for (const dir of dirs) {
     const candidate = path.join(dir, name);
     try {

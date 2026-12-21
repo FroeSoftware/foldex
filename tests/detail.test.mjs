@@ -569,6 +569,11 @@ check('cps2 set detection by set name', () => {
 
 check('mame launch argv is mame <set>', () => {
   assert.deepEqual(buildMameArgv(['mame'], '/roms/sfa3.zip'), ['mame', 'sfa3']);
+  // Option-injection set names are refused, never passed as tokens (B6).
+  assert.equal(buildMameArgv(['mame'], '/roms/-record.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/-rompath.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/my game.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/1944.zip')?.[1], '1944');
   assert.deepEqual(buildMameArgv(['flatpak', 'run', 'org.mamedev.MAME'], '/roms/mvc.zip', true), [
     'flatpak',
     'run',

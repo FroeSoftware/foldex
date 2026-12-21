@@ -55,6 +55,9 @@ import {
   cleanDisplayText,
   createPinnedFetchWithFallback,
   formatArgvForDialog,
+  findDangerousEnvTokens,
+  isDangerousEnvAssignment,
+  unwrapEnvArgv,
   ensurePrivateDir,
   fetchWithRedirectValidation,
   isAllowedMediaPath,
@@ -659,15 +662,34 @@ function isAppPageUrl(url: string, page: 'index.html' | 'player.html'): boolean 
  * from the bundled page, no window.open popups (http/https links go to the
  * system browser instead), no webview embedding.
  */
+/**
+ * Open an http(s) URL in the system browser. Private/LAN targets
+ * ask first (audit B10): a planted library item or link must not
+ * silently land the user on a router/LAN admin page.
+ */
+async function openExternalConfirmed(url: string): Promise<boolean> {
+  const parsed = parseHttpUrl(url);
+  if (!parsed) return false;
+  if (urlHostIsPrivateOrLocal(url)) {
+    const approved = await confirmLaunch(
+      'Open a local network address?',
+      `This link points at ${cleanDisplayText(parsed.host, 200)}, an address on your local network.\n\n${cleanDisplayText(url, 500)}\n\nOpen it in your browser?`
+    );
+    if (!approved) return false;
+  }
+  await shell.openExternal(url);
+  return true;
+}
+
 function hardenWindow(win: BrowserWindow, page: 'index.html' | 'player.html'): void {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (parseHttpUrl(url)) void shell.openExternal(url);
+    if (parseHttpUrl(url)) void openExternalConfirmed(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (isAppPageUrl(url, page)) return;
     event.preventDefault();
-    if (parseHttpUrl(url)) void shell.openExternal(url);
+    if (parseHttpUrl(url)) void openExternalConfirmed(url);
   });
   win.webContents.on('will-attach-webview', (event) => {
     event.preventDefault();
@@ -1949,24 +1971,103 @@ function saveTrustRegistry(registry: Record<string, TrustEntry>): void {
   }
 }
 
-/** Fingerprint a binary so a replaced file re-triggers confirmation. */
+/**
+ * Fingerprint a binary by content (SHA-256) so any replacement —
+ * including same-size swaps with restored mtimes (audit B3) —
+ * re-triggers confirmation. Hashes are cached per session keyed by
+ * realpath+inode+size+mtime+ctime; ctime cannot be restored with
+ * utimes, so an in-place same-size swap still rehashes.
+ */
+const fingerprintCache = new Map<string, string>();
+
 function binaryFingerprint(filePath: string): string {
   try {
     const real = fs.realpathSync(filePath);
     const stat = fs.statSync(real);
-    return `${real}:${stat.size}:${Math.round(stat.mtimeMs)}`;
+    const cacheKey = `${real}:${stat.ino}:${stat.size}:${Math.round(stat.mtimeMs)}:${Math.round(stat.ctimeMs)}`;
+    const cached = fingerprintCache.get(cacheKey);
+    if (cached) return cached;
+    const hash = crypto.createHash('sha256');
+    const fd = fs.openSync(real, 'r');
+    try {
+      const buffer = Buffer.alloc(1024 * 1024);
+      let read = 0;
+      while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+        hash.update(buffer.subarray(0, read));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const fingerprint = `${real}:sha256:${hash.digest('hex')}`;
+    fingerprintCache.set(cacheKey, fingerprint);
+    return fingerprint;
   } catch {
     return filePath;
   }
 }
 
+/**
+ * Trust key for a launch argv. Every token that names an existing
+ * file is bound by content fingerprint, not just argv[0]: an
+ * interpreter wrapper (`python3 /home/u/emu.py`, `java -jar x.jar`,
+ * a RetroArch core path) must re-prompt when the script/core it
+ * runs is replaced, exactly like a replaced binary (audit B3).
+ */
 function trustKeyForArgv(argv: string[]): string {
-  const parts = [binaryFingerprint(argv[0]), ...argv.slice(1)];
+  const parts = argv.map((token, index) => {
+    if (index === 0) return binaryFingerprint(token);
+    if (path.isAbsolute(token)) {
+      try {
+        if (fs.statSync(token).isFile()) return `file:${binaryFingerprint(token)}`;
+      } catch {
+        /* not a file token; bind the literal string */
+      }
+    }
+    return token;
+  });
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 function isTrustedLaunch(argv: string[]): boolean {
   return Boolean(loadTrustRegistry()[trustKeyForArgv(argv)]);
+}
+
+/**
+ * Exe trust binds the program file, the runner binary, and the
+ * extra arguments (audit B3) — editing any of them re-prompts.
+ */
+function trustKeyForExe(
+  target: string,
+  runner: string,
+  runnerBin: string,
+  extraArgs: string[]
+): string {
+  const parts = [
+    binaryFingerprint(target),
+    binaryFingerprint(runnerBin),
+    runner,
+    ...extraArgs.map((token) => {
+      if (path.isAbsolute(token)) {
+        try {
+          if (fs.statSync(token).isFile()) return `file:${binaryFingerprint(token)}`;
+        } catch {
+          /* literal token */
+        }
+      }
+      return token;
+    }),
+  ];
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+function isTrustedExeLaunch(key: string): boolean {
+  return Boolean(loadTrustRegistry()[key]);
+}
+
+function recordTrustedExeLaunch(key: string, label: string): void {
+  const registry = loadTrustRegistry();
+  registry[key] = { label, approvedAt: Date.now() };
+  saveTrustRegistry(registry);
 }
 
 function recordTrustedLaunch(argv: string[], label: string): void {
@@ -2011,9 +2112,17 @@ interface LaunchResult {
 
 function sanitizedSpawnEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
-  delete env.LD_PRELOAD;
-  delete env.LD_LIBRARY_PATH;
-  delete env.ELECTRON_RUN_AS_NODE;
+  // Loader/runtime injection vectors never reach spawned programs.
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith('LD_') ||
+      key.startsWith('DYLD_') ||
+      key === 'ELECTRON_RUN_AS_NODE' ||
+      key === 'NODE_OPTIONS'
+    ) {
+      delete env[key];
+    }
+  }
   return env;
 }
 
@@ -2102,33 +2211,83 @@ async function launchEmulatorTarget(
       message: `The launch command for "${title}" couldn't be read. Edit the item to fix it.`,
     };
   }
-  const argv = resolveArgvProgram(parsedArgv);
+  // Trust and spawning bind the real program, not an `env` wrapper
+  // (audit B3): unwrap env + assignments, refuse loader-hijacking
+  // assignments outright, and fold the rest into the trust key.
+  const unwrapped = unwrapEnvArgv(parsedArgv);
+  const dangerousNames = [
+    ...new Set([
+      ...unwrapped.assignments
+        .filter((a) => isDangerousEnvAssignment(a.name))
+        .map((a) => a.name),
+      // flatpak/bwrap/systemd-run --env/--setenv shapes and bare
+      // NAME=value tokens anywhere in the command.
+      ...findDangerousEnvTokens(parsedArgv),
+    ]),
+  ];
+  if (dangerousNames.length > 0) {
+    return {
+      ok: false,
+      message: `The launch command for "${title}" sets ${dangerousNames.join(', ')}, which can hijack how programs load. Nassau won't run it. Edit the item to remove that setting.`,
+    };
+  }
+  const argv = resolveArgvProgram(unwrapped.argv);
   if (!argv) {
     return {
       ok: false,
       message: `The emulator program for "${title}" wasn't found on this machine.`,
     };
   }
+  const assignmentTokens = [
+    ...(unwrapped.ignoreEnvironment ? ['-i'] : []),
+    ...unwrapped.unset.map((name) => `--unset=${name}`),
+    ...unwrapped.assignments.map((a) => `${a.name}=${a.value}`),
+  ];
+  const trustArgv = [...argv, ...assignmentTokens];
+  const spawnEnv = sanitizedSpawnEnv(
+    Object.fromEntries(unwrapped.assignments.map((a) => [a.name, a.value]))
+  );
+  if (unwrapped.ignoreEnvironment) {
+    // env -i: only the assignments (plus loader-sanitized basics the
+    // program needs to start) survive.
+    for (const key of Object.keys(spawnEnv)) {
+      if (!unwrapped.assignments.some((a) => a.name === key) && key !== 'PATH' && key !== 'HOME') {
+        delete spawnEnv[key];
+      }
+    }
+  }
+  for (const name of unwrapped.unset) delete spawnEnv[name];
   if (displayName === 'emulator') displayName = friendlyCommandName(argv);
-  if (!commandPath) commandPath = argv[0];
+  if (!commandPath || unwrapped.wrapped) commandPath = argv[0];
 
-  if (trust !== 'system' && !isTrustedLaunch(argv)) {
+  if (trust !== 'system' && !isTrustedLaunch(trustArgv)) {
     const where =
       trust === 'user'
         ? 'This emulator was found in a home folder, not installed system-wide.'
         : 'This is a custom launch command.';
+    const envLine =
+      assignmentTokens.length > 0
+        ? `\nEnvironment: ${formatArgvForDialog(assignmentTokens)}`
+        : '';
     const approved = await confirmLaunch(
       `Launch "${title}" with ${displayName}?`,
-      `${where}\n\nProgram: ${cleanDisplayText(commandPath, 500)}\nCommand: ${formatArgvForDialog(argv)}\nGame file: ${cleanDisplayText(target, 500)}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
+      `${where}\n\nProgram: ${cleanDisplayText(commandPath, 500)}\nCommand: ${formatArgvForDialog(argv)}${envLine}\nGame file: ${cleanDisplayText(target, 500)}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
-    recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
+    recordTrustedLaunch(trustArgv, `${displayName} (${commandPath})`);
   }
 
   /* MAME takes a set name, not a file path: `mame <set>` run from
      the set's folder so its rompath finds the set. */
   const isMame = path.basename(argv[0]).toLowerCase() === 'mame';
-  const spawnArgv = isMame ? buildMameArgv(argv, target, fullscreen) : argv;
+  const mameArgv = isMame ? buildMameArgv(argv, target, fullscreen) : null;
+  if (isMame && !mameArgv) {
+    return {
+      ok: false,
+      message: `The file name for "${title}" isn't a valid MAME set name, so Nassau won't pass it to MAME. Rename the set file to its MAME set name (letters, numbers, dashes).`,
+    };
+  }
+  const spawnArgv = mameArgv ?? argv;
 
   const generation = ++gameLaunchGeneration;
   const result = await spawnWatched(
@@ -2136,7 +2295,7 @@ async function launchEmulatorTarget(
     isMame ? spawnArgv.slice(1) : [...spawnArgv.slice(1), target],
     {
       cwd: isMame ? path.dirname(target) : undefined,
-      env: sanitizedSpawnEnv(),
+      env: spawnEnv,
       onExit: (pid) => {
         if (gameLaunch?.generation === generation && gameLaunch.pid === pid) {
           endGameLaunch();
@@ -2196,9 +2355,12 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
     if (!statFile(protonScript)) {
       return { ok: false, message: 'The selected Proton install looks incomplete.' };
     }
-    const safePrefixName = String(item.id ?? 'default')
+    // Sanitized id + short hash of the full id: ids differing only
+    // in punctuation or past 64 chars must not share a Wine prefix.
+    const rawId = String(item.id ?? 'default');
+    const safePrefixName = `${rawId
       .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 64);
+      .slice(0, 48)}-${crypto.createHash('sha256').update(rawId).digest('hex').slice(0, 12)}`;
     const prefixDir = ensurePrivateDir(
       path.join(getProtonPrefixesDir(), safePrefixName)
     );
@@ -2225,14 +2387,14 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
 
   // First launch of a Windows program asks once (L15): the .exe runs
   // with the user's full account inside Wine/Proton.
-  const trustArgv = [target, runner, argv[0]];
-  if (!isTrustedLaunch(trustArgv)) {
+  const exeTrustKey = trustKeyForExe(target, runner, argv[0], extraArgs);
+  if (!isTrustedExeLaunch(exeTrustKey)) {
     const approved = await confirmLaunch(
       `Run "${title}" with ${displayName}?`,
-      `Windows program: ${cleanDisplayText(target, 500)}\nRunner: ${cleanDisplayText(argv[0], 500)}\nArguments: ${formatArgvForDialog(extraArgs)}\n\nNassau will remember this exact file and arguments. If either changes, Nassau will ask again.`
+      `Windows program: ${cleanDisplayText(target, 500)}\nRunner: ${cleanDisplayText(argv[0], 500)}\nArguments: ${formatArgvForDialog(extraArgs)}\n\nNassau will remember this exact file, runner, and arguments. If any of them changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
-    recordTrustedLaunch(trustArgv, `${title} (${target})`);
+    recordTrustedExeLaunch(exeTrustKey, `${title} (${target})`);
   }
 
   const generation = ++gameLaunchGeneration;
@@ -2342,8 +2504,10 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
     }
 
     if (parseHttpUrl(target)) {
-      await shell.openExternal(target);
-      return { ok: true, message: `Launched ${title}` };
+      const opened = await openExternalConfirmed(target);
+      return opened
+        ? { ok: true, message: `Launched ${title}` }
+        : { ok: false, message: 'Launch cancelled.' };
     }
 
     const lower = target.toLowerCase();
@@ -2653,7 +2817,7 @@ function closeLaunchedGame(): void {
       // member of the tracked group before giving up, so Back
       // still closes the game instead of only raising Nassau.
       const needles = [launch.program ?? '', ...(launch.needles ?? [])].filter(Boolean);
-      const representative = findGroupRepresentative(launch.pgid, needles);
+      const representative = findGroupRepresentative(launch.pgid, needles, '/proc', launch.startTime);
       if (representative) terminateProcessGroup(representative.pgrp);
     }
   } else if (launch?.steamAppId) {
@@ -4369,8 +4533,7 @@ function registerIpcHandlers(): void {
 
   handleMain('nassau:open-external', { ok: false }, async (_event, rawUrl: unknown) => {
     if (parseHttpUrl(rawUrl)) {
-      await shell.openExternal((rawUrl as string).trim());
-      return { ok: true };
+      return { ok: await openExternalConfirmed((rawUrl as string).trim()) };
     }
     return { ok: false };
   });

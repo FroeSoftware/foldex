@@ -664,6 +664,126 @@ export function splitCommandArgs(input: string): string[] | null {
   return args;
 }
 
+/* --- env-wrapper unwrapping (B3: trust must bind the real program) --- */
+
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'ELECTRON_'];
+const DANGEROUS_ENV_NAMES = new Set([
+  'NODE_OPTIONS', 'NODE_PATH', 'PATH', 'PYTHONPATH', 'PYTHONHOME',
+  'PERL5LIB', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS',
+  'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES',
+]);
+
+/** True for env assignments that can hijack a spawned program's loading. */
+export function isDangerousEnvAssignment(name: string): boolean {
+  return (
+    DANGEROUS_ENV_NAMES.has(name) ||
+    DANGEROUS_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
+
+export interface UnwrappedArgv {
+  /** Effective argv with any `env` wrapper removed. */
+  argv: string[];
+  /** VAR=value assignments the wrapper carried (names only matter for trust). */
+  assignments: { name: string; value: string }[];
+  /** Variable names the wrapper unsets (-u). */
+  unset: string[];
+  /** True when the wrapper carried -i/--ignore-environment. */
+  ignoreEnvironment: boolean;
+  /** True when an `env` wrapper was present. */
+  wrapped: boolean;
+}
+
+function isEnvProgram(token: string): boolean {
+  // Only the system env counts as a wrapper: a user program that
+  // happens to be named `env` is the real program and stays bound
+  // by its own fingerprint.
+  return token === 'env' || token === '/usr/bin/env' || token === '/bin/env';
+}
+
+/**
+ * Unwrap leading `env` commands (nested wrappers included): skip
+ * env options and VAR=value assignments so trust and spawning bind
+ * the real program, not /usr/bin/env (audit B3). Unknown env
+ * options (e.g. -S split-string, --chdir) stop the unwrap at that
+ * token, which then fails program resolution — fail-closed rather
+ * than spawning a command shape trust never bound. Returns the
+ * input unchanged when argv[0] is not env.
+ */
+export function unwrapEnvArgv(argv: string[]): UnwrappedArgv {
+  const assignments: { name: string; value: string }[] = [];
+  const unset: string[] = [];
+  let ignoreEnvironment = false;
+  let wrapped = false;
+  let rest = argv;
+  while (rest.length > 0 && isEnvProgram(rest[0])) {
+    wrapped = true;
+    let i = 1;
+    for (; i < rest.length; i++) {
+      const token = rest[i];
+      if (token === '--') {
+        i++;
+        break;
+      }
+      if (token === '-i' || token === '--ignore-environment' || token === '-') {
+        ignoreEnvironment = true;
+        continue;
+      }
+      if (token === '-0' || token === '--null') continue;
+      if (token === '-u' || token === '--unset') {
+        if (i + 1 < rest.length) unset.push(rest[i + 1]);
+        i++; // consumes the variable name
+        continue;
+      }
+      if (token.startsWith('--unset=')) {
+        unset.push(token.slice('--unset='.length));
+        continue;
+      }
+      const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(token);
+      if (assign) {
+        assignments.push({ name: assign[1], value: assign[2] });
+        continue;
+      }
+      break;
+    }
+    if (i >= rest.length) return { argv, assignments, unset, ignoreEnvironment, wrapped };
+    rest = rest.slice(i);
+  }
+  return { argv: rest, assignments, unset, ignoreEnvironment, wrapped };
+}
+
+/**
+ * Names of loader-hijacking env assignments smuggled through other
+ * wrappers' argv shapes: flatpak `--env=NAME=value` / `--env NAME=value`,
+ * bwrap/systemd-run `--setenv NAME value` / `--setenv=NAME=value`, or a
+ * bare `NAME=value` token anywhere in the command. Nassau refuses
+ * these outright, same as env-wrapper assignments (audit B3).
+ */
+export function findDangerousEnvTokens(argv: string[]): string[] {
+  const found: string[] = [];
+  const check = (candidate: string | undefined): void => {
+    if (!candidate) return;
+    const assign = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(candidate);
+    if (assign && isDangerousEnvAssignment(assign[1])) found.push(assign[1]);
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token.startsWith('--env=') || token.startsWith('--setenv=')) {
+      check(token.slice(token.indexOf('=') + 1));
+    } else if (token === '--env' || token === '--setenv') {
+      check(argv[i + 1]);
+      // bwrap shape: --setenv NAME value (name without '=')
+      const name = argv[i + 1];
+      if (name && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && isDangerousEnvAssignment(name)) {
+        found.push(name);
+      }
+    } else {
+      check(token);
+    }
+  }
+  return [...new Set(found)];
+}
+
 /** Quote one argv token for storage in a command string (round-trips via splitCommandArgs). */
 export function quoteCommandArg(arg: string): string {
   if (arg.length > 0 && !/[\s"'\\$`]/.test(arg)) return arg;
@@ -716,7 +836,7 @@ export function steamRunUrl(appId: string): string | null {
 const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
   '.mp4', '.mkv', '.webm', '.avi', '.mov', '.m4v', '.wmv', '.mpg', '.mpeg',
   '.mp3', '.flac', '.ogg', '.wav', '.m4a', '.aac', '.opus', '.wma',
-  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
   '.pdf', '.txt', '.md',
 ]);
 
@@ -724,10 +844,15 @@ const OPEN_PATH_MEDIA_EXTENSIONS = new Set([
  * Whether a local path may be opened with the OS default handler:
  * directories and plain media/document files only — never executables,
  * scripts, .desktop files, or AppImages (those go through Nassau's own
- * launch paths with their trust checks).
+ * launch paths with their trust checks). The extension is checked on
+ * the symlink-resolved target as well as the link name (audit B11):
+ * `movie.mp4` → script must not pass. `.svg` is excluded — its
+ * default handler is a browser, where SVG script runs.
  */
 export function isSafeOpenPathTarget(filePath: string, isDirectory: boolean): boolean {
   if (!path.isAbsolute(filePath)) return false;
   if (isDirectory) return true;
-  return OPEN_PATH_MEDIA_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+  if (!OPEN_PATH_MEDIA_EXTENSIONS.has(path.extname(filePath).toLowerCase())) return false;
+  const resolvedExt = path.extname(canonicalPath(filePath)).toLowerCase();
+  return OPEN_PATH_MEDIA_EXTENSIONS.has(resolvedExt);
 }

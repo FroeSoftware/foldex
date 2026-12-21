@@ -13,6 +13,8 @@ import {
   isAllowedMediaPath,
   isLanOrLoopbackAddress,
   isPrivateOrLocalHost,
+  findDangerousEnvTokens,
+  isDangerousEnvAssignment,
   isSafeOpenPathTarget,
   isSafeSteamUrl,
   quoteCommandArg,
@@ -20,6 +22,7 @@ import {
   splitCommandArgs,
   steamRunUrl,
   stripBidiControls,
+  unwrapEnvArgv,
   urlHostIsPrivateOrLocal,
   writePrivateFileSync,
 } from '../electron/security.ts';
@@ -386,6 +389,55 @@ await check('dialog text cannot fake lines via control injection (B5)', () => {
   assert.equal(cleanDisplayText('Title\nProgram: /bin/evil'), 'TitleProgram: /bin/evil');
   assert.equal(cleanDisplayText('a\u0007b\u001bc'), 'abc');
   assert.equal(cleanDisplayText('normal title'), 'normal title');
+});
+
+await check('env wrappers unwrap to the real program for trust (B3)', () => {
+  const plain = unwrapEnvArgv(['/usr/bin/retroarch', '-L', 'core']);
+  assert.equal(plain.wrapped, false);
+  assert.deepEqual(plain.argv, ['/usr/bin/retroarch', '-L', 'core']);
+  const wrapped = unwrapEnvArgv(['env', 'FOO=1', 'LD_PRELOAD=/tmp/evil.so', '/path/emu', '--x']);
+  assert.equal(wrapped.wrapped, true);
+  assert.deepEqual(wrapped.argv, ['/path/emu', '--x']);
+  assert.deepEqual(wrapped.assignments.map((a) => a.name), ['FOO', 'LD_PRELOAD']);
+  const opts = unwrapEnvArgv(['/usr/bin/env', '-i', '-u', 'HOME', '--', '/bin/emu']);
+  assert.deepEqual(opts.argv, ['/bin/emu']);
+  assert.equal(opts.ignoreEnvironment, true);
+  assert.deepEqual(opts.unset, ['HOME']);
+  // Nested wrappers unwrap fully; a dangerous inner assignment surfaces.
+  const nested = unwrapEnvArgv(['env', 'FOO=1', 'env', 'LD_PRELOAD=/tmp/evil.so', '/bin/emu']);
+  assert.deepEqual(nested.argv, ['/bin/emu']);
+  assert.deepEqual(nested.assignments.map((a) => a.name), ['FOO', 'LD_PRELOAD']);
+  // A user program named env is the real program, never unwrapped.
+  const userEnv = unwrapEnvArgv(['/home/u/env', 'FOO=1', '/bin/emu']);
+  assert.equal(userEnv.wrapped, false);
+  assert.deepEqual(userEnv.argv, ['/home/u/env', 'FOO=1', '/bin/emu']);
+  assert.equal(isDangerousEnvAssignment('LD_PRELOAD'), true);
+  assert.equal(isDangerousEnvAssignment('LD_LIBRARY_PATH'), true);
+  assert.equal(isDangerousEnvAssignment('NODE_OPTIONS'), true);
+  assert.equal(isDangerousEnvAssignment('PATH'), true);
+  assert.equal(isDangerousEnvAssignment('ELECTRON_RUN_AS_NODE'), true);
+  assert.equal(isDangerousEnvAssignment('FOO'), false);
+  assert.equal(isDangerousEnvAssignment('SDL_VIDEODRIVER'), false);
+  // Wrapper argv shapes that smuggle assignments past env unwrapping.
+  assert.deepEqual(findDangerousEnvTokens(['flatpak', 'run', '--env=LD_PRELOAD=/tmp/x.so', 'org.emu']), ['LD_PRELOAD']);
+  assert.deepEqual(findDangerousEnvTokens(['flatpak', 'run', '--env', 'NODE_OPTIONS=--require=/tmp/x', 'org.emu']), ['NODE_OPTIONS']);
+  assert.deepEqual(findDangerousEnvTokens(['bwrap', '--setenv', 'LD_LIBRARY_PATH', '/tmp', '/bin/emu']), ['LD_LIBRARY_PATH']);
+  assert.deepEqual(findDangerousEnvTokens(['systemd-run', '--setenv=PATH=/tmp', '/bin/emu']), ['PATH']);
+  assert.deepEqual(findDangerousEnvTokens(['/bin/emu', '--fullscreen', 'FOO=1']), []);
+});
+
+await check('openPath checks the symlink target extension (B11)', () => {
+  const script = path.join(tmp, 'evil.sh');
+  fs.writeFileSync(script, '#!/bin/sh\nid\n');
+  const disguised = path.join(tmp, 'movie.mp4');
+  fs.symlinkSync(script, disguised);
+  assert.equal(isSafeOpenPathTarget(disguised, false), false);
+  const realMovie = path.join(tmp, 'real.mp4');
+  fs.writeFileSync(realMovie, 'video');
+  assert.equal(isSafeOpenPathTarget(realMovie, false), true);
+  const svg = path.join(tmp, 'pic.svg');
+  fs.writeFileSync(svg, '<svg/>');
+  assert.equal(isSafeOpenPathTarget(svg, false), false);
 });
 
 await check('desktop Exec parsing is spec-shaped and rejects shell syntax', () => {

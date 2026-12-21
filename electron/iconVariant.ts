@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { findOnPath } from './systemVolume';
 
 /**
  * App-icon variants (palm logo artwork) and the user-local launcher
@@ -210,7 +211,11 @@ export function isManagedOverride(text: string): boolean {
 
 function runUpdateDesktopDatabase(applicationsDir: string): void {
   try {
-    const child = spawn('update-desktop-database', [applicationsDir], {
+    // System-resolved absolute path only (audit B12): a bare name
+    // would search home PATH entries for a planted binary.
+    const tool = findOnPath('update-desktop-database', process.env.PATH);
+    if (!tool) return;
+    const child = spawn(tool, [applicationsDir], {
       stdio: 'ignore',
       detached: true,
     });
