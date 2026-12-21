@@ -113,7 +113,11 @@ import {
   wipeWebPartitions,
   type WebSessionCleanupDeps,
 } from './webSessionCleanup';
-import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
+import {
+  isExecutableDownload,
+  sanitizeDownloadFilename,
+  uniqueDownloadPath,
+} from './downloads';
 import {
   isGamepadCommand,
   lanAddress,
@@ -508,7 +512,10 @@ const GENERIC_USER_AGENT =
  *   belongs to a user-added channel or playlist, and hostnames that
  *   resolve to private addresses are blocked (H1/M2);
  * - Set-Cookie headers are stripped so stream servers can't plant
- *   persistent identifiers (L7).
+ *   persistent identifiers (L7);
+ * - downloads are denied outright (audit A11): Nassau's own pages
+ *   never legitimately download files — web-section downloads live
+ *   in their per-bookmark partitions with their own handler.
  */
 function registerNetworkGuards(): void {
   applyNetworkGuards(session.defaultSession);
@@ -585,6 +592,10 @@ function applyNetworkGuards(ses: Electron.Session): void {
       callback({ responseHeaders: headers });
     }
   );
+
+  ses.on('will-download', (event) => {
+    event.preventDefault();
+  });
 }
 
 function registerMediaProtocol(): void {
@@ -1154,22 +1165,65 @@ function hardenWebSession(partition: string): void {
   // Downloads save to the user's Downloads folder with a completion
   // notice. The filename is sanitized and collision-suffixed, so a
   // site can neither escape the folder nor overwrite existing files.
+  // Executable/script types ask first (audit A10): a site must not
+  // silently drop a runnable file into ~/Downloads.
   ses.on('will-download', (_event, item) => {
+    const filename = sanitizeDownloadFilename(item.getFilename());
     const dir = downloadsDir();
     const target = uniqueDownloadPath(
       dir,
-      sanitizeDownloadFilename(item.getFilename()),
+      filename,
       (candidate) => reservedDownloads.has(candidate) || fs.existsSync(candidate)
     );
     reservedDownloads.add(target);
-    item.setSavePath(target);
-    item.once('done', (_doneEvent, state) => {
-      reservedDownloads.delete(target);
-      sendWebDownload({
-        status: state === 'completed' ? 'completed' : 'failed',
-        filename: path.basename(target),
+    const save = () => {
+      item.setSavePath(target);
+      item.once('done', (_doneEvent, state) => {
+        reservedDownloads.delete(target);
+        sendWebDownload({
+          status: state === 'completed' ? 'completed' : 'failed',
+          filename: path.basename(target),
+        });
       });
-    });
+    };
+    if (!isExecutableDownload(filename)) {
+      save();
+      return;
+    }
+    item.pause();
+    void (async () => {
+      const source = parseHttpUrl(item.getURL());
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        buttons: ['Download', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        title: 'Confirm download',
+        message: 'Download a file that can run code?',
+        detail:
+          `${cleanDisplayText(path.basename(target), 200)}` +
+          (source ? `\nFrom: ${cleanDisplayText(source.host, 200)}` : '') +
+          '\n\nThis file type can run programs or install software when opened. ' +
+          'Only download it if you trust the site and expected this file.',
+      };
+      let approved = false;
+      try {
+        const result =
+          mainWindow && !mainWindow.isDestroyed()
+            ? await dialog.showMessageBox(mainWindow, options)
+            : await dialog.showMessageBox(options);
+        approved = result.response === 0;
+      } catch {
+        approved = false;
+      }
+      if (!approved) {
+        reservedDownloads.delete(target);
+        item.cancel();
+        return;
+      }
+      save();
+      item.resume();
+    })();
   });
 }
 

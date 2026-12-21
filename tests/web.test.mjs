@@ -1,7 +1,11 @@
 // Logic tests for electron/webBookmarks.ts + web state validation — run via npm test.
 import assert from 'node:assert';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
-import { sanitizeDownloadFilename, uniqueDownloadPath } from '../electron/downloads.ts';
+import {
+  isExecutableDownload,
+  sanitizeDownloadFilename,
+  uniqueDownloadPath,
+} from '../electron/downloads.ts';
 import { webHostInfo } from '../src/utils/webHost.ts';
 import { validateState } from '../electron/stateValidation.ts';
 import {
@@ -310,6 +314,31 @@ check('webHostInfo keeps punycode and rejects non-web URLs', () => {
   assert.equal(webHostInfo('not a url', null), null);
   // No bookmark to compare against: host still shows, no flag.
   assert.equal(webHostInfo('https://example.com/', null).differentHost, false);
+});
+
+/* --- A10: executable download confirmation gate --- */
+
+check('isExecutableDownload flags runnable/installable extensions', () => {
+  for (const name of [
+    'setup.desktop', 'install.sh', 'run.bash', 'run.zsh', 'Nassau.AppImage',
+    'setup.exe', 'setup.msi', 'go.bat', 'go.cmd', 'go.com', 'go.scr',
+    'mod.jar', 'installer.run', 'payload.bin', 'payload.elf', 'lib.so',
+    'pkg.deb', 'pkg.rpm', 'pkg.pkg', 'disk.dmg', 'script.ps1', 'script.vbs',
+    'script.js', 'script.mjs', 'script.py', 'script.pl', 'script.rb',
+    'script.php', 'invoice.pdf.exe', 'SETUP.EXE', '../../evil.sh',
+  ]) {
+    assert.equal(isExecutableDownload(name), true, name);
+  }
+});
+
+check('isExecutableDownload allows ordinary downloads', () => {
+  for (const name of [
+    'photo.jpg', 'manual.pdf', 'archive.zip', 'song.mp3', 'movie.mkv',
+    'notes.txt', 'data.json', 'image.png', 'setup.exe.pdf', 'README',
+    '.hidden', '', null, 42,
+  ]) {
+    assert.equal(isExecutableDownload(name), false, String(name));
+  }
 });
 
 console.log(`web: ${passed} checks passed`);

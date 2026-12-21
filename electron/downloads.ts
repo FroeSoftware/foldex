@@ -42,6 +42,26 @@ function extensionOf(name: string): string {
 }
 
 /**
+ * Extensions that run code (or install software) when opened.
+ * Downloads with one of these need an explicit native confirmation
+ * before saving (audit A10): a site must not silently drop a
+ * runnable file into ~/Downloads. The check is on the final
+ * extension of the sanitized filename, case-insensitive, so
+ * "setup.AppImage" and "invoice.pdf.exe" both count.
+ */
+export const EXECUTABLE_DOWNLOAD_EXTENSIONS = new Set([
+  '.desktop', '.sh', '.bash', '.zsh', '.appimage', '.exe', '.msi',
+  '.bat', '.cmd', '.com', '.scr', '.jar', '.run', '.bin', '.elf',
+  '.so', '.deb', '.rpm', '.pkg', '.dmg', '.ps1', '.vbs', '.js',
+  '.mjs', '.py', '.pl', '.rb', '.php',
+]);
+
+export function isExecutableDownload(filename: unknown): boolean {
+  const safe = sanitizeDownloadFilename(filename);
+  return EXECUTABLE_DOWNLOAD_EXTENSIONS.has(extensionOf(safe).toLowerCase());
+}
+
+/**
  * Pick a free path inside `dir` for `filename`: the name itself when
  * unused, otherwise "name (1).ext", "name (2).ext", … — a download
  * never overwrites an existing file. `isTaken` decides occupancy so
