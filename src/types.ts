@@ -866,10 +866,11 @@ declare global {
         extractedPaths: string[];
         protonItemIds: string[];
         healthUrls: string[];
+        coverMissItems?: { title: string; sourceType: string }[];
       }) => Promise<{ ok: boolean }>;
       /** Clear one category of cached data from Settings. */
       clearData: (
-        kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+        kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'achievements' | 'browser-cache'
       ) => Promise<{ ok: boolean }>;
       /** Apply an app-icon variant live (window icon + launcher override). */
       setIconVariant: (variant: IconVariant) => Promise<{ ok: boolean; variant: IconVariant }>;
@@ -956,7 +957,7 @@ declare global {
         protondb?: ProtonDbInfo;
       }>;
       /** Detail pages: open the item's PDF manual in the reader window. */
-      openManual: (itemId: string) => Promise<{ ok: boolean }>;
+      openManual: (itemId: string) => Promise<{ ok: boolean; reason?: string }>;
       /** Detail pages: page-flip / close the manual reader. */
       manualKey: (key: 'PageDown' | 'PageUp' | 'close') => Promise<{ ok: boolean }>;
       /** Detail pages: fires when the manual reader closes. */

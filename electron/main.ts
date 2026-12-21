@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import {
   buildMameArgv,
   classifyStoredCommand,
@@ -29,6 +30,7 @@ import {
   setMetadataHostResolver,
 } from './metadata';
 import {
+  clearAchievementsCache,
   fetchRaAchievements,
   fetchSteamAchievements,
   setAchievementsHostResolver,
@@ -40,6 +42,7 @@ import {
   fetchPageHtml,
   getCoverCacheDir,
   getCoverMissesPath,
+  pruneCoverMisses,
   setCoverHostResolver,
   storeCoverBytes,
 } from './coverFetcher';
@@ -60,13 +63,23 @@ import {
   unwrapEnvArgv,
   ensurePrivateDir,
   fetchWithRedirectValidation,
+  hasJpegMagic,
   isAllowedMediaPath,
   isLanOrLoopbackAddress,
   isPathWithinDir,
   isPrivateOrLocalHost,
   isSafeOpenPathTarget,
+  manualNavigationAllowed,
+  MAX_CATALOG_CACHE_BYTES,
+  MAX_MANUAL_PDF_BYTES,
+  MAX_SMALL_JSON_FILE_BYTES,
+  MAX_SNAPSHOT_BYTES,
+  MAX_STATE_FILE_BYTES,
   MAX_TEXT_RESPONSE_BYTES,
+  MEDIA_RESPONSE_HEADERS,
   parseHttpUrl,
+  readFileWithinCapSync,
+  readTextFileWithinCapSync,
   readTextWithCap,
   splitCommandArgs,
   steamRunUrl,
@@ -188,6 +201,12 @@ const MIME_MAP: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.ico': 'image/x-icon',
+  // .svg stays servable: user-picked library covers may be SVG files
+  // on disk (state validation allows them). Every media response
+  // carries nosniff + `Content-Security-Policy: sandbox`
+  // (MEDIA_RESPONSE_HEADERS), so an SVG navigated to as a document
+  // runs in an opaque origin with scripts disabled, and <img> loads
+  // never execute SVG script (audit A9).
   '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
@@ -616,6 +635,7 @@ function registerMediaProtocol(): void {
           return new Response(webStream, {
             status: 206,
             headers: {
+              ...MEDIA_RESPONSE_HEADERS,
               'Content-Type': mimeType,
               'Content-Length': String(chunkSize),
               'Content-Range': `bytes ${start}-${end}/${fileSize}`,
@@ -631,6 +651,7 @@ function registerMediaProtocol(): void {
       return new Response(webStream, {
         status: 200,
         headers: {
+          ...MEDIA_RESPONSE_HEADERS,
           'Content-Type': mimeType,
           'Content-Length': String(fileSize),
           'Accept-Ranges': 'bytes',
@@ -657,7 +678,11 @@ let manualWindow: BrowserWindow | null = null;
  * navigation away from the file; D-pad page flips arrive as
  * PageDown/PageUp input events from the main window's IPC.
  */
+/** File URL of the manual the reader window currently shows (L-2/A8). */
+let currentManualFileUrl: string | null = null;
+
 function openManualWindow(manualPath: string): void {
+  currentManualFileUrl = pathToFileURLString(manualPath);
   if (manualWindow && !manualWindow.isDestroyed()) {
     void manualWindow.loadFile(manualPath);
     manualWindow.show();
@@ -674,19 +699,33 @@ function openManualWindow(manualPath: string): void {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      devTools: !app.isPackaged,
     },
   });
   manualWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  manualWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) event.preventDefault();
-  });
+  // Only the opened manual itself may load (same-file page/fragment
+  // navigation included); a PDF link to any other local file or URL
+  // is refused (audit L-2/A8).
+  const gateNavigation = (event: Electron.Event, url: string): void => {
+    if (!currentManualFileUrl || !manualNavigationAllowed(url, currentManualFileUrl)) {
+      event.preventDefault();
+    }
+  };
+  manualWindow.webContents.on('will-navigate', gateNavigation);
+  manualWindow.webContents.on('will-redirect', gateNavigation);
   manualWindow.on('closed', () => {
     manualWindow = null;
+    currentManualFileUrl = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('nassau:manual-closed');
     }
   });
   void manualWindow.loadFile(manualPath);
+}
+
+/** file: URL for a local path, matching what loadFile navigates to. */
+function pathToFileURLString(filePath: string): string {
+  return pathToFileURL(filePath).toString();
 }
 
 interface PlayerPayload {
@@ -2086,7 +2125,26 @@ function loadStateFromDisk(): StateRecord | null {
       }
       return null;
     }
-    const parsed: unknown = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
+    // Size gate before parse (B13): an oversize state file takes
+    // the corrupt path — backed up, fresh start — without being
+    // read into memory.
+    const stateText = readTextFileWithinCapSync(statePath, MAX_STATE_FILE_BYTES);
+    if (stateText === null) {
+      const backup = `${statePath}.corrupt-${Date.now()}`;
+      try {
+        fs.renameSync(statePath, backup);
+        chmodPrivateFile(backup);
+      } catch {
+        /* best effort */
+      }
+      console.error('Nassau state file is oversize or unreadable; backed up and starting fresh.');
+      if (seedRegistry) {
+        scheduleMediaRegistryFlush();
+        flushMediaRegistry();
+      }
+      return null;
+    }
+    const parsed: unknown = JSON.parse(stateText);
     decryptStateSecrets(parsed);
     const validated = validateState(parsed, getCoverCacheDir());
     if (!validated) {
@@ -2433,7 +2491,10 @@ function loadHealthFromDisk(): Record<string, { ok: boolean; checkedAt: number }
   try {
     const healthPath = getIptvHealthPath();
     if (!fs.existsSync(healthPath)) return {};
-    const parsed: unknown = JSON.parse(fs.readFileSync(healthPath, 'utf-8'));
+    // Size gate before parse (B13): oversize = corrupt = empty map.
+    const healthText = readTextFileWithinCapSync(healthPath, MAX_SMALL_JSON_FILE_BYTES);
+    if (healthText === null) return {};
+    const parsed: unknown = JSON.parse(healthText);
     chmodPrivateFile(healthPath);
     if (
       parsed &&
@@ -2484,7 +2545,11 @@ function trustFilePath(): string {
 
 function loadTrustRegistry(): Record<string, TrustEntry> {
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(trustFilePath(), 'utf-8'));
+    // Size gate before parse (B13): oversize = no registry (every
+    // launcher re-confirms, the safe direction).
+    const trustText = readTextFileWithinCapSync(trustFilePath(), MAX_SMALL_JSON_FILE_BYTES);
+    if (trustText === null) return {};
+    const parsed: unknown = JSON.parse(trustText);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as Record<string, TrustEntry>;
     }
@@ -4353,6 +4418,9 @@ function registerIpcHandlers(): void {
         return { ok: false, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
       }
       detailKeys[provider] = clean.length >= 8 ? clean : null;
+      // Removing a key also wipes the achievements cache: its file
+      // presence reveals which games/consoles were queried (B14).
+      if (detailKeys[provider] === null) clearAchievementsCache();
       const state = currentState();
       if (state) void saveStateToDisk(state);
       return { ok: true, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
@@ -4428,13 +4496,21 @@ function registerIpcHandlers(): void {
     const state = currentState();
     const item = stateItems(state).find((i) => i.id === itemId);
     const manualPath = typeof item?.manualPath === 'string' ? item.manualPath : '';
+    const stat =
+      manualPath && path.isAbsolute(manualPath) ? statFile(manualPath) : null;
     if (
       !manualPath ||
       !path.isAbsolute(manualPath) ||
       path.extname(manualPath).toLowerCase() !== '.pdf' ||
-      !statFile(manualPath)
+      !stat
     ) {
       return { ok: false };
+    }
+    // Size cap before PDFium sees the file (audit L-2): a huge PDF
+    // is a memory/CPU load on the renderer. The manual panel shows
+    // its "could not be opened" note on this refusal.
+    if (stat.size > MAX_MANUAL_PDF_BYTES) {
+      return { ok: false, reason: 'too-large' };
     }
     openManualWindow(manualPath);
     return { ok: true };
@@ -5010,13 +5086,22 @@ function registerIpcHandlers(): void {
     return result;
   });
 
+  // Catalog/language caches are read through a size gate (B13):
+  // an oversize cache file is treated as no cache.
+  const readCatalogCache = (cachePath: string): string | null => {
+    const text = readTextFileWithinCapSync(cachePath, MAX_CATALOG_CACHE_BYTES);
+    if (text !== null) chmodPrivateFile(cachePath);
+    return text;
+  };
+
   handleMain('nassau:fetch-iptv-catalog', { ok: false }, async (_event, force?: boolean) => {
     const cachePath = getIptvCatalogCachePath();
     const metaPath = getIptvCatalogMetaPath();
     let fetchedAt = 0;
     try {
-      if (fs.existsSync(metaPath)) {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { fetchedAt?: number };
+      const metaText = readTextFileWithinCapSync(metaPath, MAX_SMALL_JSON_FILE_BYTES);
+      if (metaText !== null) {
+        const meta = JSON.parse(metaText) as { fetchedAt?: number };
         fetchedAt = typeof meta.fetchedAt === 'number' ? meta.fetchedAt : 0;
       }
     } catch {
@@ -5024,13 +5109,10 @@ function registerIpcHandlers(): void {
     }
     const cacheFresh =
       !force && fetchedAt > 0 && Date.now() - fetchedAt < IPTV_CATALOG_MAX_AGE_MS;
-    if (cacheFresh && fs.existsSync(cachePath)) {
-      try {
-        chmodPrivateFile(cachePath);
-        return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
-      } catch {
-        /* fall through to network */
-      }
+    if (cacheFresh) {
+      const cached = readCatalogCache(cachePath);
+      if (cached !== null) return { ok: true, text: cached };
+      /* fall through to network */
     }
     try {
       // Fixed first-party https host: literal private hosts stay
@@ -5046,13 +5128,8 @@ function registerIpcHandlers(): void {
       return { ok: true, text };
     } catch (error) {
       // Offline or fetch failed — serve the stale cache if we have one.
-      if (fs.existsSync(cachePath)) {
-        try {
-          return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
-        } catch {
-          /* fall through */
-        }
-      }
+      const stale = readCatalogCache(cachePath);
+      if (stale !== null) return { ok: true, text: stale };
       console.error('Catalog fetch failed:', error);
       return { ok: false, error: 'Could not download the channel catalog.' };
     }
@@ -5076,8 +5153,8 @@ function registerIpcHandlers(): void {
       try {
         const stat = fs.statSync(cachePath);
         if (Date.now() - stat.mtimeMs < IPTV_CATALOG_MAX_AGE_MS) {
-          chmodPrivateFile(cachePath);
-          return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
+          const cached = readCatalogCache(cachePath);
+          if (cached !== null) return { ok: true, text: cached };
         }
       } catch {
         /* no cache yet — fetch below */
@@ -5096,13 +5173,8 @@ function registerIpcHandlers(): void {
         writePrivateFileSync(cachePath, text);
         return { ok: true, text };
       } catch (error) {
-        if (fs.existsSync(cachePath)) {
-          try {
-            return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
-          } catch {
-            /* fall through */
-          }
-        }
+        const stale = readCatalogCache(cachePath);
+        if (stale !== null) return { ok: true, text: stale };
         console.error('Language playlist fetch failed:', error);
         return { ok: false, error: 'Could not download the language index.' };
       }
@@ -5172,9 +5244,15 @@ function registerIpcHandlers(): void {
     // 320×180 JPEGs are tens of KB; refuse anything remotely larger.
     if (base64.length > 3_000_000) return { ok: false };
     try {
+      const bytes = Buffer.from(base64, 'base64');
+      // Verify the decoded bytes really are a JPEG before storing
+      // them under a .jpg name (audit L-8/A9).
+      if (bytes.length === 0 || bytes.length > MAX_SNAPSHOT_BYTES || !hasJpegMagic(bytes)) {
+        return { ok: false };
+      }
       const dir = ensurePrivateDir(getIptvSnapshotsDir());
       const filePath = path.join(dir, `${key}.jpg`);
-      writePrivateFileSync(filePath, Buffer.from(base64, 'base64'));
+      writePrivateFileSync(filePath, bytes);
       return { ok: true, savedAt: fs.statSync(filePath).mtimeMs };
     } catch (error) {
       console.error('Failed to save IPTV snapshot:', error);
@@ -5186,8 +5264,10 @@ function registerIpcHandlers(): void {
     if (typeof key !== 'string' || !/^[a-f0-9]{16,64}$/.test(key)) return { ok: false };
     try {
       const filePath = path.join(getIptvSnapshotsDir(), `${key}.jpg`);
-      if (!fs.existsSync(filePath)) return { ok: false };
-      const buf = fs.readFileSync(filePath);
+      // Size-capped read + JPEG magic re-check (L-8): an oversize
+      // or non-JPEG file in the snapshot dir is never served.
+      const buf = readFileWithinCapSync(filePath, MAX_SNAPSHOT_BYTES);
+      if (!buf || !hasJpegMagic(buf)) return { ok: false };
       return {
         ok: true,
         dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
@@ -5307,6 +5387,7 @@ function registerIpcHandlers(): void {
       extractedPaths?: unknown;
       protonItemIds?: unknown;
       healthUrls?: unknown;
+      coverMissItems?: unknown;
     };
     const strings = (value: unknown): string[] =>
       Array.isArray(value)
@@ -5361,6 +5442,18 @@ function registerIpcHandlers(): void {
         }
         if (changed) saveHealthToDisk(health);
       }
+      // Deleted items lose their cover-miss entries too, so a
+      // re-added title is not stuck behind a stale 30-day miss and
+      // deleted titles don't linger on disk (B14).
+      if (Array.isArray(raw.coverMissItems)) {
+        const items = raw.coverMissItems
+          .filter(
+            (i): i is { title?: unknown; sourceType?: unknown } =>
+              typeof i === 'object' && i !== null
+          )
+          .slice(0, 100_000);
+        pruneCoverMisses(items);
+      }
       return { ok: true };
     } catch (error) {
       console.error('Failed to delete cached data:', error);
@@ -5397,6 +5490,11 @@ function registerIpcHandlers(): void {
         }
         case 'health': {
           return saveHealthToDisk({});
+        }
+        case 'achievements': {
+          // RA game lists + Steam schemas/global percentages (B14).
+          clearAchievementsCache();
+          return { ok: true };
         }
         case 'browser-cache': {
           // The app shell session plus every web-bookmark

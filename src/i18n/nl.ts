@@ -460,6 +460,7 @@ export const nl: Record<string, string> = {
   'settings.clearCovers': 'Covercache wissen',
   'settings.clearExtracted': 'Uitgepakte ROMs wissen',
   'settings.clearHealth': 'Controleresultaten wissen',
+  'settings.clearAchievements': 'Prestatiecache wissen',
   'settings.clearBrowserCache': 'Browsercache & cookies wissen',
   'settings.cleared': 'Gewist.',
   'settings.checkUpdates': 'Controleren op updates',

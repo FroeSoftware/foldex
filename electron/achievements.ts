@@ -6,7 +6,9 @@ import {
   createPinnedFetchWithFallback,
   ensurePrivateDir,
   fetchWithRedirectValidation,
+  MAX_ACHIEVEMENTS_CACHE_BYTES,
   MAX_JSON_RESPONSE_BYTES,
+  readTextFileWithinCapSync,
   readTextWithCap,
   writePrivateFileSync,
   type HostResolver,
@@ -115,7 +117,10 @@ function cacheDir(): string {
 function cacheRead<T>(name: string, ttlMs: number): T | null {
   try {
     const file = path.join(cacheDir(), `${name}.json`);
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+    // Size-capped before parse (B13): oversize entries are misses.
+    const text = readTextFileWithinCapSync(file, MAX_ACHIEVEMENTS_CACHE_BYTES);
+    if (text === null) return null;
+    const parsed = JSON.parse(text) as {
       fetchedAt?: unknown;
       data?: unknown;
     };
@@ -130,12 +135,24 @@ function cacheRead<T>(name: string, ttlMs: number): T | null {
 
 function cacheWrite(name: string, data: unknown): void {
   try {
-    writePrivateFileSync(
-      path.join(cacheDir(), `${name}.json`),
-      JSON.stringify({ fetchedAt: Date.now(), data })
-    );
+    const text = JSON.stringify({ fetchedAt: Date.now(), data });
+    // Never write an entry the capped reader would refuse (B13).
+    if (Buffer.byteLength(text) > MAX_ACHIEVEMENTS_CACHE_BYTES) return;
+    writePrivateFileSync(path.join(cacheDir(), `${name}.json`), text);
   } catch {
     /* cache is best-effort */
+  }
+}
+
+/** Wipe every achievements-cache entry (clear-data + key removal, B14). */
+export function clearAchievementsCache(): void {
+  try {
+    const dir = cacheDir();
+    for (const entry of fs.readdirSync(dir)) {
+      fs.rmSync(path.join(dir, entry), { force: true });
+    }
+  } catch {
+    /* no cache yet */
   }
 }
 

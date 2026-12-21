@@ -5,8 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   coverAutoFetchAllowed,
+  coverMissKey,
   fetchWebCover,
+  imageWithinDimensionCap,
   parseCoverCandidates,
+  parseImageDimensions,
   planWebCoverFetch,
   sniffImageType,
   webCoverNeedsFetch,
@@ -141,6 +144,88 @@ check('sniffImageType rejects unknown/short/html bytes', () => {
   assert.equal(sniffImageType(Buffer.alloc(0)), null);
 });
 
+/* --- image dimension caps (B8) --- */
+
+function pngHeader(width, height) {
+  const buf = Buffer.alloc(33);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+function jpegHeader(width, height) {
+  // SOI + APP0 segment + SOF0 segment.
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+  const sof = Buffer.alloc(11);
+  sof.set([0xff, 0xc0, 0x00, 0x0b, 0x08], 0);
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof[9] = 1;
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof]);
+}
+
+function webpVp8x(width, height) {
+  const buf = Buffer.alloc(30);
+  buf.write('RIFF', 0, 'ascii');
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8X', 12, 'ascii');
+  buf[24] = (width - 1) & 0xff;
+  buf[25] = ((width - 1) >> 8) & 0xff;
+  buf[26] = ((width - 1) >> 16) & 0xff;
+  buf[27] = (height - 1) & 0xff;
+  buf[28] = ((height - 1) >> 8) & 0xff;
+  buf[29] = ((height - 1) >> 16) & 0xff;
+  return buf;
+}
+
+function webpVp8l(width, height) {
+  const buf = Buffer.alloc(25);
+  buf.write('RIFF', 0, 'ascii');
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8L', 12, 'ascii');
+  buf[20] = 0x2f;
+  const bits = (width - 1) | ((height - 1) << 14);
+  buf[21] = bits & 0xff;
+  buf[22] = (bits >> 8) & 0xff;
+  buf[23] = (bits >> 16) & 0xff;
+  buf[24] = (bits >> 24) & 0xff;
+  return buf;
+}
+
+check('parseImageDimensions reads PNG/JPEG/WebP headers (B8)', () => {
+  assert.deepEqual(parseImageDimensions(pngHeader(600, 900)), { width: 600, height: 900, type: 'png' });
+  assert.deepEqual(parseImageDimensions(jpegHeader(1920, 1080)), { width: 1920, height: 1080, type: 'jpeg' });
+  assert.deepEqual(parseImageDimensions(webpVp8x(800, 600)), { width: 800, height: 600, type: 'webp' });
+  assert.deepEqual(parseImageDimensions(webpVp8l(320, 240)), { width: 320, height: 240, type: 'webp' });
+  assert.equal(parseImageDimensions(Buffer.from('<html>nope</html>')), null);
+  assert.equal(parseImageDimensions(Buffer.from([0x89, 0x50, 0x4e, 0x47])), null);
+});
+
+check('imageWithinDimensionCap rejects decoder bombs and non-images (B8)', () => {
+  assert.equal(imageWithinDimensionCap(pngHeader(600, 900)), true);
+  assert.equal(imageWithinDimensionCap(jpegHeader(8192, 8192)), false); // 67MP > 64MP
+  assert.equal(imageWithinDimensionCap(pngHeader(8193, 10)), false); // per-side cap
+  assert.equal(imageWithinDimensionCap(pngHeader(100000, 100000)), false);
+  assert.equal(imageWithinDimensionCap(webpVp8x(16384, 16384)), false);
+  assert.equal(imageWithinDimensionCap(Buffer.from('MZ not an image at all')), false);
+  assert.equal(
+    imageWithinDimensionCap(Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 32, 32])),
+    false,
+    'ico excluded from library covers'
+  );
+});
+
+check('coverMissKey derivation matches fetcher + prune (B14)', () => {
+  assert.equal(coverMissKey('Some Game (USA)', 'game'), 'game:some game');
+  assert.equal(coverMissKey('  Movie   Title ', 'movie'), 'movie:movie title');
+  assert.equal(coverMissKey('x', 'game'), null);
+  assert.equal(coverMissKey(42, 'game'), null);
+  assert.equal(coverMissKey('Game', undefined), 'game:game');
+});
+
 /* --- planWebCoverFetch / gates --- */
 
 check('planWebCoverFetch upgrades http and skips private hosts without network', () => {
@@ -177,8 +262,9 @@ check('webCoverNeedsFetch honors cover presence and the 30-day negative cache', 
 /* --- fetchWebCover orchestration --- */
 
 const pngBytes = (n) => {
+  // Valid PNG signature + IHDR (600x900) so dimension parsing passes.
   const b = Buffer.alloc(n, 1);
-  b[0] = 0x89; b[1] = 0x50; b[2] = 0x4e; b[3] = 0x47;
+  pngHeader(600, 900).copy(b, 0, 0, Math.min(33, n));
   return b;
 };
 
@@ -223,6 +309,22 @@ await checkAsync('fetchWebCover skips bad-magic and tiny candidates, caps attemp
     'https://example.com/b.png',
     'https://example.com/c.png',
   ]);
+});
+
+await checkAsync('fetchWebCover rejects dimension-bomb candidates (B8)', async () => {
+  const deps = {
+    fetchHtml: async () => ({
+      html: '<meta property="og:image" content="/bomb.png"><link rel="icon" href="/ok.png">',
+      finalUrl: 'https://example.com/',
+    }),
+    fetchImageBytes: async (url) =>
+      url.endsWith('/bomb.png')
+        ? Buffer.concat([pngHeader(100000, 100000), Buffer.alloc(500, 1)])
+        : pngBytes(500),
+    storeCover: () => '/cache/ok.png',
+  };
+  const res = await fetchWebCover('https://example.com/', deps);
+  assert.deepEqual(res, { coverPath: '/cache/ok.png' });
 });
 
 await checkAsync('fetchWebCover returns none for private hosts without network calls', async () => {

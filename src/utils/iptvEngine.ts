@@ -6,6 +6,29 @@ function isHlsUrl(url: string): boolean {
 }
 
 /**
+ * hls.js feature lockdown (H4/B18): Nassau plays plain live streams.
+ * DRM, ad interstitials, content steering, subtitles/captions and
+ * metadata tracks only widen the attack surface of untrusted
+ * playlists, so they stay off. hls.js 1.7.5 has no
+ * enableContentSteering flag: steering is disabled by withholding
+ * its controller — mergeConfig spreads user config over defaults,
+ * so an explicit undefined replaces the default controller class
+ * with a falsy value and the controller is never instantiated (a
+ * manifest CONTENT-STEERING tag then triggers no steering fetches
+ * and no pathway switching).
+ */
+export const HLS_FEATURE_LOCKDOWN = {
+  contentSteeringController: undefined,
+  emeEnabled: false,
+  enableInterstitialPlayback: false,
+  enableWebVTT: false,
+  enableCEA708Captions: false,
+  enableID3MetadataCues: false,
+  enableEmsgMetadataCues: false,
+  enableEmsgKLVMetadata: false,
+} as const;
+
+/**
  * Attach a stream to a <video> element for playback. HLS goes through
  * hls.js (direct fetch — CORS-blocked streams fail, by design); other
  * formats use the native src. Returns a cleanup function.
@@ -38,17 +61,7 @@ export function attachStream(
       capLevelToPlayerSize: true,
       startLevel: options.lowestQuality ? 0 : -1,
       maxBufferLength: options.lowestQuality ? 10 : 30,
-      // Feature lockdown (H4): Nassau plays plain live streams. DRM,
-      // ad interstitials, content steering, subtitles/captions and
-      // metadata tracks only widen the attack surface of untrusted
-      // playlists, so they stay off.
-      emeEnabled: false,
-      enableInterstitialPlayback: false,
-      enableWebVTT: false,
-      enableCEA708Captions: false,
-      enableID3MetadataCues: false,
-      enableEmsgMetadataCues: false,
-      enableEmsgKLVMetadata: false,
+      ...HLS_FEATURE_LOCKDOWN,
       // Every sub-resource (variant playlists, segments, keys) is
       // policy-checked before it loads; the main process re-checks
       // at the session level as the authoritative guard.

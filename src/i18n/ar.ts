@@ -460,6 +460,7 @@ export const ar: Record<string, string> = {
   'settings.clearCovers': 'مسح ذاكرة الأغلفة',
   'settings.clearExtracted': 'مسح ROM المستخرجة',
   'settings.clearHealth': 'مسح نتائج الفحص',
+  'settings.clearAchievements': 'مسح ذاكرة الإنجازات',
   'settings.clearBrowserCache': 'مسح ذاكرة المتصفح وملفات تعريف الارتباط',
   'settings.cleared': 'تم المسح.',
   'settings.checkUpdates': 'التحقق من التحديثات',

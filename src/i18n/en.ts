@@ -485,6 +485,7 @@ export const en: Record<string, string> = {
   'settings.clearCovers': 'Clear cover cache',
   'settings.clearExtracted': 'Clear extracted ROMs',
   'settings.clearHealth': 'Clear channel check results',
+  'settings.clearAchievements': 'Clear achievements cache',
   'settings.clearBrowserCache': 'Clear browser cache & cookies',
   'settings.cleared': 'Cleared.',
   'settings.checkUpdates': 'Check for updates',

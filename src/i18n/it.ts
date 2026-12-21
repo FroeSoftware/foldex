@@ -460,6 +460,7 @@ export const it: Record<string, string> = {
   'settings.clearCovers': 'Cancella cache copertine',
   'settings.clearExtracted': 'Cancella ROM estratte',
   'settings.clearHealth': 'Cancella risultati dei controlli',
+  'settings.clearAchievements': 'Cancella cache degli obiettivi',
   'settings.clearBrowserCache': 'Cancella cache e cookie del browser',
   'settings.cleared': 'Cancellato.',
   'settings.checkUpdates': 'Controlla aggiornamenti',

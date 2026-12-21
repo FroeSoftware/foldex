@@ -460,6 +460,7 @@ export const ja: Record<string, string> = {
   'settings.clearCovers': 'カバーキャッシュを削除',
   'settings.clearExtracted': '展開済み ROM を削除',
   'settings.clearHealth': 'チェック結果を削除',
+  'settings.clearAchievements': '実績キャッシュを削除',
   'settings.clearBrowserCache': 'ブラウザキャッシュと Cookie を削除',
   'settings.cleared': '削除しました。',
   'settings.checkUpdates': 'アップデートを確認',

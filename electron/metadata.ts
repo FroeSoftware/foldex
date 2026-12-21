@@ -10,7 +10,7 @@ import {
   writePrivateFileSync,
   type HostResolver,
 } from './security';
-import { sniffImageType, webCoverExtension } from './webCover';
+import { imageWithinDimensionCap, sniffImageType, webCoverExtension } from './webCover';
 import {
   parseProtonDbSummary,
   parseSteamAppDetails,
@@ -98,6 +98,8 @@ async function cacheArtImage(url: string | undefined, appId: string, kind: 'fana
     const bytes = await readBufferWithCap(res, MAX_IMAGE_RESPONSE_BYTES, 'Metadata art');
     const type = sniffImageType(bytes);
     if (!type || type === 'ico') return undefined;
+    // Decoder-bomb guard (B8): dimensions must parse and fit caps.
+    if (!imageWithinDimensionCap(bytes)) return undefined;
     const filePath = path.join(
       app.getPath('userData'),
       'cover-cache',

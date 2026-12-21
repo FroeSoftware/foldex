@@ -460,6 +460,7 @@ export const es: Record<string, string> = {
   'settings.clearCovers': 'Borrar caché de portadas',
   'settings.clearExtracted': 'Borrar ROM extraídas',
   'settings.clearHealth': 'Borrar resultados de comprobación',
+  'settings.clearAchievements': 'Borrar caché de logros',
   'settings.clearBrowserCache': 'Borrar caché y cookies del navegador',
   'settings.cleared': 'Borrado.',
   'settings.checkUpdates': 'Buscar actualizaciones',

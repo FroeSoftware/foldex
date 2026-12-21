@@ -22,6 +22,24 @@ import { parseHttpUrl, urlHostIsPrivateOrLocal } from './security';
 /** A bookmark with no cover is not re-checked for 30 days. */
 export const WEB_COVER_MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Negative-cache key for library cover misses:
+ * `${sourceType}:${cleanTitle.toLowerCase()}` where cleanTitle has
+ * parentheticals removed and whitespace collapsed. Shared by the
+ * fetcher and the delete-cascade prune (B14) so they always agree;
+ * returns null for titles too short to look up.
+ */
+export function coverMissKey(title: unknown, sourceType: unknown): string | null {
+  if (typeof title !== 'string') return null;
+  const cleanTitle = title
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleanTitle.length < 2) return null;
+  const type = typeof sourceType === 'string' && sourceType ? sourceType : 'game';
+  return `${type}:${cleanTitle.toLowerCase()}`;
+}
+
 /** HTML is only scanned for <head> metadata; stop reading past this. */
 export const MAX_WEB_COVER_HTML_BYTES = 512 * 1024;
 
@@ -63,6 +81,141 @@ export function sniffImageType(bytes: Uint8Array): WebCoverImageType | null {
     return 'webp';
   }
   return null;
+}
+
+/* --- Image dimension caps (audit B8) ---
+ * Magic bytes alone don't stop decoder bombs: a tiny file can declare
+ * gigapixel dimensions. Parse the header dimensions (PNG IHDR, JPEG
+ * SOF, WebP VP8/VP8L/VP8X, GIF, ICO) and refuse anything over
+ * 8192px per side or 64 megapixels before bytes reach the cache. */
+
+export const MAX_IMAGE_DIMENSION_PX = 8192;
+export const MAX_IMAGE_PIXELS = 64_000_000;
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+  type: WebCoverImageType;
+}
+
+function pngDimensions(bytes: Uint8Array): ImageDimensions | null {
+  if (bytes.length < 24) return null;
+  // First chunk must be IHDR; width/height are big-endian u32 at 16/20.
+  if (
+    bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52
+  ) {
+    return null;
+  }
+  const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  return width > 0 && height > 0 ? { width, height, type: 'png' } : null;
+}
+
+function jpegDimensions(bytes: Uint8Array): ImageDimensions | null {
+  // Walk marker segments until a Start-Of-Frame (C0-CF except C4/C8/CC).
+  let pos = 2; // past SOI (FF D8)
+  while (pos + 4 <= bytes.length) {
+    if (bytes[pos] !== 0xff) return null;
+    let marker = bytes[pos + 1];
+    // Skip padding FF bytes.
+    while (marker === 0xff && pos + 2 < bytes.length) {
+      pos += 1;
+      marker = bytes[pos + 1];
+    }
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      pos += 2; // standalone markers carry no segment
+      continue;
+    }
+    if (marker === 0xd9 || marker === 0xda) return null; // EOI/SOS before SOF
+    const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
+    if (segLen < 2 || pos + 2 + segLen > bytes.length + 2) {
+      // Segment may run past a truncated prefix; SOF is what we need.
+      if (!(marker >= 0xc0 && marker <= 0xcf)) return null;
+    }
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (pos + 9 > bytes.length) return null;
+      const height = (bytes[pos + 5] << 8) | bytes[pos + 6];
+      const width = (bytes[pos + 7] << 8) | bytes[pos + 8];
+      return width > 0 && height > 0 ? { width, height, type: 'jpeg' } : null;
+    }
+    if (segLen < 2) return null;
+    pos += 2 + segLen;
+  }
+  return null;
+}
+
+function webpDimensions(bytes: Uint8Array): ImageDimensions | null {
+  if (bytes.length < 21) return null;
+  const fourcc = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  if (fourcc === 'VP8X') {
+    if (bytes.length < 30) return null;
+    const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+    const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+    return { width, height, type: 'webp' };
+  }
+  if (fourcc === 'VP8L') {
+    if (bytes.length < 25 || bytes[20] !== 0x2f) return null;
+    const bits =
+      bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+    const width = 1 + (bits & 0x3fff);
+    const height = 1 + ((bits >>> 14) & 0x3fff);
+    return { width, height, type: 'webp' };
+  }
+  if (fourcc === 'VP8 ') {
+    // Lossy: 3-byte frame tag, 9D 01 2A start code, then 14-bit dims.
+    if (bytes.length < 30) return null;
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+    const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+    return width > 0 && height > 0 ? { width, height, type: 'webp' } : null;
+  }
+  return null;
+}
+
+/** Header dimensions for a sniffed image, or null when unparseable. */
+export function parseImageDimensions(bytes: Uint8Array): ImageDimensions | null {
+  const type = sniffImageType(bytes);
+  if (!type) return null;
+  switch (type) {
+    case 'png':
+      return pngDimensions(bytes);
+    case 'jpeg':
+      return jpegDimensions(bytes);
+    case 'webp':
+      return webpDimensions(bytes);
+    case 'gif': {
+      if (bytes.length < 10) return null;
+      const width = bytes[6] | (bytes[7] << 8);
+      const height = bytes[8] | (bytes[9] << 8);
+      return width > 0 && height > 0 ? { width, height, type } : null;
+    }
+    case 'ico': {
+      if (bytes.length < 8) return null;
+      const width = bytes[6] === 0 ? 256 : bytes[6];
+      const height = bytes[7] === 0 ? 256 : bytes[7];
+      return { width, height, type };
+    }
+  }
+}
+
+/**
+ * Whether image bytes may enter a cache: recognized type (ICO
+ * excluded — cover art is never an icon), parseable dimensions, and
+ * within the per-side / total-pixel caps. Unparseable headers are
+ * refused rather than trusted (audit B8).
+ */
+export function imageWithinDimensionCap(bytes: Uint8Array): boolean {
+  const dims = parseImageDimensions(bytes);
+  if (!dims || dims.type === 'ico') return false;
+  return dimensionsWithinCaps(dims);
+}
+
+/** Per-side + total-pixel caps on already-parsed dimensions. */
+export function dimensionsWithinCaps(dims: ImageDimensions): boolean {
+  if (dims.width > MAX_IMAGE_DIMENSION_PX || dims.height > MAX_IMAGE_DIMENSION_PX) {
+    return false;
+  }
+  return dims.width * dims.height <= MAX_IMAGE_PIXELS;
 }
 
 /**
@@ -284,6 +437,10 @@ export async function fetchWebCover(
     if (!bytes || bytes.length < MIN_WEB_COVER_IMAGE_BYTES) continue;
     const type = sniffImageType(bytes);
     if (!type) continue;
+    // Decoder-bomb guard (B8): header dimensions must parse and fit
+    // the caps. ICO stays allowed here — favicons are legit covers.
+    const dims = parseImageDimensions(bytes);
+    if (!dims || !dimensionsWithinCaps(dims)) continue;
     try {
       return { coverPath: deps.storeCover(bytes, type) };
     } catch {

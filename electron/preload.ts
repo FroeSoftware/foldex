@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('nassau', {
     extractedPaths: string[];
     protonItemIds: string[];
     healthUrls: string[];
+    coverMissItems?: { title: string; sourceType: string }[];
   }) => ipcRenderer.invoke('nassau:delete-cached-data', payload),
   clearData: (kind: string) => ipcRenderer.invoke('nassau:clear-data', kind),
   setIconVariant: (variant: string) => ipcRenderer.invoke('nassau:set-icon-variant', variant),

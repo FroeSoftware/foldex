@@ -460,6 +460,7 @@ export const zh: Record<string, string> = {
   'settings.clearCovers': '清除封面缓存',
   'settings.clearExtracted': '清除已解压 ROM',
   'settings.clearHealth': '清除检查结果',
+  'settings.clearAchievements': '清除成就缓存',
   'settings.clearBrowserCache': '清除浏览器缓存和 Cookie',
   'settings.cleared': '已清除。',
   'settings.checkUpdates': '检查更新',

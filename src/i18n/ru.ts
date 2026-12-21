@@ -460,6 +460,7 @@ export const ru: Record<string, string> = {
   'settings.clearCovers': 'Очистить кэш обложек',
   'settings.clearExtracted': 'Удалить распакованные ROM',
   'settings.clearHealth': 'Удалить результаты проверок',
+  'settings.clearAchievements': 'Удалить кэш достижений',
   'settings.clearBrowserCache': 'Очистить кэш и cookies браузера',
   'settings.cleared': 'Удалено.',
   'settings.checkUpdates': 'Проверить обновления',

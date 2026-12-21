@@ -1554,6 +1554,15 @@ export const App: React.FC = () => {
       const extractedPaths: string[] = [];
       const protonItemIds: string[] = [];
       const healthUrls: string[] = [];
+      const coverMissItems: { title: string; sourceType: string }[] = [];
+      // Metadata art files still referenced by remaining items must
+      // survive the cascade (shared cache files).
+      const remainingCoverPaths = new Set<string>();
+      for (const item of remaining) {
+        if (item.coverImage) remainingCoverPaths.add(item.coverImage);
+        if (item.metadata?.fanartUrl) remainingCoverPaths.add(item.metadata.fanartUrl);
+        if (item.metadata?.logoUrl) remainingCoverPaths.add(item.metadata.logoUrl);
+      }
       for (const item of deleted) {
         if (
           item.sourceType === 'channel' &&
@@ -1563,7 +1572,17 @@ export const App: React.FC = () => {
           snapshotKeys.push(snapshotKeyForUrl(item.streamUrl));
           healthUrls.push(item.streamUrl);
         }
-        if (item.coverImage) coverPaths.push(item.coverImage);
+        if (item.coverImage && !remainingCoverPaths.has(item.coverImage)) {
+          coverPaths.push(item.coverImage);
+        }
+        // Metadata fanart/logo are cover-cache files too (B14):
+        // cascade them with the cover instead of orphaning them.
+        for (const artPath of [item.metadata?.fanartUrl, item.metadata?.logoUrl]) {
+          if (artPath && artPath.startsWith('/') && !remainingCoverPaths.has(artPath)) {
+            coverPaths.push(artPath);
+          }
+        }
+        coverMissItems.push({ title: item.title, sourceType: item.sourceType });
         if (item.targetPath) extractedPaths.push(item.targetPath);
         if (item.sourceType === 'exe') protonItemIds.push(item.id);
       }
@@ -1580,6 +1599,7 @@ export const App: React.FC = () => {
         extractedPaths,
         protonItemIds,
         healthUrls,
+        coverMissItems,
       });
     },
     [persistHealth]
@@ -1970,6 +1990,11 @@ export const App: React.FC = () => {
         .map((i) => snapshotKeyForUrl(i.streamUrl as string));
       const coverPaths = [
         ...state.items.map((i) => i.coverImage),
+        // Metadata fanart/logo are cover-cache files referenced by
+        // detail pages (B14): keep them, or cleanup deletes art
+        // that never refetches.
+        ...state.items.map((i) => i.metadata?.fanartUrl),
+        ...state.items.map((i) => i.metadata?.logoUrl),
         ...state.subsections.map((s) => s.coverImage),
         // Web-bookmark covers live in the same cache; keep referenced ones.
         ...(state.webBookmarks ?? []).map((b) => b.coverPath),

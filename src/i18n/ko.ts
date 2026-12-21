@@ -460,6 +460,7 @@ export const ko: Record<string, string> = {
   'settings.clearCovers': '커버 캐시 지우기',
   'settings.clearExtracted': '압축 해제된 ROM 지우기',
   'settings.clearHealth': '검사 결과 지우기',
+  'settings.clearAchievements': '업적 캐시 지우기',
   'settings.clearBrowserCache': '브라우저 캐시 및 쿠키 지우기',
   'settings.cleared': '지웠습니다.',
   'settings.checkUpdates': '업데이트 확인',

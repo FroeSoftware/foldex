@@ -61,6 +61,7 @@ import {
 import { findUnprovenancedChanges } from '../electron/stateProvenance.ts';
 import { parseM3u } from '../src/utils/m3u.ts';
 import { MAX_PROBES_PER_HOST } from '../src/utils/iptvHealth.ts';
+import { HLS_FEATURE_LOCKDOWN } from '../src/utils/iptvEngine.ts';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -456,6 +457,59 @@ await check('extract cache hit re-verifies CRC and re-extracts tampered files (L
 
 await check('per-host probe cap is 2', () => {
   assert.equal(MAX_PROBES_PER_HOST, 2);
+});
+
+await check('HLS content steering is disabled in the lockdown config (B18)', () => {
+  // hls.js 1.7.5 has no enableContentSteering flag; steering is off
+  // because the controller class is withheld. mergeConfig spreads
+  // user config over defaults, so explicit undefined wins.
+  assert.ok('contentSteeringController' in HLS_FEATURE_LOCKDOWN);
+  assert.equal(HLS_FEATURE_LOCKDOWN.contentSteeringController, undefined);
+  const fakeDefault = { contentSteeringController: class Steering {} };
+  const merged = { ...fakeDefault, ...HLS_FEATURE_LOCKDOWN };
+  assert.equal(merged.contentSteeringController, undefined);
+  assert.equal(HLS_FEATURE_LOCKDOWN.emeEnabled, false);
+  assert.equal(HLS_FEATURE_LOCKDOWN.enableInterstitialPlayback, false);
+});
+
+await check('main-process wiring: media headers, manual gate, snapshot + disk caps', () => {
+  const main = fs.readFileSync(path.join(process.cwd(), 'electron/main.ts'), 'utf-8');
+  // A9: both media response paths spread the hardening headers.
+  assert.ok((main.match(/\.\.\.MEDIA_RESPONSE_HEADERS/g) ?? []).length >= 2);
+  // L-2/A8: manual window gates navigation + devTools + PDF size.
+  assert.ok(main.includes('manualNavigationAllowed(url, currentManualFileUrl)'));
+  assert.ok(main.includes('devTools: !app.isPackaged'));
+  assert.ok(main.includes('stat.size > MAX_MANUAL_PDF_BYTES'));
+  // L-8: snapshot save + get verify JPEG magic; get is size-capped.
+  assert.ok((main.match(/hasJpegMagic\(/g) ?? []).length >= 2);
+  assert.ok(main.includes('readFileWithinCapSync(filePath, MAX_SNAPSHOT_BYTES)'));
+  // B13: every disk JSON/cache load goes through a capped reader.
+  for (const needle of [
+    'readTextFileWithinCapSync(statePath, MAX_STATE_FILE_BYTES)',
+    'readTextFileWithinCapSync(healthPath, MAX_SMALL_JSON_FILE_BYTES)',
+    'readTextFileWithinCapSync(trustFilePath(), MAX_SMALL_JSON_FILE_BYTES)',
+    'readTextFileWithinCapSync(cachePath, MAX_CATALOG_CACHE_BYTES)',
+    'readTextFileWithinCapSync(metaPath, MAX_SMALL_JSON_FILE_BYTES)',
+  ]) {
+    assert.ok(main.includes(needle), needle);
+  }
+  // B14: achievements clear kind + key-removal wipe + miss pruning.
+  assert.ok(main.includes("case 'achievements':"));
+  assert.ok(main.includes('clearAchievementsCache()'));
+  assert.ok(main.includes('pruneCoverMisses(items)'));
+});
+
+await check('renderer keep-list + cascade include metadata art (B14)', () => {
+  const app = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.ok(app.includes('i.metadata?.fanartUrl'));
+  assert.ok(app.includes('i.metadata?.logoUrl'));
+  assert.ok(app.includes('item.metadata?.fanartUrl'));
+  assert.ok(app.includes('coverMissItems'));
+  const settings = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/SettingsModal.tsx'),
+    'utf-8'
+  );
+  assert.ok(settings.includes("'achievements'"));
 });
 
 /* --- Deep-audit fixes (H1-H4, M-series, L-series) --- */

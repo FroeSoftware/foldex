@@ -230,7 +230,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   const handleClearData = async (
-    kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+    kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'achievements' | 'browser-cache'
   ) => {
     const res = await window.nassau?.clearData(kind);
     if (res?.ok) setClearedKind(kind);
@@ -790,6 +790,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ['covers', 'settings.clearCovers'],
                       ['extracted', 'settings.clearExtracted'],
                       ['health', 'settings.clearHealth'],
+                      ['achievements', 'settings.clearAchievements'],
                       ['browser-cache', 'settings.clearBrowserCache'],
                     ] as const
                   ).map(([kind, labelKey]) => (
