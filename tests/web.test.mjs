@@ -1,6 +1,6 @@
 // Logic tests for electron/webBookmarks.ts + web state validation — run via npm test.
 import assert from 'node:assert';
-import { partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
+import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from '../electron/downloads.ts';
 import { validateState } from '../electron/stateValidation.ts';
 
@@ -140,6 +140,18 @@ check('uniqueDownloadPath suffixes collisions and never overwrites', () => {
   assert.equal(uniqueDownloadPath(dir, 'README', (p) => p.endsWith('README')), `${dir}/README (1)`);
   // Traversal in the raw name cannot escape the folder.
   assert.equal(uniqueDownloadPath(dir, '../../etc/passwd', () => false), `${dir}/passwd`);
+});
+
+check('chromeUserAgent is a version-true desktop Chrome UA with no app token', () => {
+  const ua = chromeUserAgent('156.0.8078.159');
+  assert.equal(
+    ua,
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.159 Safari/537.36'
+  );
+  assert.ok(!ua.includes('nassau') && !ua.includes('Electron'));
+  // Malformed or missing runtime versions fall back, never inject.
+  assert.ok(chromeUserAgent(undefined).includes('Chrome/140.0.0.0'));
+  assert.ok(chromeUserAgent('156; evil').includes('Chrome/140.0.0.0'));
 });
 
 console.log(`web: ${passed} checks passed`);

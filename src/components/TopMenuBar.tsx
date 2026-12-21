@@ -9,6 +9,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Tv,
   Volume2,
   X,
@@ -28,6 +29,9 @@ interface TopMenuBarProps {
   onOpenSettings: (tab: 'display' | 'audio' | 'about') => void;
   /** Enter TV mode (10-foot UI). Primary entry: TV button by Settings. */
   onEnterTvMode: () => void;
+  /** Phone remote on/off; the Remote button sits left of the TV button. */
+  remoteEnabled: boolean;
+  onOpenRemote: () => void;
   /** Reports dropdown open state so the web view can yield the screen. */
   onMenuOpenChange?: (open: boolean) => void;
   onAddItem: () => void;
@@ -56,6 +60,8 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   onToggleBadges,
   onOpenSettings,
   onEnterTvMode,
+  remoteEnabled,
+  onOpenRemote,
   onMenuOpenChange,
   onAddItem,
   onAddSubsection,
@@ -322,6 +328,17 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          className={`icon-pill-btn remote-btn ${remoteEnabled ? 'is-on' : ''}`}
+          onClick={onOpenRemote}
+          title={t('menu.phoneRemote')}
+          aria-label={t('menu.phoneRemote')}
+          aria-pressed={remoteEnabled}
+        >
+          <Smartphone size={16} />
+        </button>
 
         <button
           type="button"

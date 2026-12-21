@@ -43,6 +43,7 @@ export const en: Record<string, string> = {
   'menu.searchLabel': 'Search library',
   'menu.clearSearch': 'Clear search',
   'menu.openSettings': 'Open Settings',
+  'menu.phoneRemote': "Phone remote",
   'menu.mainMenu': 'Main Menu',
 
   /* Sidebar */
@@ -559,17 +560,17 @@ export const en: Record<string, string> = {
 
   'tv.systemNoneDetected': "None detected",
 
-  'tv.systemMouseInApp': "In-app pointer only",
 
   'tv.systemChecking': "Checking…",
   'tv.systemBackendPortal': "Wayland portal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "TV mode only · hands off to games",
+  'tv.systemScope': "Desktop and TV mode · hands off to games",
   'tv.systemHandedOff': "Handed off to game — phone quiet except Home",
   'tv.remoteConnected': "Phone connected",
   'tv.remoteReady': "Remote ready",
   'tv.connectTitle': "Connect Your Phone",
+  'remote.turnOff': "Turn off remote",
   'tv.connectHint': "Scan the QR code, or open the address on your phone and type the code.",
   'tv.connectContinue': "Continue",
   'tv.connectStarting': "Starting the remote…",
@@ -593,6 +594,5 @@ export const en: Record<string, string> = {
   'tv.connectLocked': "Too many tries — press New code.",
   'tv.connectExpired': "This code expired — press New code.",
   'tv.connectClosed': "Pairing is closed. Choose Pair phone to open it.",
-  'settings.tvRemotePairClosed': "Pairing opens in TV mode. Open TV mode, then choose Connect a Phone.",
-  'settings.tvRemoteOpenTvMode': "Open TV mode",
+  'settings.tvRemotePairClosed': "Pairing opens from the Remote button in the top bar, or in TV mode.",
 };

@@ -40,6 +40,7 @@ export const pt: Record<string, string> = {
   "menu.searchLabel": "Buscar na biblioteca",
   "menu.clearSearch": "Limpar busca",
   "menu.openSettings": "Abrir configurações",
+  'menu.phoneRemote': "Controle do celular",
   "menu.mainMenu": "Menu principal",
   "sidebar.quickMenu": "Menu rápido",
   "sidebar.addTab": "Adicionar nova aba",
@@ -534,17 +535,17 @@ export const pt: Record<string, string> = {
 
   'tv.systemNoneDetected': "Nenhum detectado",
 
-  'tv.systemMouseInApp': "Apenas ponteiro no app",
 
   'tv.systemChecking': "Verificando…",
   'tv.systemBackendPortal': "Portal Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Só no modo TV · entrega o controlo aos jogos",
+  'tv.systemScope': "Modo desktop e TV · cede aos jogos",
   'tv.systemHandedOff': "Controlo entregue ao jogo — telemóvel silencioso exceto Início",
   'tv.remoteConnected': "Telemóvel ligado",
   'tv.remoteReady': "Controlo pronto",
   'tv.connectTitle': "Ligue o telemóvel",
+  'remote.turnOff': "Desativar o controle",
   'tv.connectHint': "Digitalize o código QR, ou abra o endereço no telemóvel e escreva o código.",
   'tv.connectContinue': "Continuar",
   'tv.connectStarting': "A iniciar o controlo…",
@@ -568,6 +569,5 @@ export const pt: Record<string, string> = {
   'tv.connectLocked': "Demasiadas tentativas — prima «Novo código».",
   'tv.connectExpired': "Este código expirou — prima «Novo código».",
   'tv.connectClosed': "O emparelhamento está fechado. Escolha «Emparelhar telemóvel» para o abrir.",
-  'settings.tvRemotePairClosed': "O emparelhamento abre no modo TV. Abra o modo TV e escolha «Ligar um telemóvel».",
-  'settings.tvRemoteOpenTvMode': "Abrir modo TV",
+  'settings.tvRemotePairClosed': "O pareamento abre pelo botão Controle na barra superior, ou no modo TV.",
 };

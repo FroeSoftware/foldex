@@ -68,6 +68,8 @@ interface SettingsModalProps {
   onTvRemoteSetEnabled: (enabled: boolean) => void;
   onTvRemoteRefreshPairing: () => void;
   onTvRemoteRevoke: (deviceId: string) => void;
+  /** Close Settings and open the top-bar remote popup (pairing). */
+  onOpenRemotePopup: () => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -115,6 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTvRemoteSetEnabled,
   onTvRemoteRefreshPairing,
   onTvRemoteRevoke,
+  onOpenRemotePopup,
 }) => {
   const t = useT();
   const [clearedKind, setClearedKind] = useState<string | null>(null);
@@ -1015,9 +1018,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           className="ubuntu-btn primary"
-                          onClick={() => onUpdateDisplay({ tvMode: true })}
+                          onClick={onOpenRemotePopup}
                         >
-                          {t('settings.tvRemoteOpenTvMode')}
+                          {t('menu.phoneRemote')}
                         </button>
                       </div>
                     </div>

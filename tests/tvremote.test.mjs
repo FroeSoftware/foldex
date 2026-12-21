@@ -191,6 +191,8 @@ check('remote page: SVG icons, options button, no emoji-prone glyphs', () => {
   assert.match(REMOTE_PAGE_HTML, /type: 'pointer-scroll'/);
   assert.match(REMOTE_PAGE_HTML, /button: 'right'/);
   assert.match(REMOTE_PAGE_HTML, /button: 'left'/);
+  // Trackpad is TV-mode only: the page disables it from public state.
+  assert.match(REMOTE_PAGE_HTML, /tpBtn\.disabled = !state\.trackpad/);
 });
 
 check('state validation keeps hashed devices and drops malformed ones', () => {
@@ -225,7 +227,7 @@ await checkAsync('server: unpaired clients are rejected, paired clients control'
   const commands = [];
   const server = new TvRemoteServer({
     onCommand: (c) => commands.push(c),
-    getPublicState: () => ({ nowPlaying: 'Test Channel', playing: true, volume: 0.5, muted: false, fullscreen: false, view: 'player' }),
+    getPublicState: () => ({ nowPlaying: 'Test Channel', playing: true, volume: 0.5, muted: false, fullscreen: false, view: 'player', trackpad: true }),
     onDevicesChanged: () => {},
   });
   assert.equal(server.running, false);

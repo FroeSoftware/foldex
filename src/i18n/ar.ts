@@ -40,6 +40,7 @@ export const ar: Record<string, string> = {
   "menu.searchLabel": "البحث في المكتبة",
   "menu.clearSearch": "مسح البحث",
   "menu.openSettings": "فتح الإعدادات",
+  'menu.phoneRemote': "ريموت الهاتف",
   "menu.mainMenu": "القائمة الرئيسية",
   "sidebar.quickMenu": "القائمة السريعة",
   "sidebar.addTab": "إضافة علامة تبويب جديدة",
@@ -534,17 +535,17 @@ export const ar: Record<string, string> = {
 
   'tv.systemNoneDetected': "لم يتم اكتشاف أي",
 
-  'tv.systemMouseInApp': "مؤشر داخل التطبيق فقط",
 
   'tv.systemChecking': "جارٍ التحقق…",
   'tv.systemBackendPortal': "بوابة Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "وضع التلفاز فقط · يترك التحكم للألعاب",
+  'tv.systemScope': "وضع سطح المكتب والتلفزيون · يتنازل للألعاب",
   'tv.systemHandedOff': "التحكم للعبة — الهاتف صامت عدا الرئيسية",
   'tv.remoteConnected': "الهاتف متصل",
   'tv.remoteReady': "التحكم جاهز",
   'tv.connectTitle': "صل هاتفك",
+  'remote.turnOff': "إيقاف الريموت",
   'tv.connectHint': "امسح رمز QR، أو افتح العنوان على هاتفك واكتب الرمز.",
   'tv.connectContinue': "متابعة",
   'tv.connectStarting': "جارٍ بدء التحكم…",
@@ -568,6 +569,5 @@ export const ar: Record<string, string> = {
   'tv.connectLocked': "محاولات كثيرة جدًا — اضغط «رمز جديد».",
   'tv.connectExpired': "انتهت صلاحية هذا الرمز — اضغط «رمز جديد».",
   'tv.connectClosed': "الاقتران مغلق. اختر «اقتران هاتف» لفتحه.",
-  'settings.tvRemotePairClosed': "يُفتح الاقتران في وضع التلفاز. افتح وضع التلفاز ثم اختر «توصيل هاتف».",
-  'settings.tvRemoteOpenTvMode': "فتح وضع التلفاز",
+  'settings.tvRemotePairClosed': "يُفتح الاقتران من زر الريموت في الشريط العلوي، أو في وضع التلفزيون.",
 };

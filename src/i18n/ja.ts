@@ -40,6 +40,7 @@ export const ja: Record<string, string> = {
   "menu.searchLabel": "ライブラリを検索",
   "menu.clearSearch": "検索をクリア",
   "menu.openSettings": "設定を開く",
+  'menu.phoneRemote': "スマホリモコン",
   "menu.mainMenu": "メインメニュー",
   "sidebar.quickMenu": "クイックメニュー",
   "sidebar.addTab": "新しいタブを追加",
@@ -534,17 +535,17 @@ export const ja: Record<string, string> = {
 
   'tv.systemNoneDetected': "検出なし",
 
-  'tv.systemMouseInApp': "アプリ内ポインターのみ",
 
   'tv.systemChecking': "確認中…",
   'tv.systemBackendPortal': "Wayland ポータル",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "TVモードのみ · ゲームに譲ります",
+  'tv.systemScope': "デスクトップとTVモード · ゲームに譲ります",
   'tv.systemHandedOff': "ゲームに譲渡中 — ホーム以外は静止",
   'tv.remoteConnected': "スマホ接続済み",
   'tv.remoteReady': "リモート準備完了",
   'tv.connectTitle': "スマホを接続",
+  'remote.turnOff': "リモコンをオフにする",
   'tv.connectHint': "QRコードをスキャンするか、スマホでアドレスを開いてコードを入力してください。",
   'tv.connectContinue': "続ける",
   'tv.connectStarting': "リモートを起動中…",
@@ -568,6 +569,5 @@ export const ja: Record<string, string> = {
   'tv.connectLocked': "試行回数が多すぎます。「新しいコード」を押してください。",
   'tv.connectExpired': "このコードは期限切れです。「新しいコード」を押してください。",
   'tv.connectClosed': "ペアリングは閉じています。「スマホをペアリング」を選んで開いてください。",
-  'settings.tvRemotePairClosed': "ペアリングはTVモードで開きます。TVモードを開き、「スマホを接続」を選んでください。",
-  'settings.tvRemoteOpenTvMode': "TVモードを開く",
+  'settings.tvRemotePairClosed': "ペアリングは上部バーのリモコンボタン、またはTVモードから開きます。",
 };

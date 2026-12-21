@@ -40,6 +40,7 @@ export const fr: Record<string, string> = {
   "menu.searchLabel": "Rechercher dans la bibliothèque",
   "menu.clearSearch": "Effacer la recherche",
   "menu.openSettings": "Ouvrir les paramètres",
+  'menu.phoneRemote': "Télécommande du téléphone",
   "menu.mainMenu": "Menu principal",
   "sidebar.quickMenu": "Menu rapide",
   "sidebar.addTab": "Ajouter un nouvel onglet",
@@ -534,17 +535,17 @@ export const fr: Record<string, string> = {
 
   'tv.systemNoneDetected': "Aucun détecté",
 
-  'tv.systemMouseInApp': "Pointeur dans l'app uniquement",
 
   'tv.systemChecking': "Vérification…",
   'tv.systemBackendPortal': "Portail Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Mode TV uniquement · laisse la main aux jeux",
+  'tv.systemScope': "Modes bureau et TV · laisse la main aux jeux",
   'tv.systemHandedOff': "Main laissée au jeu — téléphone silencieux sauf Accueil",
   'tv.remoteConnected': "Téléphone connecté",
   'tv.remoteReady': "Télécommande prête",
   'tv.connectTitle': "Connectez votre téléphone",
+  'remote.turnOff': "Désactiver la télécommande",
   'tv.connectHint': "Scannez le code QR, ou ouvrez l’adresse sur votre téléphone et saisissez le code.",
   'tv.connectContinue': "Continuer",
   'tv.connectStarting': "Démarrage de la télécommande…",
@@ -568,6 +569,5 @@ export const fr: Record<string, string> = {
   'tv.connectLocked': "Trop d’essais — appuyez sur « Nouveau code ».",
   'tv.connectExpired': "Ce code a expiré — appuyez sur « Nouveau code ».",
   'tv.connectClosed': "L’association est fermée. Choisissez « Associer un téléphone » pour l’ouvrir.",
-  'settings.tvRemotePairClosed': "L’association s’ouvre en mode TV. Ouvrez le mode TV, puis choisissez « Connecter un téléphone ».",
-  'settings.tvRemoteOpenTvMode': "Ouvrir le mode TV",
+  'settings.tvRemotePairClosed': "L'appairage s'ouvre depuis le bouton Télécommande dans la barre supérieure, ou en mode TV.",
 };

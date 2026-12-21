@@ -52,6 +52,8 @@ export interface RemotePublicState {
   muted: boolean;
   fullscreen: boolean;
   view: string;
+  /** Trackpad live (system mouse scope: TV mode, not handed off). */
+  trackpad: boolean;
 }
 
 // 10 minutes: the 4-digit code space is small (10,000), so the window
@@ -553,6 +555,7 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
   #trackpad { display:none; height:240px; border:1px dashed #3a3a48; border-radius:14px; background:#16161c; align-items:center; justify-content:center; color:#8b8b96; font-size:14px; touch-action:none; text-align:center; padding:16px; }
   #trackpad.on { display:flex; }
   #trackpad.holding { border-style:solid; border-color:#e95420; background:#241a14; color:#f2c9b8; }
+  #tpBtn:disabled { opacity:.35; }
   #kb { display:none; gap:8px; }
   #kb.on { display:flex; }
   #kb input { flex:1; background:#1b1b21; border:1px solid #33333f; color:#fff; border-radius:12px; padding:12px; font-size:16px; }
@@ -656,6 +659,15 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     document.getElementById('playIcon').hidden = !!state.playing;
     document.getElementById('pauseIcon').hidden = !state.playing;
     document.getElementById('playBtn').setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
+    // The trackpad moves the system mouse, which is TV-mode only:
+    // outside TV mode the button is disabled and an open trackpad
+    // closes.
+    var tpBtn = document.getElementById('tpBtn');
+    tpBtn.disabled = !state.trackpad;
+    if (!state.trackpad) {
+      document.getElementById('trackpad').className = '';
+      tpBtn.className = '';
+    }
   }
 
   function api(path, body) {

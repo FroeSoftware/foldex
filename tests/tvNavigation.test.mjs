@@ -2,7 +2,13 @@
 // run via npm test. Covers: web-view close decisions on every
 // screen switch, and options-target resolution from focus ids.
 import assert from 'node:assert';
-import { resolveOptionsTarget, shouldCloseWeb } from '../src/utils/tvNavigation.ts';
+import {
+  TV_GRID_BATCH,
+  grownGridLimit,
+  resolveOptionsTarget,
+  shouldCloseWeb,
+  shouldGrowGrid,
+} from '../src/utils/tvNavigation.ts';
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed += 1; console.log(`ok - ${name}`); };
@@ -64,6 +70,31 @@ check('options ignore stale card ids', () => {
   assert.equal(resolveOptionsTarget('item-gone', data), null);
   assert.equal(resolveOptionsTarget('sub-gone', data), null);
   assert.equal(resolveOptionsTarget('bm-gone', data), null);
+});
+
+check('grid limit grows by one batch and stops at the total', () => {
+  assert.equal(grownGridLimit(TV_GRID_BATCH, 2400), TV_GRID_BATCH * 2);
+  assert.equal(grownGridLimit(2390, 2400), 2400);
+  assert.equal(grownGridLimit(2400, 2400), 2400);
+  assert.equal(grownGridLimit(10, 5), 10);
+});
+
+check('grid growth triggers only near the rendered end', () => {
+  assert.equal(shouldGrowGrid(0, TV_GRID_BATCH), false);
+  assert.equal(shouldGrowGrid(TV_GRID_BATCH - 19, TV_GRID_BATCH), false);
+  assert.equal(shouldGrowGrid(TV_GRID_BATCH - 18, TV_GRID_BATCH), true);
+  assert.equal(shouldGrowGrid(TV_GRID_BATCH - 1, TV_GRID_BATCH), true);
+  assert.equal(shouldGrowGrid(Number.NaN, TV_GRID_BATCH), false);
+});
+
+check('repeated growth reaches every entry (reachability precondition)', () => {
+  let limit = TV_GRID_BATCH;
+  let guard = 0;
+  while (limit < 2400 && guard < 1000) {
+    limit = grownGridLimit(limit, 2400);
+    guard += 1;
+  }
+  assert.equal(limit, 2400);
 });
 
 console.log(`\n${passed} TV-navigation checks passed.`);

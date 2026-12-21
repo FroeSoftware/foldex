@@ -40,6 +40,7 @@ export const de: Record<string, string> = {
   "menu.searchLabel": "Bibliothek durchsuchen",
   "menu.clearSearch": "Suche löschen",
   "menu.openSettings": "Einstellungen öffnen",
+  'menu.phoneRemote': "Handy-Fernbedienung",
   "menu.mainMenu": "Hauptmenü",
   "sidebar.quickMenu": "Schnellmenü",
   "sidebar.addTab": "Neuen Tab hinzufügen",
@@ -534,17 +535,17 @@ export const de: Record<string, string> = {
 
   'tv.systemNoneDetected': "Keiner erkannt",
 
-  'tv.systemMouseInApp': "Nur Zeiger in der App",
 
   'tv.systemChecking': "Wird geprüft…",
   'tv.systemBackendPortal': "Wayland-Portal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Nur im TV-Modus · überlässt Spielen die Kontrolle",
+  'tv.systemScope': "Desktop- und TV-Modus · übergibt an Spiele",
   'tv.systemHandedOff': "Kontrolle an Spiel übergeben — Handy still außer Home",
   'tv.remoteConnected': "Handy verbunden",
   'tv.remoteReady': "Fernbedienung bereit",
   'tv.connectTitle': "Handy verbinden",
+  'remote.turnOff': "Fernbedienung ausschalten",
   'tv.connectHint': "Scanne den QR-Code oder öffne die Adresse auf deinem Handy und gib den Code ein.",
   'tv.connectContinue': "Weiter",
   'tv.connectStarting': "Fernbedienung startet…",
@@ -568,6 +569,5 @@ export const de: Record<string, string> = {
   'tv.connectLocked': "Zu viele Versuche — drücke „Neuer Code“.",
   'tv.connectExpired': "Dieser Code ist abgelaufen — drücke „Neuer Code“.",
   'tv.connectClosed': "Kopplung ist geschlossen. Wähle „Handy koppeln“, um sie zu öffnen.",
-  'settings.tvRemotePairClosed': "Kopplung wird im TV-Modus geöffnet. Öffne den TV-Modus und wähle dann „Handy verbinden“.",
-  'settings.tvRemoteOpenTvMode': "TV-Modus öffnen",
+  'settings.tvRemotePairClosed': "Die Kopplung öffnet sich über die Fernbedienungs-Schaltfläche in der oberen Leiste oder im TV-Modus.",
 };

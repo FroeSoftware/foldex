@@ -40,6 +40,7 @@ export const es: Record<string, string> = {
   "menu.searchLabel": "Buscar en la biblioteca",
   "menu.clearSearch": "Borrar búsqueda",
   "menu.openSettings": "Abrir ajustes",
+  'menu.phoneRemote': "Mando del teléfono",
   "menu.mainMenu": "Menú principal",
   "sidebar.quickMenu": "Menú rápido",
   "sidebar.addTab": "Añadir pestaña nueva",
@@ -534,17 +535,17 @@ export const es: Record<string, string> = {
 
   'tv.systemNoneDetected': "Ninguno detectado",
 
-  'tv.systemMouseInApp': "Solo puntero en la app",
 
   'tv.systemChecking': "Comprobando…",
   'tv.systemBackendPortal': "Portal Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Solo en modo TV · cede el control a los juegos",
+  'tv.systemScope': "Modo escritorio y TV · cede el control a los juegos",
   'tv.systemHandedOff': "Control cedido al juego — teléfono en silencio salvo Inicio",
   'tv.remoteConnected': "Teléfono conectado",
   'tv.remoteReady': "Control listo",
   'tv.connectTitle': "Conecta tu teléfono",
+  'remote.turnOff': "Desactivar el mando",
   'tv.connectHint': "Escanea el código QR, o abre la dirección en tu teléfono y escribe el código.",
   'tv.connectContinue': "Continuar",
   'tv.connectStarting': "Iniciando el control…",
@@ -568,6 +569,5 @@ export const es: Record<string, string> = {
   'tv.connectLocked': "Demasiados intentos: pulsa «Código nuevo».",
   'tv.connectExpired': "Este código caducó: pulsa «Código nuevo».",
   'tv.connectClosed': "La vinculación está cerrada. Elige «Vincular teléfono» para abrirla.",
-  'settings.tvRemotePairClosed': "La vinculación se abre en el modo TV. Abre el modo TV y elige «Conectar un teléfono».",
-  'settings.tvRemoteOpenTvMode': "Abrir modo TV",
+  'settings.tvRemotePairClosed': "El emparejamiento se abre desde el botón Mando en la barra superior, o en el modo TV.",
 };

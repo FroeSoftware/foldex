@@ -40,6 +40,7 @@ export const zh: Record<string, string> = {
   "menu.searchLabel": "搜索媒体库",
   "menu.clearSearch": "清除搜索",
   "menu.openSettings": "打开设置",
+  'menu.phoneRemote': "手机遥控器",
   "menu.mainMenu": "主菜单",
   "sidebar.quickMenu": "快捷菜单",
   "sidebar.addTab": "添加新标签页",
@@ -534,17 +535,17 @@ export const zh: Record<string, string> = {
 
   'tv.systemNoneDetected': "未检测到",
 
-  'tv.systemMouseInApp': "仅应用内指针",
 
   'tv.systemChecking': "检查中…",
   'tv.systemBackendPortal': "Wayland 门户",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "仅电视模式 · 让位于游戏",
+  'tv.systemScope': "桌面和电视模式 · 游戏时让出控制",
   'tv.systemHandedOff': "已让位于游戏 — 除主页外手机静默",
   'tv.remoteConnected': "手机已连接",
   'tv.remoteReady': "遥控器就绪",
   'tv.connectTitle': "连接手机",
+  'remote.turnOff': "关闭遥控器",
   'tv.connectHint': "扫描二维码，或在手机上打开该地址并输入代码。",
   'tv.connectContinue': "继续",
   'tv.connectStarting': "正在启动遥控器…",
@@ -568,6 +569,5 @@ export const zh: Record<string, string> = {
   'tv.connectLocked': "尝试次数过多 — 请按“新代码”。",
   'tv.connectExpired': "此代码已过期 — 请按“新代码”。",
   'tv.connectClosed': "配对已关闭。选择“配对手机”即可打开。",
-  'settings.tvRemotePairClosed': "配对在电视模式中打开。打开电视模式，然后选择“连接手机”。",
-  'settings.tvRemoteOpenTvMode': "打开电视模式",
+  'settings.tvRemotePairClosed': "配对可从顶栏的遥控器按钮或电视模式中打开。",
 };

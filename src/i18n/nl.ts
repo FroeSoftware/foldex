@@ -40,6 +40,7 @@ export const nl: Record<string, string> = {
   "menu.searchLabel": "Bibliotheek doorzoeken",
   "menu.clearSearch": "Zoekopdracht wissen",
   "menu.openSettings": "Instellingen openen",
+  'menu.phoneRemote': "Telefoonafstandsbediening",
   "menu.mainMenu": "Hoofdmenu",
   "sidebar.quickMenu": "Snelmenu",
   "sidebar.addTab": "Nieuw tabblad toevoegen",
@@ -534,17 +535,17 @@ export const nl: Record<string, string> = {
 
   'tv.systemNoneDetected': "Geen gedetecteerd",
 
-  'tv.systemMouseInApp': "Alleen aanwijzer in app",
 
   'tv.systemChecking': "Controleren…",
   'tv.systemBackendPortal': "Wayland-portaal",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Alleen in tv-modus · geeft games de controle",
+  'tv.systemScope': "Desktop- en tv-modus · geeft voorrang aan games",
   'tv.systemHandedOff': "Controle aan game gegeven — telefoon stil behalve Home",
   'tv.remoteConnected': "Telefoon verbonden",
   'tv.remoteReady': "Afstandsbediening klaar",
   'tv.connectTitle': "Verbind je telefoon",
+  'remote.turnOff': "Afstandsbediening uitschakelen",
   'tv.connectHint': "Scan de QR-code, of open het adres op je telefoon en typ de code.",
   'tv.connectContinue': "Doorgaan",
   'tv.connectStarting': "Afstandsbediening start…",
@@ -568,6 +569,5 @@ export const nl: Record<string, string> = {
   'tv.connectLocked': "Te veel pogingen — druk op ‘Nieuwe code’.",
   'tv.connectExpired': "Deze code is verlopen — druk op ‘Nieuwe code’.",
   'tv.connectClosed': "Koppelen is gesloten. Kies ‘Telefoon koppelen’ om het te openen.",
-  'settings.tvRemotePairClosed': "Koppelen opent in de tv-modus. Open de tv-modus en kies daarna ‘Telefoon verbinden’.",
-  'settings.tvRemoteOpenTvMode': "Tv-modus openen",
+  'settings.tvRemotePairClosed': "Koppelen opent via de afstandsbedieningsknop in de bovenste balk, of in de tv-modus.",
 };

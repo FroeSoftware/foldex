@@ -671,7 +671,6 @@ declare global {
       /** TV Remote: subscribe to server/pairing status changes. */
       onTvRemoteStatus: (cb: (status: TvRemoteStatus) => void) => () => void;
       /** TV Remote: pointer overlay position (fractions of window size). */
-      onTvRemotePointer: (cb: (pos: { x: number; y: number; visible: boolean }) => void) => () => void;
       /** TV mode: put the main window in/out of fullscreen. */
       setTvFullscreen: (on: boolean) => Promise<boolean>;
       /** TV Remote: system input/volume/MPRIS backend status. */

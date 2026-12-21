@@ -20,6 +20,7 @@ export interface OverlayFlags {
   healthConsentOpen: boolean;
   topMenuOpen: boolean;
   sidebarMenuOpen: boolean;
+  remotePopupOpen: boolean;
 }
 
 export function isOverlayOpen(flags: OverlayFlags): boolean {

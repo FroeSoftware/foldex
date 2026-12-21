@@ -22,7 +22,8 @@ import { findOnPath } from './systemVolume';
  * 2. X11: XTest through the pure-JS `x11` package; xdotool spawn as
  *    a sub-fallback when the protocol connection fails.
  * 3. ydotool spawn, when the binary is present.
- * 4. Fallback: unavailable — main keeps the in-app pointer overlay.
+ * 4. Fallback: unavailable — system input reports why and keeps
+ *    retrying. There is no in-app pointer fallback anywhere.
  *
  * All spawns are execFile with fixed argv (numeric args only for
  * pointer/key commands; typed text travels as one argv entry, never
@@ -60,7 +61,11 @@ export function probeEnvironment(env: NodeJS.ProcessEnv): BackendProbes {
 export function backendLadder(probes: BackendProbes): SystemInputBackend[] {
   const ladder: SystemInputBackend[] = [];
   if (probes.waylandDisplay && probes.dbusSessionBus) ladder.push('portal');
-  if (probes.display) ladder.push('x11');
+  // On a Wayland session DISPLAY is XWayland: XTest there is
+  // confined to X11 clients and cannot move the compositor cursor
+  // over native Wayland apps, so an "x11 ready" would be a false
+  // ready. X11 is a real backend only on an X11 session.
+  if (probes.display && !probes.waylandDisplay) ladder.push('x11');
   if (probes.ydotoolPath) ladder.push('ydotool');
   ladder.push('fallback');
   return ladder;
@@ -178,8 +183,10 @@ export class DeltaCoalescer {
 
 /* --- Backend implementations --- */
 
-interface InputBackend {
+export interface InputBackend {
   readonly kind: SystemInputBackend;
+  /** Extra status detail (e.g. a partial portal device grant). */
+  readonly note?: string;
   ensure(): Promise<void>;
   /** Best-effort teardown (portal session close, X11 disconnect). */
   close(): void;
@@ -198,14 +205,19 @@ const PORTAL_DEST = 'org.freedesktop.portal.Desktop';
 const PORTAL_PATH = '/org/freedesktop/portal/desktop';
 const REMOTE_DESKTOP_IFACE = 'org.freedesktop.portal.RemoteDesktop';
 
-const PORTAL_XML = `<node>
+// Method signatures follow the RemoteDesktop portal spec v2 exactly:
+// relative motion is NotifyPointerMotion (there is no
+// NotifyPointerMotionRelative), and NotifyPointerAxis takes
+// (session, options, dx, dy) — "finish" is an options key, never a
+// trailing argument. Real portals reject anything else.
+export const PORTAL_XML = `<node>
   <interface name="org.freedesktop.portal.RemoteDesktop">
     <method name="CreateSession"><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
     <method name="SelectDevices"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
     <method name="Start"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
-    <method name="NotifyPointerMotionRelative"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="d" direction="in"/><arg type="d" direction="in"/></method>
+    <method name="NotifyPointerMotion"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="d" direction="in"/><arg type="d" direction="in"/></method>
     <method name="NotifyPointerButton"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="in"/></method>
-    <method name="NotifyPointerAxis"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="d" direction="in"/><arg type="d" direction="in"/><arg type="b" direction="in"/></method>
+    <method name="NotifyPointerAxis"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="d" direction="in"/><arg type="d" direction="in"/></method>
     <method name="NotifyKeyboardKeysym"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="in"/></method>
   </interface>
 </node>`;
@@ -235,7 +247,7 @@ interface RemoteDesktopInterface {
     parentWindow: string,
     options: Record<string, dbus.Variant>
   ) => Promise<string>;
-  NotifyPointerMotionRelative: (
+  NotifyPointerMotion: (
     session: string,
     options: Record<string, dbus.Variant>,
     dx: number,
@@ -251,8 +263,7 @@ interface RemoteDesktopInterface {
     session: string,
     options: Record<string, dbus.Variant>,
     dx: number,
-    dy: number,
-    finish: boolean
+    dy: number
   ) => Promise<void>;
   NotifyKeyboardKeysym: (
     session: string,
@@ -265,6 +276,46 @@ interface RemoteDesktopInterface {
 interface PortalResponse {
   response: number;
   results: Record<string, unknown>;
+}
+
+/** Portal device-type bits (SelectDevices types / Start devices). */
+export const DEVICE_KEYBOARD = 1;
+export const DEVICE_POINTER = 2;
+export const DEVICE_TOUCHSCREEN = 4;
+
+/**
+ * Read the granted-device bitmask from a Start response. A portal
+ * that reports nothing is treated as a full keyboard+pointer grant
+ * (older implementations); a reported 0 is a real empty grant —
+ * the session exists but no Notify* call is authorized.
+ */
+export function parseGrantedDevices(results: Record<string, unknown>): {
+  devices: number;
+  reported: boolean;
+} {
+  const raw = results.devices;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { devices: raw & 0x7, reported: true };
+  }
+  return { devices: DEVICE_KEYBOARD | DEVICE_POINTER, reported: false };
+}
+
+/** Plain-words device list for logs and the status row. */
+export function describeDevices(devices: number): string {
+  const parts: string[] = [];
+  if (devices & DEVICE_KEYBOARD) parts.push('keyboard');
+  if (devices & DEVICE_POINTER) parts.push('pointer');
+  if (devices & DEVICE_TOUCHSCREEN) parts.push('touchscreen');
+  return parts.length > 0 ? parts.join('+') : 'none';
+}
+
+/** Start succeeded but granted no input devices at all. */
+export class PortalNoDevicesError extends Error {
+  readonly noDevices = true;
+  constructor() {
+    super('portal granted no input devices');
+    this.name = 'PortalNoDevicesError';
+  }
 }
 
 function requestPath(uniqueName: string, token: string): string {
@@ -282,15 +333,22 @@ class PortalBackend implements InputBackend {
   private sessionHandle: string | null = null;
   private iface: RemoteDesktopInterface | null = null;
   private dead = false;
+  private grantedDevices = DEVICE_KEYBOARD | DEVICE_POINTER;
 
   constructor(
     private opts: {
       getRestoreToken: () => string | undefined;
       onRestoreToken: (token: string) => void;
+      onClearRestoreToken?: () => void;
       log: LogFn;
       timeoutMs: number;
     }
   ) {}
+
+  get note(): string | undefined {
+    if (this.grantedDevices === (DEVICE_KEYBOARD | DEVICE_POINTER)) return undefined;
+    return `granted: ${describeDevices(this.grantedDevices)}`;
+  }
 
   private async portalRequest(
     call: (token: string) => Promise<string>,
@@ -323,6 +381,29 @@ class PortalBackend implements InputBackend {
     ) as unknown as RemoteDesktopInterface;
     this.iface = iface;
 
+    // A restore token can resurrect an empty (devices=0) grant; if
+    // that happens, drop the token and ask once more with a fresh
+    // consent instead of looping on the useless session.
+    let useToken = true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.startSession(iface, useToken);
+        return;
+      } catch (err) {
+        if (err instanceof PortalNoDevicesError && useToken) {
+          useToken = false;
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  private async startSession(
+    iface: RemoteDesktopInterface,
+    useToken: boolean
+  ): Promise<void> {
+    const bus = await getSessionBus();
     const created = await this.portalRequest(
       (token) =>
         iface.CreateSession({
@@ -344,7 +425,7 @@ class PortalBackend implements InputBackend {
       types: new dbus.Variant('u', 3), // keyboard (1) | pointer (2)
       persist_mode: new dbus.Variant('u', 2), // persist until revoked
     };
-    const restoreToken = this.opts.getRestoreToken();
+    const restoreToken = useToken ? this.opts.getRestoreToken() : undefined;
     if (restoreToken) {
       selectOptions.restore_token = new dbus.Variant('s', restoreToken);
     }
@@ -374,6 +455,22 @@ class PortalBackend implements InputBackend {
           : `portal Start failed (response ${started.response})`
       );
     }
+    const { devices, reported } = parseGrantedDevices(started.results);
+    if (devices === 0) {
+      // Session started with no input authorized: Notify* calls
+      // would be silently ignored. Tear it down; if a restore token
+      // produced this grant, forget the token so the retry asks
+      // for a fresh consent.
+      this.opts.log('portal Start granted no input devices (devices=0)');
+      if (restoreToken) this.opts.onClearRestoreToken?.();
+      await this.closeSessionHandle(sessionHandle);
+      this.sessionHandle = null;
+      throw new PortalNoDevicesError();
+    }
+    this.grantedDevices = devices;
+    if (!reported) {
+      this.opts.log('portal Start did not report devices; assuming keyboard+pointer');
+    }
     const newTokenValue =
       typeof started.results.restore_token === 'string'
         ? started.results.restore_token
@@ -397,7 +494,22 @@ class PortalBackend implements InputBackend {
       /* Closed watch is best-effort */
     }
     this.dead = false;
-    this.opts.log('portal RemoteDesktop session ready');
+    this.opts.log(
+      `portal RemoteDesktop session ready (devices: ${describeDevices(devices)})`
+    );
+  }
+
+  private async closeSessionHandle(handle: string): Promise<void> {
+    try {
+      const bus = await getSessionBus();
+      const obj = await bus.getProxyObject(PORTAL_DEST, handle, SESSION_XML);
+      const session = obj.getInterface('org.freedesktop.portal.Session') as unknown as {
+        Close: () => Promise<void>;
+      };
+      await session.Close();
+    } catch {
+      /* best-effort: the portal reaps it when our bus name drops */
+    }
   }
 
   close(): void {
@@ -422,23 +534,25 @@ class PortalBackend implements InputBackend {
     })();
   }
 
-  private send(fn: (iface: RemoteDesktopInterface, session: string) => Promise<void>): void {
+  private send(
+    label: string,
+    fn: (iface: RemoteDesktopInterface, session: string) => Promise<void>
+  ): void {
     if (!this.iface || !this.sessionHandle || this.dead) return;
     fn(this.iface, this.sessionHandle).catch((err: unknown) => {
-      this.opts.log(
-        `portal notify failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-      this.dead = true;
-      this.sessionHandle = null;
-      this.onDead?.();
+      this.markDead(label, err);
     });
   }
 
   pointerMove(dx: number, dy: number): void {
-    this.send((iface, s) => iface.NotifyPointerMotionRelative(s, {}, dx, dy));
+    if (!(this.grantedDevices & DEVICE_POINTER)) return;
+    this.send('NotifyPointerMotion', (iface, s) =>
+      iface.NotifyPointerMotion(s, {}, dx, dy)
+    );
   }
 
   pointerClick(button: 'left' | 'right'): void {
+    if (!(this.grantedDevices & DEVICE_POINTER)) return;
     const code = button === 'left' ? 272 : 273; // BTN_LEFT / BTN_RIGHT
     // Chained with keys so press/release pairs never interleave.
     this.actionChain = this.actionChain.then(async () => {
@@ -447,23 +561,29 @@ class PortalBackend implements InputBackend {
         await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 1);
         await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 0);
       } catch (err) {
-        this.markDead(err);
+        this.markDead('NotifyPointerButton', err);
       }
     });
   }
 
   pointerScroll(dy: number): void {
+    if (!(this.grantedDevices & DEVICE_POINTER)) return;
     // Portal axis units are scroll steps; remote dy is pixel-scale.
+    // "finish" is an options key in the spec, not an argument.
     const steps = clampDelta(dy / 50, 10);
     if (steps === 0) return;
-    this.send((iface, s) => iface.NotifyPointerAxis(s, {}, 0, steps, true));
+    this.send('NotifyPointerAxis', (iface, s) =>
+      iface.NotifyPointerAxis(s, { finish: new dbus.Variant('b', true) }, 0, steps)
+    );
   }
 
   keyText(text: string): void {
+    if (!(this.grantedDevices & DEVICE_KEYBOARD)) return;
     for (const ch of text) this.keySymValue(keysymForChar(ch));
   }
 
   keySym(sym: string): void {
+    if (!(this.grantedDevices & DEVICE_KEYBOARD)) return;
     const value = keysymForName(sym);
     if (value === null) return;
     this.keySymValue(value);
@@ -471,9 +591,9 @@ class PortalBackend implements InputBackend {
 
   private actionChain: Promise<void> = Promise.resolve();
 
-  private markDead(err: unknown): void {
+  private markDead(label: string, err: unknown): void {
     this.opts.log(
-      `portal notify failed: ${err instanceof Error ? err.message : String(err)}`
+      `portal notify failed (${label}): ${err instanceof Error ? err.message : String(err)}`
     );
     this.dead = true;
     this.sessionHandle = null;
@@ -488,7 +608,7 @@ class PortalBackend implements InputBackend {
         await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 1);
         await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 0);
       } catch (err) {
-        this.markDead(err);
+        this.markDead('NotifyKeyboardKeysym', err);
       }
     });
   }
@@ -865,10 +985,18 @@ class YdotoolBackend implements InputBackend {
 export interface SystemInputOptions {
   getRestoreToken?: () => string | undefined;
   onRestoreToken?: (token: string) => void;
+  /** Forget the stored restore token (it restored an empty grant). */
+  onClearRestoreToken?: () => void;
   log?: LogFn;
   env?: NodeJS.ProcessEnv;
   /** Portal request/response timeout (consent can take a while). */
   portalTimeoutMs?: number;
+  /** Test seam: build a backend instead of the real one. */
+  backendFactory?: (kind: SystemInputBackend) => InputBackend | null;
+  /** Test seam: clock for retry throttles. */
+  now?: () => number;
+  /** Test seam: first auto-recovery delay after a session death. */
+  recoveryBaseMs?: number;
 }
 
 export interface SystemInput {
@@ -894,6 +1022,8 @@ const MAX_QUEUED_ACTIONS = 32;
 export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   const env = opts.env ?? process.env;
   const log: LogFn = opts.log ?? (() => {});
+  const now = opts.now ?? (() => Date.now());
+  const recoveryBaseMs = opts.recoveryBaseMs ?? 3000;
   const probes = probeEnvironment(env);
   const coalescer = new DeltaCoalescer();
 
@@ -901,17 +1031,21 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   let suspended = false;
   let activeReason = '';
   let failureReason = '';
-  let lastFailureAt = 0;
+  let nextRetryAt = 0;
+  let consecutiveDeaths = 0;
   let ensurePromise: Promise<void> | null = null;
+  let recoveryTimer: NodeJS.Timeout | null = null;
   let flushTimer: NodeJS.Timeout | null = null;
   const queuedActions: ((backend: InputBackend) => void)[] = [];
 
   function buildBackend(kind: SystemInputBackend): InputBackend | null {
+    if (opts.backendFactory) return opts.backendFactory(kind);
     switch (kind) {
       case 'portal':
         return new PortalBackend({
           getRestoreToken: opts.getRestoreToken ?? (() => undefined),
           onRestoreToken: opts.onRestoreToken ?? (() => {}),
+          onClearRestoreToken: opts.onClearRestoreToken,
           log,
           timeoutMs: opts.portalTimeoutMs ?? 120_000,
         });
@@ -949,11 +1083,17 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
             active = null;
             ensurePromise = null;
             failureReason = `${kind} session ended`;
+            consecutiveDeaths += 1;
+            scheduleRecovery();
           }
         };
         active = backend;
-        activeReason = `${kind} backend ready`;
+        activeReason = backend.note
+          ? `${kind} backend ready (${backend.note})`
+          : `${kind} backend ready`;
         failureReason = '';
+        nextRetryAt = 0;
+        consecutiveDeaths = 0;
         log(activeReason);
         flushPointer();
         const actions = queuedActions.splice(0, queuedActions.length);
@@ -966,17 +1106,49 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       }
     }
     active = null;
-    failureReason =
-      failures.length > 0
-        ? failures.join('; ')
-        : selectBackend(probes).reason;
-    lastFailureAt = Date.now();
+    if (failures.some((f) => f.includes('granted no input devices'))) {
+      failureReason =
+        'the system granted no input devices — approve keyboard and mouse in the permission dialog';
+    } else {
+      failureReason =
+        failures.length > 0
+          ? failures.join('; ')
+          : selectBackend(probes).reason;
+    }
+    // A failed ladder (declined consent, empty grant, missing
+    // service) must not re-prompt on every trackpad swipe.
+    nextRetryAt = now() + 30_000;
     coalescer.clear();
     queuedActions.length = 0;
   }
 
+  /**
+   * A backend that was live and died gets a prompt retry (3s, then
+   * doubling to a 30s cap) instead of waiting for a TV re-entry.
+   * Declined consents never reach here — they fail the ladder and
+   * take the 30s throttle above.
+   */
+  function scheduleRecovery(): void {
+    if (suspended || recoveryTimer) return;
+    const delay = Math.min(
+      recoveryBaseMs * 2 ** Math.max(0, consecutiveDeaths - 1),
+      30_000
+    );
+    nextRetryAt = now() + delay;
+    log(`system input session lost; retrying in ${Math.round(delay / 1000)}s`);
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      if (!suspended && !active) void ensureSession();
+    }, delay);
+    recoveryTimer.unref?.();
+  }
+
   function suspend(): void {
     suspended = true;
+    if (recoveryTimer) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+    }
     if (active) {
       try {
         active.close();
@@ -986,6 +1158,8 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       active = null;
     }
     ensurePromise = null;
+    nextRetryAt = 0;
+    consecutiveDeaths = 0;
     coalescer.clear();
     queuedActions.length = 0;
     log('system input suspended');
@@ -994,11 +1168,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   function ensureSession(): Promise<void> {
     suspended = false;
     if (active) return Promise.resolve();
-    // After a failed ladder (e.g. declined portal consent), don't
-    // re-prompt on every trackpad swipe; retry at most every 30s.
-    if (failureReason && Date.now() - lastFailureAt < 30_000) {
-      return Promise.resolve();
-    }
+    if (now() < nextRetryAt) return Promise.resolve();
     if (!ensurePromise) {
       ensurePromise = runLadder().finally(() => {
         if (!active) ensurePromise = null;
@@ -1048,16 +1218,21 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       if (active) {
         return { backend: active.kind, available: true, reason: activeReason };
       }
+      const candidate = selectBackend(probes);
+      if (ensurePromise || recoveryTimer) {
+        return {
+          backend: candidate.backend,
+          available: false,
+          reason: `${candidate.backend} session reconnecting`,
+        };
+      }
       if (failureReason) {
         return { backend: 'fallback', available: false, reason: failureReason };
       }
-      const candidate = selectBackend(probes);
       return {
         backend: candidate.backend,
         available: false,
-        reason: ensurePromise
-          ? `${candidate.backend} session starting`
-          : `${candidate.reason}; session not started yet`,
+        reason: `${candidate.reason}; session not started yet`,
       };
     },
     ensureSession,
