@@ -10,11 +10,84 @@ function parseIpv4(host: string): number[] | null {
   const octets: number[] = [];
   for (const part of parts) {
     if (!/^\d{1,3}$/.test(part)) return null;
+    // Reject leading zeros: some parsers read them as octal (0177.0.0.1),
+    // and the URL parser's normalization must not be load-bearing.
+    if (part.length > 1 && part.startsWith('0')) return null;
     const value = Number(part);
     if (value > 255) return null;
     octets.push(value);
   }
   return octets;
+}
+
+/** Decode a bare-integer IPv4 spelling (2130706433) to octets, else null. */
+function parseIpv4Integer(host: string): number[] | null {
+  if (!/^\d{1,10}$/.test(host)) return null;
+  const value = Number(host);
+  if (!Number.isSafeInteger(value) || value > 0xffffffff) return null;
+  return [
+    Math.floor(value / 0x1000000) % 256,
+    Math.floor(value / 0x10000) % 256,
+    Math.floor(value / 0x100) % 256,
+    value % 256,
+  ];
+}
+
+/**
+ * Parse an IPv6 literal into 8 hextets, or null when malformed. Handles
+ * `::` compression, a trailing dotted-IPv4 tail, and a `%zone` suffix
+ * (reported via the zone flag: a scoped address is link-local by nature).
+ * Numeric parsing is load-bearing: the WHATWG URL parser canonicalizes
+ * `[::ffff:127.0.0.1]` to `[::ffff:7f00:1]`, so string/regex checks for
+ * dotted embeddings miss the canonical form entirely (audit B1).
+ */
+function parseIpv6(host: string): { hextets: number[]; hasZone: boolean } | null {
+  let addr = host.toLowerCase();
+  let hasZone = false;
+  const zoneAt = addr.indexOf('%');
+  if (zoneAt !== -1) {
+    hasZone = true;
+    addr = addr.slice(0, zoneAt);
+  }
+  if (!addr.includes(':')) return null;
+  const dcAt = addr.indexOf('::');
+  if (dcAt !== -1 && addr.indexOf('::', dcAt + 1) !== -1) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (side === '') return [];
+    const out: number[] = [];
+    const parts = side.split(':');
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (part.includes('.')) {
+        // Dotted IPv4 tail is only valid as the final group.
+        if (i !== parts.length - 1) return null;
+        const octets = parseIpv4(part);
+        if (!octets) return null;
+        out.push(octets[0] * 256 + octets[1], octets[2] * 256 + octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        out.push(Number.parseInt(part, 16));
+      }
+    }
+    return out;
+  };
+  if (dcAt === -1) {
+    const hextets = parseSide(addr);
+    return hextets && hextets.length === 8 ? { hextets, hasZone } : null;
+  }
+  const head = parseSide(addr.slice(0, dcAt));
+  const tail = parseSide(addr.slice(dcAt + 2));
+  if (!head || !tail) return null;
+  const zeros = 8 - head.length - tail.length;
+  if (zeros < 1) return null; // `::` must compress at least one group
+  return { hextets: [...head, ...new Array<number>(zeros).fill(0), ...tail], hasZone };
+}
+
+function embeddedIpv4(hextets: number[], at: number): number[] {
+  return [
+    Math.floor(hextets[at] / 256), hextets[at] % 256,
+    Math.floor(hextets[at + 1] / 256), hextets[at + 1] % 256,
+  ];
 }
 
 function isPrivateIpv4(octets: number[]): boolean {
@@ -36,20 +109,35 @@ function isPrivateIpv4(octets: number[]): boolean {
 }
 
 function isPrivateIpv6(host: string): boolean {
-  const lower = host.toLowerCase();
-  if (lower === '::1' || lower === '::') return true;
-  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-  if (mapped) {
-    const octets = parseIpv4(mapped[1]);
-    return octets ? isPrivateIpv4(octets) : true;
+  const parsed = parseIpv6(host);
+  if (!parsed) return true; // unparseable literal: fail closed
+  const h = parsed.hextets;
+  if (parsed.hasZone) return true; // scoped (zone-id) addresses are link-local
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // 100::/64 discard
+  if (h[0] === 0x2001 && h[1] >= 0x0010 && h[1] <= 0x002f) return true; // ORCHID/ORCHIDv2, benchmarking
+  // IPv4-embedding forms: classify by the embedded IPv4. Covers the
+  // URL-canonical hex spellings ([::ffff:7f00:1]) as well as dotted ones.
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return isPrivateIpv4(embeddedIpv4(h, 6)); // ::ffff:0:0/96 mapped
   }
-  const first = lower.split(':')[0];
-  const firstValue = Number.parseInt(first || '0', 16);
-  if (Number.isNaN(firstValue)) return false;
-  if ((firstValue & 0xffc0) === 0xfe80) return true;
-  if ((firstValue & 0xfe00) === 0xfc00) return true;
-  if ((firstValue & 0xff00) === 0xff00) return true;
-  if (lower.startsWith('2001:db8:') || lower === '2001:db8') return true;
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateIpv4(embeddedIpv4(h, 6)); // ::/96 compatible (incl. :: and ::1)
+  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateIpv4(embeddedIpv4(h, 6)); // 64:ff9b::/96 NAT64
+  }
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // 64:ff9b:1::/48 local NAT64
+  if (h[0] === 0x2002) return isPrivateIpv4(embeddedIpv4(h, 1)); // 2002::/16 6to4
+  if (h[0] === 0x2001 && h[1] === 0x0000) {
+    // Teredo: server IPv4 in hextets 2-3, client IPv4 XOR-obfuscated in 6-7.
+    if (isPrivateIpv4(embeddedIpv4(h, 2))) return true;
+    return isPrivateIpv4(embeddedIpv4([h[6] ^ 0xffff, h[7] ^ 0xffff], 0));
+  }
   return false;
 }
 
@@ -64,6 +152,12 @@ export function isPrivateOrLocalHost(rawHost: string): boolean {
   const ipv4 = parseIpv4(host);
   if (ipv4) return isPrivateIpv4(ipv4);
   if (host.includes(':')) return isPrivateIpv6(host);
+  // Numeric-looking hosts that failed strict parsing (leading-zero octets,
+  // bare integers, short forms): classify numerically or fail closed —
+  // never fall through to "public hostname".
+  const ipv4Int = parseIpv4Integer(host);
+  if (ipv4Int) return isPrivateIpv4(ipv4Int);
+  if (/^[0-9.]+$/.test(host)) return true;
   return false;
 }
 

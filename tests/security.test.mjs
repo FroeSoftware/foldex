@@ -8,6 +8,7 @@ import * as zlib from 'node:zlib';
 import {
   fetchWithRedirectValidation,
   isAllowedMediaPath,
+  isLanOrLoopbackAddress,
   isPrivateOrLocalHost,
   isSafeOpenPathTarget,
   isSafeSteamUrl,
@@ -112,6 +113,67 @@ await check('private/local host detection (names + IPv6)', () => {
   assert.equal(urlHostIsPrivateOrLocal('http://192.168.1.5:8080/x.m3u8'), true);
   assert.equal(urlHostIsPrivateOrLocal('https://streams.example/x.m3u8'), false);
   assert.equal(urlHostIsPrivateOrLocal('not a url'), true);
+});
+
+await check('IPv6 embeddings classify by embedded IPv4 in every spelling (B1)', () => {
+  // URL-canonical hex forms — the exact bypass from the audit PoC.
+  for (const host of [
+    '::ffff:7f00:1', // 127.0.0.1 mapped, canonical
+    '::ffff:7f00:0001',
+    '::ffff:a9fe:a9fe', // 169.254.169.254
+    '::ffff:0a00:0001', // 10.0.0.1
+    '::ffff:c0a8:101', // 192.168.1.1
+    '::7f00:1', // compatible 127.0.0.1
+    '::ffff:127.0.0.1', // dotted mapped
+    '::127.0.0.1', // dotted compatible
+    '0:0:0:0:0:ffff:7f00:1', // expanded mapped
+    '::ffff:ac10:1', // 172.16.0.1
+    '64:ff9b::a00:1', // NAT64 10.0.0.1
+    '64:ff9b:1::1', // local-use NAT64
+    '2002:7f00:1::', // 6to4 127.0.0.1
+    '2001:0:7f00:1::', // Teredo server 127.0.0.1
+    'fe80::1%eth0', // zone-id link-local
+    'fe80::1%25eth0',
+    'ff02::1', // multicast
+    'fec0::1', // site-local (deprecated)
+    '2001:db8::1', // documentation
+    '100::1', // discard-only
+    '::', '::1', 'fd12:3456::1', 'fe9a::1',
+  ]) {
+    assert.equal(isPrivateOrLocalHost(host), true, host);
+    assert.equal(isPrivateOrLocalHost(`[${host}]`), true, `[${host}]`);
+  }
+  for (const host of [
+    '::ffff:808:808', // mapped 8.8.8.8
+    '::ffff:8.8.8.8',
+    '64:ff9b::808:808', // NAT64 8.8.8.8
+    '2002:808:808::', // 6to4 8.8.8.8
+    '2606:4700:4700::1111',
+    '2001:4860:4860::8888',
+  ]) {
+    assert.equal(isPrivateOrLocalHost(host), false, host);
+  }
+  // Through real URL parsing (canonicalization is the attack surface).
+  assert.equal(urlHostIsPrivateOrLocal('http://[::ffff:127.0.0.1]:8080/admin'), true);
+  assert.equal(urlHostIsPrivateOrLocal('http://[::ffff:a9fe:a9fe]/latest/meta-data/'), true);
+  assert.equal(urlHostIsPrivateOrLocal('http://[::ffff:8.8.8.8]/x'), false);
+  assert.equal(urlHostIsPrivateOrLocal('http://[0:0:0:0:0:ffff:7f00:1]/x'), true);
+  // Numeric IPv4 spellings fail closed / classify numerically.
+  assert.equal(isPrivateOrLocalHost('0177.0.0.1'), true);
+  assert.equal(isPrivateOrLocalHost('2130706433'), true); // 127.0.0.1 as integer
+  assert.equal(isPrivateOrLocalHost('134744072'), false); // 8.8.8.8 as integer
+  assert.equal(isPrivateOrLocalHost('127.1'), true);
+  assert.equal(isPrivateOrLocalHost('999.1.1.1'), true);
+  // Resolver-answer checker shares the parser (hex mapped forms included).
+  assert.equal(isLanOrLoopbackAddress('::ffff:7f00:1'), true);
+  assert.equal(isLanOrLoopbackAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isLanOrLoopbackAddress('::ffff:808:808'), false);
+  assert.equal(isLanOrLoopbackAddress('::ffff:100:1'), false); // 1.0.0.1 mapped
+  assert.equal(isLanOrLoopbackAddress('fe80::1'), true);
+  assert.equal(isLanOrLoopbackAddress('64:ff9b::c0a8:101'), true);
+  assert.equal(isLanOrLoopbackAddress('2606:4700:4700::1111'), false);
+  assert.equal(isLanOrLoopbackAddress('198.18.0.1'), false); // fake-IP proxy range stays allowed
+  assert.equal(isLanOrLoopbackAddress('100.64.0.1'), false); // CGNAT stays allowed
 });
 
 await check('logo URL validation rejects dangerous schemes', () => {
@@ -284,6 +346,21 @@ await check('redirect wrapper blocks DNS rebinding and enforces https', async ()
   await assert.rejects(
     () => fetchWithRedirectValidation(loop, 'https://a.example/x', {}, { allowPrivateHosts: false }),
     /Too many redirects/
+  );
+});
+
+await check('redirect wrapper blocks mapped-IPv6 hops (B1)', async () => {
+  const toMapped = redirectFetch({ 'https://a.example/x': 'http://[::ffff:7f00:1]:8080/admin' });
+  await assert.rejects(
+    () => fetchWithRedirectValidation(toMapped, 'https://a.example/x', {}, { allowPrivateHosts: false }),
+    /private/
+  );
+  await assert.rejects(
+    () =>
+      fetchWithRedirectValidation(
+        redirectFetch({}), 'http://[::ffff:7f00:1]/x', {}, { allowPrivateHosts: false }
+      ),
+    /private/
   );
 });
 
