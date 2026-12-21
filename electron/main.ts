@@ -492,7 +492,22 @@ const GENERIC_USER_AGENT =
  *   persistent identifiers (L7).
  */
 function registerNetworkGuards(): void {
-  const ses = session.defaultSession;
+  applyNetworkGuards(session.defaultSession);
+  // The isolated preview/capture view gets the same policy on its
+  // own session (audit A3): catalog streams stay off the LAN, user
+  // channel origins stay reachable, cookies never stick.
+  const previewSession = session.fromPartition('nassau-preview');
+  applyNetworkGuards(previewSession);
+  previewSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+  previewSession.setPermissionCheckHandler(() => false);
+  previewSession.on('will-download', (event) => {
+    event.preventDefault();
+  });
+}
+
+function applyNetworkGuards(ses: Electron.Session): void {
   ses.setUserAgent(GENERIC_USER_AGENT);
 
   ses.webRequest.onBeforeRequest(
@@ -741,18 +756,23 @@ function applyIconVariant(rawVariant: unknown): IconVariant {
   return variant;
 }
 
-function loadRendererPage(win: BrowserWindow, page: 'index.html' | 'player.html'): void {
+type AppPage = 'index.html' | 'player.html' | 'preview.html';
+
+function loadRendererPage(win: BrowserWindow, page: AppPage): void {
+  void loadAppPage(win.webContents, page);
+}
+
+function loadAppPage(wc: Electron.WebContents, page: AppPage): Promise<void> {
   const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
   const distHtml = path.join(__dirname, '..', 'dist', page);
 
   if (!app.isPackaged && (!fs.existsSync(distHtml) || process.env.NODE_ENV === 'development')) {
-    win.loadURL(`${devUrl}/${page}`);
-  } else {
-    win.loadFile(distHtml);
+    return wc.loadURL(`${devUrl}/${page}`);
   }
+  return wc.loadFile(distHtml);
 }
 
-function isAppPageUrl(url: string, page: 'index.html' | 'player.html'): boolean {
+function isAppPageUrl(url: string, page: AppPage): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.protocol === 'file:') {
@@ -1208,6 +1228,238 @@ function openWebBookmark(tabId: unknown, bookmarkId: unknown): { ok: boolean; er
   wc.focus();
   sendWebNavState();
   return { ok: true };
+}
+
+/* --- Isolated IPTV preview/capture view (audit A3) ---
+ * Hover previews and snapshot capture decode untrusted streams in
+ * a sandboxed WebContentsView with a minimal bridge, never in the
+ * privileged main renderer. Main resolves the channel from state
+ * (renderer sends only the id), validates the stream policy, and
+ * owns the view lifecycle: one preview at a time, captures
+ * serialized, views destroyed on stop so no parser state lingers.
+ */
+interface StreamViewJob {
+  view: WebContentsView;
+  token: string;
+  channelId: string;
+  resolve: (result: { status: string; dataUrl?: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+let previewJob: StreamViewJob | null = null;
+let previewBounds: Electron.Rectangle = { x: 0, y: 0, width: 0, height: 0 };
+let previewOverlayHidden = false;
+let captureJob: StreamViewJob | null = null;
+let captureChain: Promise<unknown> = Promise.resolve();
+
+function destroyStreamJob(
+  job: StreamViewJob,
+  result: { status: string; dataUrl?: string }
+): void {
+  clearTimeout(job.timer);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.contentView.removeChildView(job.view);
+    } catch {
+      /* already detached */
+    }
+  }
+  if (!job.view.webContents.isDestroyed()) job.view.webContents.close();
+  job.resolve(result);
+}
+
+function stopPreview(status = 'stopped'): void {
+  if (!previewJob) return;
+  const job = previewJob;
+  previewJob = null;
+  destroyStreamJob(job, { status });
+}
+
+function createStreamView(): WebContentsView {
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: 'nassau-preview',
+      preload: path.join(__dirname, 'previewPreload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      devTools: !app.isPackaged,
+    },
+  });
+  const wc = view.webContents;
+  wc.setUserAgent(GENERIC_USER_AGENT);
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (event, url) => {
+    if (!isAppPageUrl(url, 'preview.html')) event.preventDefault();
+  });
+  wc.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+  return view;
+}
+
+/** Resolve a channel's stream + LAN policy from main-side state. */
+function channelStreamForPreview(
+  channelId: unknown
+): { streamUrl: string; allowPrivateHosts: boolean } | null {
+  if (typeof channelId !== 'string' || !channelId) return null;
+  const channel = stateItems(currentState()).find(
+    (i) => i.id === channelId && i.sourceType === 'channel'
+  );
+  const streamUrl = typeof channel?.streamUrl === 'string' ? channel.streamUrl : '';
+  if (!channel || !parseHttpUrl(streamUrl)) return null;
+  const allowPrivateHosts = channel.channelOrigin === 'user';
+  if (!allowPrivateHosts && urlHostIsPrivateOrLocal(streamUrl)) return null;
+  return { streamUrl, allowPrivateHosts };
+}
+
+async function startPreview(
+  channelId: unknown,
+  liveLabel: unknown,
+  connectingLabel: unknown
+): Promise<{ status: string }> {
+  if (!mainWindow || mainWindow.isDestroyed()) return { status: 'failed' };
+  const target = channelStreamForPreview(channelId);
+  if (!target) return { status: 'failed' };
+  stopPreview('superseded');
+  const view = createStreamView();
+  const token = crypto.randomBytes(12).toString('hex');
+  const result = new Promise<{ status: string; dataUrl?: string }>((resolve) => {
+    const timer = setTimeout(() => {
+      if (previewJob?.token === token) stopPreview('failed');
+    }, 20_000);
+    previewJob = {
+      view,
+      token,
+      channelId: channelId as string,
+      resolve,
+      timer,
+    };
+  });
+  view.setBounds(previewBounds);
+  // Visible from the start: Chromium will not start muted
+  // playback in a hidden WebContentsView (harness-verified), so
+  // the page itself shows the connecting pill over black until
+  // the stream plays.
+  view.setVisible(!previewOverlayHidden);
+  mainWindow.contentView.addChildView(view);
+  try {
+    await loadAppPage(view.webContents, 'preview.html');
+  } catch {
+    if (previewJob?.token === token) stopPreview('failed');
+    return result;
+  }
+  if (previewJob?.token !== token) return result;
+  view.webContents.send('nassau:preview-load', {
+    token,
+    mode: 'preview',
+    streamUrl: target.streamUrl,
+    allowPrivateHosts: target.allowPrivateHosts,
+    liveLabel: cleanDisplayText(liveLabel, 60),
+    connectingLabel: cleanDisplayText(connectingLabel, 60),
+  });
+  return result;
+}
+
+function captureSnapshotIsolated(
+  channelId: unknown
+): Promise<{ status: string; dataUrl?: string }> {
+  const run = captureChain.then(async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { status: 'failed' };
+    const target = channelStreamForPreview(channelId);
+    if (!target) return { status: 'failed' };
+    const view = createStreamView();
+    const token = crypto.randomBytes(12).toString('hex');
+    const result = new Promise<{ status: string; dataUrl?: string }>((resolve) => {
+      const timer = setTimeout(() => {
+        if (captureJob?.token === token) {
+          const job = captureJob;
+          captureJob = null;
+          destroyStreamJob(job, { status: 'failed' });
+        }
+      }, 16_000);
+      captureJob = { view, token, channelId: channelId as string, resolve, timer };
+    });
+    view.setBounds({ x: 0, y: 0, width: 320, height: 180 });
+    view.setVisible(false);
+    mainWindow.contentView.addChildView(view);
+    try {
+      await loadAppPage(view.webContents, 'preview.html');
+    } catch {
+      if (captureJob?.token === token) {
+        const job = captureJob;
+        captureJob = null;
+        destroyStreamJob(job, { status: 'failed' });
+      }
+      return result;
+    }
+    if (captureJob?.token !== token) return result;
+    view.webContents.send('nassau:preview-load', {
+      token,
+      mode: 'capture',
+      streamUrl: target.streamUrl,
+      allowPrivateHosts: target.allowPrivateHosts,
+      liveLabel: '',
+      connectingLabel: '',
+    });
+    return result;
+  });
+  captureChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+/** Report from the isolated preview/capture page. */
+function handlePreviewReport(
+  event: Electron.IpcMainEvent,
+  raw: unknown
+): void {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) return;
+  if (!isAppPageUrl(frame.url, 'preview.html')) return;
+  if (!raw || typeof raw !== 'object') return;
+  const report = raw as Record<string, unknown>;
+  const token = typeof report.token === 'string' ? report.token : '';
+  const ok = report.ok === true;
+
+  if (previewJob && token === previewJob.token && event.sender === previewJob.view.webContents) {
+    if (ok) {
+      // Live: reveal the view over the card art and settle the
+      // start call. The view keeps playing until preview-stop.
+      const job = previewJob;
+      clearTimeout(job.timer);
+      if (!previewOverlayHidden) job.view.setVisible(true);
+      job.resolve({ status: 'live' });
+    } else {
+      stopPreview('failed');
+    }
+    return;
+  }
+  if (captureJob && token === captureJob.token && event.sender === captureJob.view.webContents) {
+    const job = captureJob;
+    captureJob = null;
+    const dataUrl =
+      ok && typeof report.dataUrl === 'string' ? report.dataUrl : undefined;
+    // Validate the frame before it reaches snapshot storage:
+    // JPEG data URL, bounded size, real JPEG magic bytes.
+    let valid = false;
+    if (dataUrl && dataUrl.startsWith('data:image/jpeg;base64,')) {
+      const base64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+      if (base64.length <= 3_000_000) {
+        const bytes = Buffer.from(base64, 'base64');
+        valid =
+          bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      }
+    }
+    destroyStreamJob(job, {
+      status: valid ? 'live' : 'failed',
+      dataUrl: valid ? dataUrl : undefined,
+    });
+  }
 }
 
 function createWindow(): BrowserWindow {
@@ -4403,9 +4655,75 @@ function registerIpcHandlers(): void {
     { ok: false, hidden: false },
     async (_event, hidden: unknown) => {
       if (typeof hidden !== 'boolean') return { ok: false, hidden: webViewOverlayHidden };
+      // The isolated preview view paints over the renderer too:
+      // app overlays hide it alongside the web view (audit A3).
+      previewOverlayHidden = hidden;
+      if (previewJob && !previewJob.view.webContents.isDestroyed()) {
+        previewJob.view.setVisible(!hidden);
+      }
       return { ok: true, hidden: setWebViewOverlayHidden(hidden) };
     }
   );
+
+  /* --- Isolated IPTV preview/capture (audit A3) --- */
+
+  handleMain(
+    'nassau:preview-start',
+    { status: 'failed' },
+    async (_event, payload?: unknown) => {
+      const rec =
+        payload && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)
+          : {};
+      return startPreview(rec.channelId, rec.liveLabel, rec.connectingLabel);
+    }
+  );
+
+  handleMain('nassau:preview-stop', { ok: false }, async () => {
+    stopPreview();
+    return { ok: true };
+  });
+
+  handleMain(
+    'nassau:preview-set-bounds',
+    { ok: false },
+    async (_event, bounds?: unknown) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+      const rec =
+        bounds && typeof bounds === 'object'
+          ? (bounds as Record<string, unknown>)
+          : {};
+      const num = (v: unknown): number =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : NaN;
+      const x = num(rec.x);
+      const y = num(rec.y);
+      const width = num(rec.width);
+      const height = num(rec.height);
+      if ([x, y, width, height].some((n) => Number.isNaN(n))) return { ok: false };
+      const [contentWidth, contentHeight] = mainWindow.getContentSize();
+      const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max));
+      previewBounds = {
+        x: clamp(x, contentWidth),
+        y: clamp(y, contentHeight),
+        width: clamp(width, contentWidth),
+        height: clamp(height, contentHeight),
+      };
+      if (previewJob && !previewJob.view.webContents.isDestroyed()) {
+        previewJob.view.setBounds(previewBounds);
+      }
+      return { ok: true };
+    }
+  );
+
+  handleMain(
+    'nassau:capture-snapshot',
+    { status: 'failed' },
+    async (_event, channelId?: unknown) => captureSnapshotIsolated(channelId)
+  );
+
+  ipcMain.on('nassau:preview-report', (event, report: unknown) => {
+    handlePreviewReport(event, report);
+  });
 
   handleMain(
     'nassau:web-get-state',

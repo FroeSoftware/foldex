@@ -20,7 +20,7 @@ import {
   groupChannelsByCountry,
   snapshotKeyForUrl,
 } from '../utils/m3u';
-import { attachStream } from '../utils/iptvEngine';
+import { useIsolatedPreview } from '../hooks/useIsolatedPreview';
 import { SnapshotEntry, useChannelSnapshots } from '../hooks/useChannelSnapshots';
 import { sanitizeLogoUrlForOrigin } from '../utils/urlSafety';
 import { useT } from '../i18n';
@@ -660,36 +660,17 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
   onPlaybackResult,
 }) => {
   const t = useT();
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [previewLive, setPreviewLive] = useState(false);
-
-  useEffect(() => {
-    if (!previewing || !channel.streamUrl) {
-      setPreviewLive(false);
-      return;
+  // Isolated preview view (audit A3): stream decodes outside this
+  // renderer; the native view overlays the artwork element.
+  const { artRef, live: previewLive } = useIsolatedPreview(
+    previewing && Boolean(channel.streamUrl),
+    channel.id,
+    `▶ ${t('iptv.livePreview')}`,
+    t('iptv.playerConnecting'),
+    (ok) => {
+      if (channel.streamUrl) onPlaybackResult(channel.streamUrl, ok);
     }
-    const video = videoRef.current;
-    if (!video) return;
-    const cleanup = attachStream(video, channel.streamUrl, {
-      lowestQuality: true,
-      allowPrivateHosts: channel.channelOrigin === 'user',
-      onFatalError: () => {
-        if (channel.streamUrl) onPlaybackResult(channel.streamUrl, false);
-        setPreviewLive(false);
-      },
-    });
-    const onPlaying = () => {
-      setPreviewLive(true);
-      if (channel.streamUrl) onPlaybackResult(channel.streamUrl, true);
-    };
-    video.addEventListener('playing', onPlaying);
-    video.play().catch(() => {});
-    return () => {
-      video.removeEventListener('playing', onPlaying);
-      cleanup();
-      setPreviewLive(false);
-    };
-  }, [previewing, channel.streamUrl, channel.channelOrigin, onPlaybackResult]);
+  );
 
   const streamHost = (() => {
     try {
@@ -724,7 +705,7 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
         if (e.key === 'Enter') onOpen();
       }}
     >
-      <div className="card-artwork channel-artwork">
+      <div className="card-artwork channel-artwork" ref={(el) => { artRef.current = el; }}>
         {snapshot?.dataUrl ? (
           <img src={snapshot.dataUrl} alt="" />
         ) : safeLogoUrl ? (
@@ -743,15 +724,6 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
           </div>
         )}
 
-        {previewing && (
-          <video
-            ref={videoRef}
-            className={`channel-preview-video ${previewLive ? 'is-live' : ''}`}
-            muted
-            playsInline
-            autoPlay
-          />
-        )}
 
         <span className="channel-live-badge">{t('iptv.live')}</span>
         {channel.favorite && (

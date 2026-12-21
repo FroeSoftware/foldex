@@ -75,7 +75,7 @@ import { TvThemeEditor } from './TvThemeEditor';
 import { WebView } from '../WebView';
 import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
 import { channelMatchesTvLanguage } from '../../utils/m3u';
-import { attachStream } from '../../utils/iptvEngine';
+import { useIsolatedPreview } from '../../hooks/useIsolatedPreview';
 import { sanitizeLogoUrlForOrigin } from '../../utils/urlSafety';
 import { SnapshotEntry, useChannelSnapshots } from '../../hooks/useChannelSnapshots';
 import { TvDetail } from './TvDetail';
@@ -2990,39 +2990,20 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
   onPlaybackResult,
 }) => {
   const t = useT();
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [previewLive, setPreviewLive] = useState(false);
   const logoUrl = sanitizeLogoUrlForOrigin(item.logoUrl, item.channelOrigin === 'user');
   const showSnapshot = Boolean(snapshot?.dataUrl);
   const previewActive = previewing && Boolean(item.streamUrl);
-
-  useEffect(() => {
-    if (!previewActive || !item.streamUrl) {
-      setPreviewLive(false);
-      return;
+  // Isolated preview view (audit A3): stream decodes outside this
+  // renderer; the native view overlays the card art.
+  const { artRef, live: previewLive } = useIsolatedPreview(
+    previewActive,
+    item.id,
+    t('iptv.livePreview'),
+    t('iptv.playerConnecting'),
+    (ok) => {
+      if (item.streamUrl) onPlaybackResult(item.streamUrl, ok);
     }
-    const video = videoRef.current;
-    if (!video) return;
-    const cleanup = attachStream(video, item.streamUrl, {
-      lowestQuality: true,
-      allowPrivateHosts: item.channelOrigin === 'user',
-      onFatalError: () => {
-        if (item.streamUrl) onPlaybackResult(item.streamUrl, false);
-        setPreviewLive(false);
-      },
-    });
-    const onPlaying = () => {
-      setPreviewLive(true);
-      if (item.streamUrl) onPlaybackResult(item.streamUrl, true);
-    };
-    video.addEventListener('playing', onPlaying);
-    video.play().catch(() => undefined);
-    return () => {
-      video.removeEventListener('playing', onPlaying);
-      cleanup();
-      setPreviewLive(false);
-    };
-  }, [previewActive, item.streamUrl, item.channelOrigin, onPlaybackResult]);
+  );
 
   return (
     <div className="tv-card-wrap tv-card-wide">
@@ -3040,7 +3021,7 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
         onMouseEnter={onPreviewStart}
         onMouseLeave={onPreviewStop}
       >
-        <span className="tv-card-art">
+        <span className="tv-card-art" ref={(el) => { artRef.current = el; }}>
           {showSnapshot ? (
             <img
               className="tv-snapshot"
@@ -3053,16 +3034,6 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
             <img src={logoUrl} alt="" loading="lazy" decoding="async" />
           ) : (
             <Tv size={64} />
-          )}
-          {previewActive && (
-            <video
-              ref={videoRef}
-              className={`tv-preview-video ${previewLive ? 'is-live' : ''}`}
-              muted
-              playsInline
-              autoPlay
-              aria-label={t('iptv.livePreview')}
-            />
           )}
           {(previewLive || showSnapshot) && logoUrl && (
             <span className="tv-logo-chip" aria-hidden="true">

@@ -769,7 +769,7 @@ await check('Back from the theme editor closes the editor, not home', () => {
   assert.equal(action, 'close-theme-editor');
 });
 
-await check('IPC exactness: 60 invoke handlers incl. the two theme channels', () => {
+await check('IPC exactness: 64 invoke handlers incl. the two theme channels', () => {
   const main = fs.readFileSync(
     path.join(process.cwd(), 'electron/main.ts'),
     'utf-8'
@@ -779,7 +779,7 @@ await check('IPC exactness: 60 invoke handlers incl. the two theme channels', ()
     'utf-8'
   );
   const handlers = main.match(/handle(?:Main|Player)\(\s*'nassau:/g) ?? [];
-  assert.equal(handlers.length, 60, `handler count ${handlers.length}`);
+  assert.equal(handlers.length, 64, `handler count ${handlers.length}`);
   for (const channel of ['nassau:themes-save-custom', 'nassau:themes-open-folder']) {
     assert.ok(main.includes(`'${channel}'`), `${channel} in main`);
     assert.ok(preload.includes(`'${channel}'`), `${channel} in preload`);

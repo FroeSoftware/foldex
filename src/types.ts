@@ -819,6 +819,29 @@ declare global {
       saveIptvHealth: (map: IptvHealthMap) => Promise<{ ok: boolean }>;
       /** Open (or reuse + focus) the standalone IPTV player window. */
       openPlayer: (payload: PlayerPayload) => Promise<{ ok: boolean }>;
+      /**
+       * Start the isolated hover preview for a channel (id only;
+       * main resolves the stream). Resolves live/failed; the view
+       * keeps playing until previewStop.
+       */
+      previewStart: (payload: {
+        channelId: string;
+        liveLabel: string;
+        connectingLabel: string;
+      }) => Promise<{ status: 'live' | 'failed' | 'superseded' | 'stopped' }>;
+      previewStop: () => Promise<{ ok: boolean }>;
+      /** Position the isolated preview view over the card artwork. */
+      previewSetBounds: (bounds: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => Promise<{ ok: boolean }>;
+      /** Capture a snapshot frame in the isolated view (id only). */
+      captureSnapshot: (channelId: string) => Promise<{
+        status: 'live' | 'failed';
+        dataUrl?: string;
+      }>;
       /** Main window: subscribe to playback outcomes from the player window. */
       onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
       /** Main window: fires when the IPTV player window closes. */

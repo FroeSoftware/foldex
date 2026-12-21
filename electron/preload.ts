@@ -51,6 +51,13 @@ contextBridge.exposeInMainWorld('nassau', {
   loadIptvHealth: () => ipcRenderer.invoke('nassau:load-iptv-health'),
   saveIptvHealth: (map: unknown) => ipcRenderer.invoke('nassau:save-iptv-health', map),
   openPlayer: (payload: unknown) => ipcRenderer.invoke('nassau:open-player', payload),
+  previewStart: (payload: { channelId: string; liveLabel: string; connectingLabel: string }) =>
+    ipcRenderer.invoke('nassau:preview-start', payload),
+  previewStop: () => ipcRenderer.invoke('nassau:preview-stop'),
+  previewSetBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
+    ipcRenderer.invoke('nassau:preview-set-bounds', bounds),
+  captureSnapshot: (channelId: string) =>
+    ipcRenderer.invoke('nassau:capture-snapshot', channelId),
   onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, streamUrl: string, ok: boolean) =>
       cb(streamUrl, ok);

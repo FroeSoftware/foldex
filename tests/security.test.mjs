@@ -49,7 +49,7 @@ import {
 } from '../src/utils/urlSafety.ts';
 import { findUnprovenancedChanges } from '../electron/stateProvenance.ts';
 import { parseM3u } from '../src/utils/m3u.ts';
-import { MAX_PROBES_PER_HOST } from '../src/utils/iptvEngine.ts';
+import { MAX_PROBES_PER_HOST } from '../src/utils/iptvHealth.ts';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -878,7 +878,7 @@ await check('state-save provenance diff catches planted paths/LAN (A1)', () => {
 });
 
 await check('packaged CSP has no script unsafe-inline (A7)', () => {
-  for (const page of ['index.html', 'player.html']) {
+  for (const page of ['index.html', 'player.html', 'preview.html']) {
     const html = fs.readFileSync(path.join(process.cwd(), page), 'utf-8');
     const csp = /Content-Security-Policy"\s+content="([^"]+)"/.exec(html)?.[1] ?? '';
     const scriptSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src'));

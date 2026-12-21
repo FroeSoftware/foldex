@@ -58,7 +58,7 @@ import {
 import { sanitizeLogoUrl } from './utils/urlSafety';
 import { DropPosition, moveTabBy, moveTabRelative } from './utils/tabOrder';
 import { isOverlayOpen } from './utils/overlay';
-import { runHealthChecks } from './utils/iptvEngine';
+import { runHealthChecks } from './utils/iptvHealth';
 import { accumulatePlaytime, appendPlaySession } from './utils/detail';
 import { useGamepadCommands } from './hooks/useGamepad';
 
