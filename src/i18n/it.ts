@@ -40,6 +40,7 @@ export const it: Record<string, string> = {
   "menu.searchLabel": "Cerca nella libreria",
   "menu.clearSearch": "Cancella ricerca",
   "menu.openSettings": "Apri impostazioni",
+  'menu.phoneRemote': "Telecomando del telefono",
   "menu.mainMenu": "Menu principale",
   "sidebar.quickMenu": "Menu rapido",
   "sidebar.addTab": "Aggiungi nuova scheda",
@@ -534,17 +535,17 @@ export const it: Record<string, string> = {
 
   'tv.systemNoneDetected': "Nessuno rilevato",
 
-  'tv.systemMouseInApp': "Solo puntatore nell'app",
 
   'tv.systemChecking': "Verifica…",
   'tv.systemBackendPortal': "Portale Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Solo in modalità TV · lascia il controllo ai giochi",
+  'tv.systemScope': "Modalità desktop e TV · lascia il controllo ai giochi",
   'tv.systemHandedOff': "Controllo lasciato al gioco — telefono silenzioso tranne Home",
   'tv.remoteConnected': "Telefono connesso",
   'tv.remoteReady': "Telecomando pronto",
   'tv.connectTitle': "Collega il telefono",
+  'remote.turnOff': "Disattiva telecomando",
   'tv.connectHint': "Scansiona il codice QR, oppure apri l’indirizzo sul telefono e digita il codice.",
   'tv.connectContinue': "Continua",
   'tv.connectStarting': "Avvio del telecomando…",
@@ -568,6 +569,5 @@ export const it: Record<string, string> = {
   'tv.connectLocked': "Troppi tentativi — premi «Nuovo codice».",
   'tv.connectExpired': "Questo codice è scaduto — premi «Nuovo codice».",
   'tv.connectClosed': "L’associazione è chiusa. Scegli «Associa telefono» per aprirla.",
-  'settings.tvRemotePairClosed': "L’associazione si apre in modalità TV. Apri la modalità TV, poi scegli «Collega un telefono».",
-  'settings.tvRemoteOpenTvMode': "Apri modalità TV",
+  'settings.tvRemotePairClosed': "L'abbinamento si apre dal pulsante Telecomando nella barra superiore, o in modalità TV.",
 };

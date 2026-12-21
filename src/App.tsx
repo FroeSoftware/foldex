@@ -42,6 +42,7 @@ import {
 } from './components/ScanPreviewModal';
 import { IptvView } from './components/IptvView';
 import { TvShell } from './components/tv/TvShell';
+import { RemotePopup } from './components/RemotePopup';
 import { WebView } from './components/WebView';
 import { WebBookmarkModal } from './components/WebBookmarkModal';
 import { ChannelFormData, ChannelModal, PlaylistModal } from './components/IptvModals';
@@ -1934,6 +1935,8 @@ export const App: React.FC = () => {
   // The native web view paints over the renderer, so any app overlay
   // (settings, modal, dialog, menu) hides it — without unloading the
   // page — and closing the overlay restores it exactly as left.
+  const [remotePopupOpen, setRemotePopupOpen] = useState(false);
+
   const overlayOpen = isOverlayOpen({
     settingsOpen,
     tabModalOpen,
@@ -1950,6 +1953,7 @@ export const App: React.FC = () => {
     healthConsentOpen,
     topMenuOpen,
     sidebarMenuOpen,
+    remotePopupOpen,
   });
 
   useEffect(() => {
@@ -1959,11 +1963,24 @@ export const App: React.FC = () => {
 
   /* --- TV Remote (phone web remote) --- */
   const [tvRemoteStatus, setTvRemoteStatus] = useState<TvRemoteStatus | null>(null);
-  const [remotePointer, setRemotePointer] = useState<{ x: number; y: number; visible: boolean }>({
-    x: 0.5,
-    y: 0.5,
-    visible: false,
-  });
+  /* Top-bar Remote button: turn the remote on if needed, then open
+     the connect popup. Pairing is open only while the popup is. */
+  const openRemotePopup = useCallback(async () => {
+    if (!tvRemoteStatus?.enabled) {
+      const next = await window.nassau?.tvRemoteSetEnabled(true);
+      if (next) setTvRemoteStatus(next);
+    }
+    setRemotePopupOpen(true);
+  }, [tvRemoteStatus?.enabled]);
+
+  useEffect(() => {
+    void window.nassau?.tvRemoteSetPairingOpen(remotePopupOpen);
+    if (remotePopupOpen) {
+      void window.nassau?.tvRemoteGetStatus().then((status) => {
+        if (status) setTvRemoteStatus(status);
+      });
+    }
+  }, [remotePopupOpen]);
   const preMuteVolumeRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -1972,11 +1989,9 @@ export const App: React.FC = () => {
       if (active && status) setTvRemoteStatus(status);
     });
     const offStatus = window.nassau?.onTvRemoteStatus((status) => setTvRemoteStatus(status));
-    const offPointer = window.nassau?.onTvRemotePointer((pos) => setRemotePointer(pos));
     return () => {
       active = false;
       offStatus?.();
-      offPointer?.();
     };
   }, []);
 
@@ -2140,14 +2155,12 @@ export const App: React.FC = () => {
           command.type === 'options' ||
           command.type === 'section'
         ) {
-          setRemotePointer((p) => ({ ...p, visible: false }));
           tvNavRef.current(command);
           return;
         }
       }
       switch (command.type) {
         case 'nav': {
-          setRemotePointer((p) => ({ ...p, visible: false }));
           if (command.key === 'back') return remoteBack();
           if (command.key === 'select') return remoteActivateFocus();
           return remoteMoveFocus(command.key);
@@ -2364,6 +2377,8 @@ export const App: React.FC = () => {
             setSettingsOpen(true);
           }}
           onEnterTvMode={() => updateDisplay({ tvMode: true })}
+          remoteEnabled={tvRemoteStatus?.enabled === true}
+          onOpenRemote={() => void openRemotePopup()}
           onAddItem={() => {
             if (isIptvTab) {
               setChannelModalOpen(true);
@@ -2617,6 +2632,10 @@ export const App: React.FC = () => {
         onTvRemoteRevoke={(deviceId) => {
           void window.nassau?.tvRemoteRevoke(deviceId).then((s) => s && setTvRemoteStatus(s));
         }}
+        onOpenRemotePopup={() => {
+          setSettingsOpen(false);
+          void openRemotePopup();
+        }}
       />
 
       <TabModal
@@ -2721,6 +2740,23 @@ export const App: React.FC = () => {
         onCancel={() => handleHealthConsent(false)}
       />
 
+      {remotePopupOpen && !tvMode && (
+        <RemotePopup
+          status={tvRemoteStatus}
+          onClose={() => setRemotePopupOpen(false)}
+          onRefreshPairing={() => {
+            void window.nassau?.tvRemoteRefreshPairing().then((s) => s && setTvRemoteStatus(s));
+          }}
+          onRevokeDevice={(deviceId) => {
+            void window.nassau?.tvRemoteRevoke(deviceId).then((s) => s && setTvRemoteStatus(s));
+          }}
+          onTurnOff={() => {
+            void window.nassau?.tvRemoteSetEnabled(false).then((s) => s && setTvRemoteStatus(s));
+            setRemotePopupOpen(false);
+          }}
+        />
+      )}
+
       {toast && (
         <div
           className={`toast-banner ${activeWebBookmark ? 'toast-web' : ''}`}
@@ -2730,27 +2766,6 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* TV Remote trackpad pointer (position driven by main). */}
-      {remotePointer.visible && (
-        <div
-          className="remote-pointer"
-          style={{
-            left: `${remotePointer.x * 100}%`,
-            top: `${remotePointer.y * 100}%`,
-          }}
-          aria-hidden="true"
-        >
-          <svg width="26" height="26" viewBox="0 0 24 24">
-            <path
-              d="M5 3l14 7-6.5 1.5L9 18z"
-              fill="#ffffff"
-              stroke="#141414"
-              strokeWidth="1.6"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
-      )}
     </div>
     </LocaleProvider>
   );

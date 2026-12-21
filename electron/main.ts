@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell, WebContentsView } from 'electron';
+import { app, BrowserWindow, components, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell, WebContentsView } from 'electron';
 import * as crypto from 'node:crypto';
 import * as dns from 'node:dns';
 import * as fs from 'node:fs';
@@ -63,7 +63,7 @@ import {
   normalizeIconVariant,
   type IconVariant,
 } from './iconVariant';
-import { partitionForBookmark, validateWebUrl } from './webBookmarks';
+import { chromeUserAgent, partitionForBookmark, validateWebUrl } from './webBookmarks';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
 import {
   lanAddress,
@@ -73,7 +73,15 @@ import {
   type RemotePublicState,
 } from './tvRemote';
 import { createSystemInput } from './systemInput';
-import { decideTvRouting } from './tvRouting';
+import { nextCycledChannel } from './playerChannels';
+import { commandLiveDuringQuiet, decideTvRouting } from './tvRouting';
+import {
+  environHasSteamApp,
+  findSteamGameGroups,
+  readProcEntry,
+  validateTrackedProcess,
+} from './gameProcess';
+import { chooseSteamLaunch } from './steamLaunch';
 import {
   decodeRestoreToken,
   encodeRestoreToken,
@@ -624,7 +632,7 @@ function openPlayerWindow(payload: PlayerPayload): void {
   // TV mode: the player takes the whole TV. Back on the remote
   // leaves fullscreen first, then closes (existing routing).
   const inTvMode =
-    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+    tvModeActive();
   if (inTvMode) {
     playerWindow.once('ready-to-show', () => {
       if (playerWindow && !playerWindow.isDestroyed()) playerWindow.setFullScreen(true);
@@ -783,6 +791,9 @@ function hardenWebSession(partition: string): void {
   if (hardenedWebPartitions.has(partition)) return;
   hardenedWebPartitions.add(partition);
   const ses = session.fromPartition(partition);
+  // Present as the desktop Chrome this Chromium build actually is,
+  // so video sites serve their normal format sets.
+  ses.setUserAgent(chromeUserAgent(process.versions.chrome));
   // Sites get no mic/camera/geolocation/notifications. Fullscreen is
   // allowed for the embedded view only, so video sites can expand.
   ses.setPermissionRequestHandler((contents, permission, callback) => {
@@ -862,7 +873,7 @@ function openWebBookmark(tabId: unknown, bookmarkId: unknown): { ok: boolean; er
   const wc = view.webContents;
   // Present as the underlying Chromium, not as Electron: several
   // sites gate features (or sign-in) on the Electron UA token.
-  wc.setUserAgent(wc.getUserAgent().replace(/\sElectron\/[\d.]+/, ''));
+  wc.setUserAgent(chromeUserAgent(process.versions.chrome));
 
   // Popups are denied: a bookmark opens one site in one view.
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -976,17 +987,25 @@ const LAUNCH_WATCH_MS = 2000;
 interface SpawnWatchResult {
   ok: boolean;
   message: string;
+  /** Child pid (also its process-group id: detached spawn). */
+  pid?: number;
 }
 
 /**
  * Spawn detached, but watch the first moments: a spawn error or a nonzero
  * exit within the watch window means the launch failed and should be
- * reported instead of silently looking like nothing happened.
+ * reported instead of silently looking like nothing happened. The pid
+ * is retained by callers so a launched game can be closed later, and
+ * onExit fires whenever the child eventually exits.
  */
 function spawnWatched(
   cmd: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv },
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    onExit?: (pid: number) => void;
+  },
   displayName: string,
   successMessage: string
 ): Promise<SpawnWatchResult> {
@@ -999,10 +1018,11 @@ function spawnWatched(
       stdio: 'ignore',
     });
     child.unref();
+    const pid = child.pid;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      resolve({ ok: true, message: successMessage });
+      resolve({ ok: true, message: successMessage, pid });
     }, LAUNCH_WATCH_MS);
     child.on('error', (error) => {
       if (settled) return;
@@ -1011,6 +1031,7 @@ function spawnWatched(
       resolve({ ok: false, message: `Couldn't start ${displayName}: ${error.message}` });
     });
     child.on('exit', (code) => {
+      if (pid) options.onExit?.(pid);
       if (settled || code === 0 || code === null) return;
       settled = true;
       clearTimeout(timer);
@@ -1748,6 +1769,11 @@ interface LaunchResult {
   message: string;
   updatedTargetPath?: string;
   updatedLaunchArgs?: string;
+  /** Direct-spawn tracking for the game handoff (Back closes it). */
+  pid?: number;
+  startTime?: string;
+  program?: string;
+  generation?: number;
 }
 
 function sanitizedSpawnEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -1860,16 +1886,28 @@ async function launchEmulatorTarget(
     recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
   }
 
+  const generation = ++gameLaunchGeneration;
   const result = await spawnWatched(
     argv[0],
     [...argv.slice(1), target],
-    { env: sanitizedSpawnEnv() },
+    {
+      env: sanitizedSpawnEnv(),
+      onExit: (pid) => {
+        if (gameLaunch?.generation === generation && gameLaunch.pid === pid) {
+          gameLaunch = null;
+        }
+      },
+    },
     displayName,
     `Launched ${title} with ${displayName}`
   );
+  const entry = result.pid ? readProcEntry(result.pid) : null;
   return {
     ...result,
     updatedLaunchArgs: fromDetection ? command : undefined,
+    startTime: entry?.startTime,
+    program: argv[0],
+    generation,
   };
 }
 
@@ -1951,15 +1989,60 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
     recordTrustedLaunch(trustArgv, `${title} (${target})`);
   }
 
-  return spawnWatched(
+  const generation = ++gameLaunchGeneration;
+  const result = await spawnWatched(
     argv[0],
     argv.slice(1),
-    { cwd: path.dirname(target), env },
+    {
+      cwd: path.dirname(target),
+      env,
+      onExit: (pid) => {
+        if (gameLaunch?.generation === generation && gameLaunch.pid === pid) {
+          gameLaunch = null;
+        }
+      },
+    },
     displayName,
     runner === 'proton'
       ? `Launched ${title} with ${displayName} (no Steam needed)`
       : `Launched ${title} via Wine`
   );
+  const entry = result.pid ? readProcEntry(result.pid) : null;
+  return {
+    ...result,
+    startTime: entry?.startTime,
+    program: argv[0],
+    generation,
+  };
+}
+
+/**
+ * Launch a Steam game silently (`steam -silent steam://…`) so a
+ * cold Steam start goes to the tray instead of opening its main
+ * window. Falls back to the system steam:// handler when no steam
+ * binary resolves or the spawn fails; a fallback failure throws
+ * into the caller's existing error path.
+ */
+async function launchSteamGame(appId: string): Promise<void> {
+  const binary =
+    resolveSystemProgram('steam') ??
+    (statFile('/usr/bin/steam') ? '/usr/bin/steam' : null);
+  const plan = chooseSteamLaunch(appId, binary);
+  if (!plan) throw new Error('invalid Steam app id');
+  if (plan.kind === 'spawn') {
+    const spawned = await new Promise<boolean>((resolve) => {
+      const child = spawn(plan.binary, plan.args, {
+        detached: true,
+        stdio: 'ignore',
+        env: sanitizedSpawnEnv(),
+      });
+      child.unref();
+      child.once('spawn', () => resolve(true));
+      child.once('error', () => resolve(false));
+    });
+    if (spawned) return;
+  }
+  await shell.openExternal(plan.kind === 'external' ? plan.url : plan.args[1]);
 }
 
 async function launchItemById(itemId: unknown): Promise<LaunchResult> {
@@ -1987,7 +2070,11 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
     state && typeof state.emulatorDefaults === 'object' && state.emulatorDefaults !== null
       ? (state.emulatorDefaults as Record<string, string>)
       : {};
-  const fullscreen = state?.launchFullscreen === true;
+  // TV launches always ask emulators for fullscreen (couch use);
+  // the desktop toggle keeps governing desktop launches. Steam and
+  // .exe games get no injected args — their own saved display
+  // setting decides, with per-item launchArgs as the override.
+  const fullscreen = state?.launchFullscreen === true || tvModeActive();
 
   try {
     if (sourceType === 'steam' || target.startsWith('steam://')) {
@@ -1996,8 +2083,13 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
       if (!url) {
         return { ok: false, message: `"${title}" doesn't have a valid Steam game ID.` };
       }
-      await shell.openExternal(url);
-      gameLaunch = { at: Date.now(), title };
+      await launchSteamGame(appId ?? '');
+      gameLaunch = {
+        at: Date.now(),
+        title,
+        steamAppId: appId ?? undefined,
+        generation: ++gameLaunchGeneration,
+      };
       return { ok: true, message: `Launched ${title}` };
     }
 
@@ -2038,7 +2130,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         fullscreen,
         extracted.launchArgs
       );
-      if (result.ok) gameLaunch = { at: Date.now(), title };
+      trackGameLaunch(title, result);
       return { ...result, updatedTargetPath: extracted.extractedPath };
     }
 
@@ -2047,13 +2139,13 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         return { ok: false, message: `"${title}" is not a Windows .exe file.` };
       }
       const result = await launchExeTarget(item, target);
-      if (result.ok) gameLaunch = { at: Date.now(), title };
+      trackGameLaunch(title, result);
       return result;
     }
 
     if (sourceType === 'emulator') {
       const result = await launchEmulatorTarget(target, item, defaults, fullscreen);
-      if (result.ok) gameLaunch = { at: Date.now(), title };
+      trackGameLaunch(title, result);
       return result;
     }
 
@@ -2105,8 +2197,6 @@ interface TvRemoteStatusPayload {
 let tvRemoteEnabled = false;
 let musicReport = { musicPlaying: false, musicTitle: null as string | null, musicVolume: 0.5, view: 'library' };
 let playerRemoteState: { playing: boolean; volume: number; muted: boolean; title: string } | null = null;
-let pointerPos = { x: 0, y: 0 };
-let pointerVisible = false;
 
 /* --- TV Remote system backends (real mouse/keys, system volume,
    MPRIS external-player control). Input injection is reachable only
@@ -2117,17 +2207,146 @@ let lastExternalLaunch: LastExternalLaunch | null = null;
 /**
  * Game handoff (TV-remote scope): set when Nassau launches a game
  * (Steam, .exe/Proton, emulator, zipped ROM). While set and Nassau
- * is unfocused, the phone goes quiet except Home. Cleared when a
- * Nassau window regains focus or Home is pressed. Media launches
- * (shell.openPath) and http(s) opens never set it. A game focused
- * manually, not launched by Nassau, is not detected.
+ * is unfocused, the phone goes quiet except Home (raise Nassau,
+ * game keeps running) and Back (close the game, raise Nassau).
+ * Cleared when a Nassau window regains focus, Home/Back is
+ * pressed, or a directly spawned game exits on its own. Media
+ * launches (shell.openPath) and http(s) opens never set it. A game
+ * focused manually, not launched by Nassau, is not detected.
+ *
+ * Direct spawns record pid/pgid plus the process start time and
+ * program, re-validated against /proc before any signal, so Back
+ * can only ever close the exact process Nassau started. Steam
+ * launches record the app id; Back finds that game's processes by
+ * their SteamAppId/SteamGameId environment.
  */
-let gameLaunch: { at: number; title: string } | null = null;
+interface GameLaunch {
+  at: number;
+  title: string;
+  generation: number;
+  pid?: number;
+  pgid?: number;
+  startTime?: string;
+  program?: string;
+  steamAppId?: string;
+}
+
+let gameLaunch: GameLaunch | null = null;
+let gameLaunchGeneration = 0;
+
+function tvModeActive(): boolean {
+  return ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+}
+
+/** Record a successful direct-spawn launch for the game handoff. */
+function trackGameLaunch(title: string, result: LaunchResult): void {
+  if (!result.ok) return;
+  if (result.pid) {
+    const entry = readProcEntry(result.pid);
+    // Already gone (exited cleanly during the watch window): no
+    // handoff to hold.
+    if (!entry || !validateTrackedProcess(entry, result)) return;
+    gameLaunch = {
+      at: Date.now(),
+      title,
+      pid: result.pid,
+      pgid: entry.pgrp,
+      startTime: result.startTime ?? entry.startTime,
+      program: result.program,
+      generation: result.generation ?? ++gameLaunchGeneration,
+    };
+    return;
+  }
+  gameLaunch = {
+    at: Date.now(),
+    title,
+    generation: result.generation ?? ++gameLaunchGeneration,
+  };
+}
+
+function ownPgid(): number {
+  return readProcEntry(process.pid)?.pgrp ?? process.pid;
+}
+
+function signalGameGroup(pgid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gameGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** SIGTERM a launched game's process group; SIGKILL after a grace. */
+function terminateGameGroup(pgid: number): void {
+  if (pgid <= 1 || pgid === ownPgid()) return;
+  if (!signalGameGroup(pgid, 'SIGTERM')) return;
+  const timer = setTimeout(() => {
+    if (gameGroupAlive(pgid)) signalGameGroup(pgid, 'SIGKILL');
+  }, 3000);
+  timer.unref();
+}
+
+function raiseNassau(closePlayer: boolean): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  if (closePlayer && playerWindow && !playerWindow.isDestroyed()) {
+    playerWindow.close();
+  }
+}
+
+/**
+ * Remote Back during a game: close only the game Nassau launched
+ * (validated tracked process, or the tracked Steam app's process
+ * groups), then raise Nassau. A game already gone just raises.
+ */
+function closeLaunchedGame(): void {
+  const launch = gameLaunch;
+  gameLaunch = null;
+  if (launch?.pid && launch.pgid) {
+    const entry = readProcEntry(launch.pid);
+    if (entry && entry.pgrp === launch.pgid && validateTrackedProcess(entry, launch)) {
+      terminateGameGroup(launch.pgid);
+    }
+  } else if (launch?.steamAppId) {
+    const appId = launch.steamAppId;
+    for (const group of findSteamGameGroups(appId, ownPgid())) {
+      // Re-validate right before signaling: a pid recycled since
+      // the scan must not be signaled.
+      const stillValid = group.pids.some((pid) => {
+        const entry = readProcEntry(pid);
+        return (
+          entry !== null &&
+          entry.pgrp === group.pgid &&
+          environHasSteamApp(entry.environ, appId)
+        );
+      });
+      if (stillValid) terminateGameGroup(group.pgid);
+    }
+  }
+  raiseNassau(false);
+}
 
 const systemInput = createSystemInput({
   getRestoreToken: () => portalRestoreToken ?? undefined,
   onRestoreToken: (token) => {
     portalRestoreToken = token;
+    persistTvRemoteSystem();
+  },
+  onClearRestoreToken: () => {
+    portalRestoreToken = null;
     persistTvRemoteSystem();
   },
   log: (message) => console.log(`[tv-system-input] ${message}`),
@@ -2160,12 +2379,11 @@ function persistTvRemoteSystem(): void {
   saveStateToDisk(state);
 }
 
-/** Start the system-input session early (portal consent) when TV
- * mode is up and the remote server is on. */
+/** Start the system-input session early (portal consent) whenever
+ * the remote server is on — system input serves desktop and TV
+ * mode alike. */
 function maybeEnsureSystemInput(): void {
-  const inTvMode =
-    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
-  if (inTvMode && tvRemoteEnabled) void systemInput.ensureSession();
+  if (tvRemoteEnabled) void systemInput.ensureSession();
 }
 
 let systemVolumeCache: { state: SystemVolumeState; at: number } | null = null;
@@ -2208,12 +2426,12 @@ function refreshMprisTarget(force = false): Promise<MprisPlayerInfo | null> {
   return mprisRefresh;
 }
 
-/** Current TV-remote routing scope (TV mode only, hand off to games). */
+/** Current phone-remote routing scope (both modes, hand off to games). */
 function currentTvRouting() {
   void refreshMprisTarget();
   return decideTvRouting({
-    tvMode:
-      ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true,
+    remoteEnabled: tvRemoteEnabled,
+    tvMode: tvModeActive(),
     gameActive: gameLaunch !== null,
     mprisPlaying: mprisCache?.target?.playbackStatus === 'Playing',
     nassauFocused: Boolean(
@@ -2240,7 +2458,7 @@ async function tvSystemStatus(): Promise<{
     mpris,
     routing: {
       tvMode:
-        ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true,
+        tvModeActive(),
       gameActive: gameLaunch !== null,
       quiet: routing.quiet,
     },
@@ -2260,19 +2478,18 @@ const tvRemote = new TvRemoteServer({
 });
 
 function remotePublicState(): RemotePublicState {
-  // System volume / MPRIS readout is TV-mode scope; the desktop
-  // remote keeps the legacy internal readout. Keep the caches warm
-  // in TV mode only (refreshes throttle to one per 2s).
-  const inTvMode =
-    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
-  if (inTvMode) {
-    void refreshSystemVolume();
-    void refreshMprisTarget();
-  }
+  // System volume / MPRIS readout follows the remote in both
+  // modes. Keep the caches warm (refreshes throttle to one per 2s).
+  void refreshSystemVolume();
+  void refreshMprisTarget();
   const sysVol =
-    inTvMode && systemVolumeCache && systemVolumeCache.state.available
+    systemVolumeCache && systemVolumeCache.state.available
       ? systemVolumeCache.state
       : null;
+  // The phone trackpad drives the system mouse whenever the
+  // remote is on; the page disables it only during a game
+  // handoff (quiet), when pointer commands drop anyway.
+  const trackpad = currentTvRouting().systemInput;
 
   if (playerWindow && !playerWindow.isDestroyed() && playerRemoteState) {
     // Nassau's own player keeps the readout; volume follows the
@@ -2284,10 +2501,11 @@ function remotePublicState(): RemotePublicState {
       muted: sysVol ? sysVol.muted : playerRemoteState.muted,
       fullscreen: playerWindow.isFullScreen(),
       view: 'player',
+      trackpad,
     };
   }
 
-  const mprisTarget = inTvMode ? (mprisCache?.target ?? null) : null;
+  const mprisTarget = mprisCache?.target ?? null;
   const mprisActive =
     mprisTarget &&
     (mprisTarget.playbackStatus === 'Playing' ||
@@ -2303,6 +2521,7 @@ function remotePublicState(): RemotePublicState {
       muted: sysVol ? sysVol.muted : false,
       fullscreen: mprisActive.fullscreen,
       view: musicReport.view,
+      trackpad,
     };
   }
 
@@ -2313,6 +2532,7 @@ function remotePublicState(): RemotePublicState {
     muted: sysVol ? sysVol.muted : false,
     fullscreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
     view: musicReport.view,
+    trackpad,
   };
 }
 
@@ -2417,101 +2637,25 @@ function activeWebContents(): Electron.WebContents | null {
 }
 
 /**
- * Route pointer input to whichever surface is under the pointer:
- * the embedded web view (local coords) or the window renderer.
+ * Cycle the standalone player to the previous/next channel.
+ * Favorites come first (the order the favorites row shows), then
+ * the rest of the list; wrapping is handled by nextCycledChannel.
  */
-function sendPointerInput(
-  type: 'mouseMove' | 'mouseDown' | 'mouseUp',
-  button: 'left' | 'right' = 'left'
-): void {
-  const webContents = activeWebContents();
-  if (
-    webContents &&
-    pointerPos.x >= webViewBounds.x &&
-    pointerPos.x < webViewBounds.x + webViewBounds.width &&
-    pointerPos.y >= webViewBounds.y &&
-    pointerPos.y < webViewBounds.y + webViewBounds.height
-  ) {
-    webContents.sendInputEvent({
-      type,
-      x: pointerPos.x - webViewBounds.x,
-      y: pointerPos.y - webViewBounds.y,
-      ...(type === 'mouseMove' ? {} : { button, clickCount: 1 }),
-    });
-    return;
-  }
-  const target = remoteTargetWindow();
-  if (!target) return;
-  target.webContents.sendInputEvent({
-    type,
-    x: pointerPos.x,
-    y: pointerPos.y,
-    ...(type === 'mouseMove' ? {} : { button, clickCount: 1 }),
-  });
-}
-
-/** In-app pointer fallback for trackpad scroll (system input off). */
-function sendPointerWheel(deltaY: number): void {
-  const webContents = activeWebContents();
-  if (
-    webContents &&
-    pointerPos.x >= webViewBounds.x &&
-    pointerPos.x < webViewBounds.x + webViewBounds.width &&
-    pointerPos.y >= webViewBounds.y &&
-    pointerPos.y < webViewBounds.y + webViewBounds.height
-  ) {
-    webContents.sendInputEvent({
-      type: 'mouseWheel',
-      x: pointerPos.x - webViewBounds.x,
-      y: pointerPos.y - webViewBounds.y,
-      deltaY: -deltaY,
-    });
-    return;
-  }
-  const target = remoteTargetWindow();
-  if (!target) return;
-  target.webContents.sendInputEvent({
-    type: 'mouseWheel',
-    x: pointerPos.x,
-    y: pointerPos.y,
-    deltaY: -deltaY,
-  });
-}
-
-function sendPointerOverlay(): void {
-  const target = remoteTargetWindow();
-  if (!target || target !== mainWindow) return;
-  const [w, h] = target.getContentSize();
-  target.webContents.send('nassau:tv-remote-pointer', {
-    x: w > 0 ? pointerPos.x / w : 0,
-    y: h > 0 ? pointerPos.y / h : 0,
-    visible: pointerVisible,
-  });
-}
-
-/** Cycle the standalone player to the previous/next saved channel. */
 function cyclePlayerChannel(delta: -1 | 1): boolean {
   if (!playerWindow || playerWindow.isDestroyed() || !pendingPlayerPayload) return false;
-  const channels = stateItems(currentState())
-    .filter(
-      (item) =>
-        item.sourceType === 'channel' &&
-        typeof item.streamUrl === 'string' &&
-        parseHttpUrl(item.streamUrl)
-    )
-    .sort((a, b) => {
-      const ao = typeof a.order === 'number' ? a.order : 0;
-      const bo = typeof b.order === 'number' ? b.order : 0;
-      return ao - bo;
-    });
-  if (channels.length < 2) return false;
-  const currentIndex = channels.findIndex(
-    (item) => item.streamUrl === pendingPlayerPayload?.streamUrl
+  const channels = stateItems(currentState()).filter(
+    (item) =>
+      item.sourceType === 'channel' &&
+      typeof item.streamUrl === 'string' &&
+      parseHttpUrl(item.streamUrl)
   );
-  const next =
-    currentIndex >= 0
-      ? channels[(currentIndex + delta + channels.length) % channels.length]
-      : channels[0];
+  if (channels.length < 2) return false;
+  const next = nextCycledChannel(
+    channels,
+    pendingPlayerPayload.streamUrl,
+    delta
+  );
+  if (!next) return false;
   const subtitle = [next.countryName, next.category]
     .filter((v): v is string => typeof v === 'string' && v.length > 0)
     .join(' • ');
@@ -2536,21 +2680,28 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   const toPlayer = (action: 'playpause' | 'volume' | 'mute' | 'fullscreen', delta?: number) => {
     if (playerOpen) playerWindow?.webContents.send('nassau:player-remote-control', { action, delta });
   };
-  // Scope (user's pick): system control is TV-mode only, and the
-  // phone goes quiet while a Nassau-launched game is in front —
-  // every command except Home is dropped. Home ends the handoff.
+  // Scope (user's pick): system control follows the remote in
+  // both modes, and the phone goes quiet while a Nassau-launched
+  // game is in front —
+  // every command except Home and Back is dropped. Home raises
+  // Nassau and leaves the game running; Back closes the game.
   const routing = currentTvRouting();
-  if (routing.quiet && command.type !== 'home') return;
+  if (routing.quiet && !commandLiveDuringQuiet(command)) return;
+  if (routing.quiet && command.type === 'nav' && command.key === 'back') {
+    closeLaunchedGame();
+    return;
+  }
 
   // System input drives the real desktop when the scope allows it
-  // and a backend session is live. While a session is still
-  // starting (portal consent), kick it off and keep the in-app
-  // behavior for this command.
+  // and a backend session is live. Whenever the remote is on and
+  // no backend is up, (re)start the session — throttling and
+  // auto-recovery live inside systemInput, so a dead session can
+  // never strand TV mode on a fallback.
   const sysInputActive = (): boolean => {
     if (!routing.systemInput) return false;
     const status = systemInput.status();
     if (status.available) return true;
-    if (status.backend !== 'fallback') void systemInput.ensureSession();
+    void systemInput.ensureSession();
     return false;
   };
   const nassauFocused = (): boolean =>
@@ -2559,7 +2710,7 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
         (playerWindow && !playerWindow.isDestroyed() && playerWindow.isFocused())
     );
   const inTvMode = (): boolean =>
-    ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
+    tvModeActive();
 
   const dispatchNavInternal = (key: 'up' | 'down' | 'left' | 'right' | 'select' | 'back'): void => {
     if (playerOpen) {
@@ -2712,14 +2863,10 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'home': {
-      // Home always works and ends any game handoff.
+      // Home always works and ends any game handoff; a running
+      // game is left running.
       gameLaunch = null;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-      }
-      if (playerOpen) playerWindow?.close();
+      raiseNassau(true);
       toMain(command);
       return;
     }
@@ -2749,47 +2896,28 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'pointer-show': {
-      // The real cursor is already visible; nothing to show.
-      if (sysInputActive()) return;
-      const target = remoteTargetWindow();
-      if (!target) return;
-      const [w, h] = target.getContentSize();
-      pointerPos = { x: Math.round(w / 2), y: Math.round(h / 2) };
-      pointerVisible = true;
-      target.webContents.sendInputEvent({ type: 'mouseMove', x: pointerPos.x, y: pointerPos.y });
-      sendPointerOverlay();
+      // No in-app pointer anywhere: the trackpad drives the real
+      // system cursor whenever the remote is on (both modes).
+      // Showing the trackpad just kicks the session off if needed.
+      if (routing.systemInput) sysInputActive();
       return;
     }
     case 'pointer-move': {
-      if (sysInputActive()) {
+      if (routing.systemInput && sysInputActive()) {
         systemInput.pointerMove(command.dx, command.dy);
-        return;
       }
-      const target = remoteTargetWindow();
-      if (!target) return;
-      const [w, h] = target.getContentSize();
-      pointerPos = {
-        x: Math.max(0, Math.min(w - 1, pointerPos.x + command.dx)),
-        y: Math.max(0, Math.min(h - 1, pointerPos.y + command.dy)),
-      };
-      pointerVisible = true;
-      sendPointerInput('mouseMove');
-      sendPointerOverlay();
       return;
     }
     case 'pointer-click': {
-      const button = command.button === 'right' ? 'right' : 'left';
-      if (sysInputActive()) {
-        systemInput.pointerClick(button);
-        return;
+      if (routing.systemInput && sysInputActive()) {
+        systemInput.pointerClick(command.button === 'right' ? 'right' : 'left');
       }
-      sendPointerInput('mouseDown', button);
-      sendPointerInput('mouseUp', button);
       return;
     }
     case 'pointer-scroll': {
-      if (sysInputActive()) systemInput.pointerScroll(command.dy);
-      else sendPointerWheel(command.dy);
+      if (routing.systemInput && sysInputActive()) {
+        systemInput.pointerScroll(command.dy);
+      }
       return;
     }
   }
@@ -2815,12 +2943,9 @@ function registerIpcHandlers(): void {
   handleMain('nassau:set-tv-fullscreen', false, async (_event, on: unknown) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.setFullScreen(on === true);
-    // Entering TV mode: start the system-input session now so any
-    // portal consent dialog appears while the user is at the TV,
-    // not on the first trackpad swipe. Exiting tears it down —
-    // system input is TV-mode only.
-    if (on === true && tvRemoteEnabled) void systemInput.ensureSession();
-    if (on !== true) systemInput.suspend();
+    // The system-input session follows the remote, not TV mode:
+    // entering TV mode with the remote on just makes sure it is up.
+    if (on === true) maybeEnsureSystemInput();
     return mainWindow.isFullScreen();
   });
 
@@ -3603,8 +3728,34 @@ app.on('second-instance', () => {
   }
 });
 
+/**
+ * Widevine CDM (Castlabs Electron): start the component install early
+ * so the download overlaps the rest of startup. Bounded wait — if the
+ * CDM can't install (offline, component service down), the app still
+ * starts and DRM content simply stays unavailable, as on stock
+ * Electron. Windows are created only after this settles.
+ */
+async function waitForWidevineComponents(): Promise<void> {
+  const timeoutMs = 15_000;
+  try {
+    const results = await Promise.race([
+      components.whenReady(),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+    console.log(`[widevine] components ready: ${JSON.stringify(results)}`);
+    console.log(`[widevine] status: ${JSON.stringify(components.status())}`);
+  } catch (err) {
+    console.log(
+      `[widevine] CDM unavailable, continuing without DRM: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
+  const widevineReady = waitForWidevineComponents();
   // Nassau needs no mic/camera/geolocation/notifications — deny all,
   // except fullscreen for the player window (its whole job). The
   // deny-all handler previously also blocked the player's HTML
@@ -3652,9 +3803,10 @@ app.whenReady().then(async () => {
   setCoverHostResolver(resolveHostAddresses);
   registerMediaProtocol();
   registerIpcHandlers();
+  await widevineReady;
   createWindow();
-  // A profile saved in TV mode with the remote on comes back in TV
-  // mode; start the system-input session alongside it.
+  // A profile with the remote on starts the system-input session
+  // alongside it, in whichever mode it comes back.
   maybeEnsureSystemInput();
 
   app.on('activate', () => {

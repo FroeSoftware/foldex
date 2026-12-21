@@ -46,6 +46,27 @@ export interface TvOptionsData {
   bookmarks: WebBookmark[];
 }
 
+/* --- Windowed section grids ---
+ * TV section grids render in batches so a multi-thousand-channel
+ * catalog does not mount every card (and decode every logo) on
+ * section entry, and D-pad geometry stays over ~100 focusables
+ * instead of thousands. The batch grows as focus or scroll nears
+ * the rendered end; every entry remains reachable. */
+
+export const TV_GRID_BATCH = 48;
+export const TV_GRID_GROW_MARGIN = 18;
+
+/** Next rendered-count limit after one growth step. */
+export function grownGridLimit(current: number, total: number): number {
+  if (current >= total) return current;
+  return Math.min(total, current + TV_GRID_BATCH);
+}
+
+/** True when focus at `index` is close enough to the rendered end to grow. */
+export function shouldGrowGrid(index: number, limit: number): boolean {
+  return Number.isFinite(index) && index >= limit - TV_GRID_GROW_MARGIN;
+}
+
 /** Resolve the options target for a focused element's tv id. */
 export function resolveOptionsTarget(
   focusId: string | null,

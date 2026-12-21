@@ -309,7 +309,6 @@ export const LibraryGrid: React.FC<LibraryGridProps> = ({
                         }
                       }}
                     >
-                      <div className="folder-tab-lip" />
                       <div className="card-artwork folder-artwork">
                         {sub.coverImage ? (
                           <img src={toMediaUrl(sub.coverImage)} alt={sub.name} />

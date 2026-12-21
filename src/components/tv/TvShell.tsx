@@ -49,9 +49,12 @@ import {
   tvFocusables,
 } from '../../utils/tvFocus';
 import {
+  TV_GRID_BATCH,
   TvOptionsTarget,
+  grownGridLimit,
   resolveOptionsTarget,
   shouldCloseWeb,
+  shouldGrowGrid,
 } from '../../utils/tvNavigation';
 import { renderTabIcon } from '../TabIcon';
 import { WebView } from '../WebView';
@@ -114,6 +117,44 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
   const { state, tvRemoteStatus } = props;
   const t = useT();
   const [screen, setScreen] = useState<TvScreen>({ kind: 'home' });
+  /* Windowed section grids: rendered-card limit per list key
+     ('iptv', 'iptv-favorites', 'library'), reset per screen. */
+  const [gridLimits, setGridLimits] = useState<Record<string, number>>({});
+  const gridTotalsRef = useRef<Record<string, number>>({});
+  const gridLimitFor = useCallback(
+    (key: string) => gridLimits[key] ?? TV_GRID_BATCH,
+    [gridLimits]
+  );
+  const growGrid = useCallback((key: string) => {
+    setGridLimits((prev) => {
+      const total = gridTotalsRef.current[key] ?? 0;
+      const current = prev[key] ?? TV_GRID_BATCH;
+      const next = grownGridLimit(current, total);
+      if (next === current) return prev;
+      return { ...prev, [key]: next };
+    });
+  }, []);
+  const screenKey =
+    screen.kind === 'section'
+      ? `section:${screen.tabId}:${screen.subsectionId ?? ''}`
+      : screen.kind;
+  useEffect(() => {
+    setGridLimits({});
+  }, [screenKey]);
+  /* After a D-pad move, grow the focused card's list when focus
+     nears the rendered end (or lands on the add-card past it). */
+  const maybeGrowGrid = useCallback(() => {
+    const current = currentTvFocus(tvFocusables());
+    if (!current) return;
+    if (current.dataset.tvId === 'add-card') {
+      for (const key of Object.keys(gridTotalsRef.current)) growGrid(key);
+      return;
+    }
+    const key = current.dataset.tvGridKey;
+    const index = Number(current.dataset.tvGridIndex);
+    if (!key) return;
+    if (shouldGrowGrid(index, gridLimitFor(key))) growGrid(key);
+  }, [gridLimitFor, growGrid]);
   const [options, setOptions] = useState<OptionsTarget | null>(null);
   /* Connect popup: shown on TV-mode entry when no phone is paired yet
      (a paired phone goes straight in); reachable again from TV
@@ -233,24 +274,30 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
   const [query, setQuery] = useState('');
   const [clock, setClock] = useState(() => new Date());
   /* System-control status (system mouse/volume, external player),
-     fetched from main each time TV settings opens. */
+     polled while TV settings is open so recovery and backend
+     changes show up live instead of going stale. */
   const [systemStatus, setSystemStatus] = useState<TvSystemStatus | null>(null);
   const [systemStatusLoaded, setSystemStatusLoaded] = useState(false);
   useEffect(() => {
     if (screen.kind !== 'settings') return;
     let cancelled = false;
-    (window.nassau?.getTvSystemStatus() ?? Promise.resolve(null))
-      .then((status) => {
-        if (!cancelled) setSystemStatus(status);
-      })
-      .catch(() => {
-        if (!cancelled) setSystemStatus(null);
-      })
-      .finally(() => {
-        if (!cancelled) setSystemStatusLoaded(true);
-      });
+    const refresh = () => {
+      (window.nassau?.getTvSystemStatus() ?? Promise.resolve(null))
+        .then((status) => {
+          if (!cancelled) setSystemStatus(status);
+        })
+        .catch(() => {
+          if (!cancelled) setSystemStatus(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSystemStatusLoaded(true);
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [screen.kind]);
   const optionsReturnIdRef = useRef<string | null>(null);
@@ -504,8 +551,9 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       }
       if (key === 'select') return activateFocused();
       moveTvFocus(key);
+      maybeGrowGrid();
     },
-    [activateFocused, handleBack]
+    [activateFocused, handleBack, maybeGrowGrid]
   );
 
   useEffect(() => {
@@ -623,7 +671,12 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
 
   /* --- Card renderers --- */
 
-  const itemCard = (item: LibraryEntry, first = false) => {
+  const itemCard = (
+    item: LibraryEntry,
+    first = false,
+    gridKey?: string,
+    gridIndex?: number
+  ) => {
     const id = `item-${item.id}`;
     const isChannel = item.sourceType === 'channel';
     const cover = isChannel ? item.logoUrl : item.coverImage;
@@ -636,11 +689,13 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           data-tv-focusable="true"
           data-tv-id={id}
           data-tv-focus-first={first ? 'true' : undefined}
+          data-tv-grid-key={gridKey}
+          data-tv-grid-index={gridIndex}
           onClick={() => activateItem(item)}
         >
           <span className="tv-card-art">
             {coverUrl ? (
-              <img src={coverUrl} alt="" />
+              <img src={coverUrl} alt="" loading="lazy" decoding="async" />
             ) : isChannel ? (
               <Tv size={64} />
             ) : (
@@ -684,7 +739,11 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           }}
         >
           <span className="tv-card-art">
-            {coverUrl ? <img src={coverUrl} alt="" /> : <Folder size={64} />}
+            {coverUrl ? (
+              <img src={coverUrl} alt="" loading="lazy" decoding="async" />
+            ) : (
+              <Folder size={64} />
+            )}
           </span>
           <span className="tv-card-title">{sub.name}</span>
           <span className="tv-card-sub">
@@ -723,6 +782,8 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
                 className="tv-bookmark-cover"
                 src={coverUrl}
                 alt=""
+                loading="lazy"
+                decoding="async"
                 onError={() =>
                   setBrokenBookmarkCovers((prev) => new Set(prev).add(bookmark.id))
                 }
@@ -875,6 +936,12 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     if (tab.kind === 'iptv') {
       const channels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
       const favorites = channels.filter((c) => c.favorite);
+      gridTotalsRef.current = {
+        iptv: channels.length,
+        'iptv-favorites': favorites.length,
+      };
+      const shownChannels = channels.slice(0, gridLimitFor('iptv'));
+      const shownFavorites = favorites.slice(0, gridLimitFor('iptv-favorites'));
       return (
         <div className="tv-section">
           {crumbs}
@@ -882,14 +949,16 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             <>
               <h2 className="tv-row-title">{t('tv.liveFavorites')}</h2>
               <div className="tv-grid tv-grid-wide">
-                {favorites.map((item, idx) => itemCard(item, idx === 0))}
+                {shownFavorites.map((item, idx) =>
+                  itemCard(item, idx === 0, 'iptv-favorites', idx)
+                )}
               </div>
               <h2 className="tv-row-title">{t('tv.allChannels')}</h2>
             </>
           )}
           <div className="tv-grid tv-grid-wide">
-            {channels.map((item, idx) =>
-              itemCard(item, favorites.length === 0 && idx === 0)
+            {shownChannels.map((item, idx) =>
+              itemCard(item, favorites.length === 0 && idx === 0, 'iptv', idx)
             )}
             <button
               type="button"
@@ -908,6 +977,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     }
 
     if (tab.kind === 'web') {
+      gridTotalsRef.current = {};
       const tabBookmarks = bookmarks
         .filter((b) => b.tabId === tab.id)
         .sort((a, b) => a.order - b.order);
@@ -937,13 +1007,17 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     const childItems = itemsOf(tab.id).filter(
       (i) => i.subsectionId === subsectionId
     );
+    gridTotalsRef.current = { library: childItems.length };
+    const shownItems = childItems.slice(0, gridLimitFor('library'));
     const firstIsSub = childSubs.length > 0;
     return (
       <div className="tv-section">
         {crumbs}
         <div className="tv-grid">
           {childSubs.map((sub, idx) => subCard(sub, idx === 0))}
-          {childItems.map((item, idx) => itemCard(item, !firstIsSub && idx === 0))}
+          {shownItems.map((item, idx) =>
+            itemCard(item, !firstIsSub && idx === 0, 'library', idx)
+          )}
           <button
             type="button"
             className="tv-card tv-add-card"
@@ -1228,13 +1302,14 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
                           ? 'tv.systemBackendX11'
                           : 'tv.systemBackendYdotool',
                     )
-                  : t('tv.systemMouseInApp')}
+                  : t('tv.systemUnavailable')}
             </span>
           </div>
           {systemStatusLoaded &&
             systemStatus &&
-            !systemStatus.input.available &&
-            systemStatus.input.reason && (
+            systemStatus.input.reason &&
+            (!systemStatus.input.available ||
+              systemStatus.input.reason.includes('granted')) && (
               <p className="tv-settings-note">{systemStatus.input.reason}</p>
             )}
           <div className="tv-settings-row">
@@ -1539,7 +1614,15 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           </button>
         </nav>
 
-        <main className="tv-main">
+        <main
+          className="tv-main"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollTop + el.clientHeight > el.scrollHeight - 800) {
+              for (const key of Object.keys(gridTotalsRef.current)) growGrid(key);
+            }
+          }}
+        >
           {screen.kind === 'home' && renderHome()}
           {screen.kind === 'section' &&
             renderSection(screen.tabId, screen.subsectionId)}

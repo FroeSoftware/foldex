@@ -122,11 +122,6 @@ contextBridge.exposeInMainWorld('nassau', {
     ipcRenderer.on('nassau:tv-remote-status', listener);
     return () => ipcRenderer.removeListener('nassau:tv-remote-status', listener);
   },
-  onTvRemotePointer: (cb: (pos: unknown) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, pos: unknown) => cb(pos);
-    ipcRenderer.on('nassau:tv-remote-pointer', listener);
-    return () => ipcRenderer.removeListener('nassau:tv-remote-pointer', listener);
-  },
   setTvFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:set-tv-fullscreen', on),
   getTvSystemStatus: () => ipcRenderer.invoke('nassau:get-tv-system-status'),
   gamepadCommand: (command: unknown) => ipcRenderer.invoke('nassau:gamepad-command', command),

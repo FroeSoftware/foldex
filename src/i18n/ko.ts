@@ -40,6 +40,7 @@ export const ko: Record<string, string> = {
   "menu.searchLabel": "라이브러리 검색",
   "menu.clearSearch": "검색 지우기",
   "menu.openSettings": "설정 열기",
+  'menu.phoneRemote': "휴대폰 리모컨",
   "menu.mainMenu": "기본 메뉴",
   "sidebar.quickMenu": "빠른 메뉴",
   "sidebar.addTab": "새 탭 추가",
@@ -534,17 +535,17 @@ export const ko: Record<string, string> = {
 
   'tv.systemNoneDetected': "감지된 항목 없음",
 
-  'tv.systemMouseInApp': "앱 내 포인터만",
 
   'tv.systemChecking': "확인 중…",
   'tv.systemBackendPortal': "Wayland 포털",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "TV 모드 전용 · 게임에 양보",
+  'tv.systemScope': "데스크톱 및 TV 모드 · 게임에 양보",
   'tv.systemHandedOff': "게임에 양보 중 — 홈 외에는 조용함",
   'tv.remoteConnected': "휴대폰 연결됨",
   'tv.remoteReady': "리모컨 준비됨",
   'tv.connectTitle': "휴대폰 연결",
+  'remote.turnOff': "리모컨 끄기",
   'tv.connectHint': "QR 코드를 스캔하거나 휴대폰에서 주소를 열고 코드를 입력하세요.",
   'tv.connectContinue': "계속",
   'tv.connectStarting': "리모컨 시작 중…",
@@ -568,6 +569,5 @@ export const ko: Record<string, string> = {
   'tv.connectLocked': "시도가 너무 많습니다. ‘새 코드’를 누르세요.",
   'tv.connectExpired': "이 코드는 만료되었습니다. ‘새 코드’를 누르세요.",
   'tv.connectClosed': "페어링이 닫혀 있습니다. ‘휴대폰 페어링’을 선택해 여세요.",
-  'settings.tvRemotePairClosed': "페어링은 TV 모드에서 열립니다. TV 모드를 열고 ‘휴대폰 연결’을 선택하세요.",
-  'settings.tvRemoteOpenTvMode': "TV 모드 열기",
+  'settings.tvRemotePairClosed': "페어링은 상단 바의 리모컨 버튼이나 TV 모드에서 열립니다.",
 };

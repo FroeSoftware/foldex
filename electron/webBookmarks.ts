@@ -42,3 +42,17 @@ export function partitionForBookmark(bookmarkId: string): string {
   const digest = createHash('sha256').update(bookmarkId, 'utf8').digest('hex');
   return `persist:nassau-web-${digest.slice(0, 24)}`;
 }
+
+/**
+ * User-agent for web-section views: a plain desktop Chrome string
+ * whose version is the runtime's real Chromium version. The default
+ * Electron UA carries the app token (`nassau/0.5.3`), which video
+ * sites treat as an unknown browser; a version-true Chrome UA is
+ * what the embedded Chromium actually is, and it stays consistent
+ * with the UA client hints the runtime sends.
+ */
+export function chromeUserAgent(chromeVersion: string | undefined): string {
+  const version =
+    chromeVersion && /^\d+\.\d+\.\d+\.\d+$/.test(chromeVersion) ? chromeVersion : '140.0.0.0';
+  return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
+}

@@ -299,6 +299,22 @@ select {
   border-color: var(--accent);
 }
 
+/* Phone-remote top-bar button: accent dot while the remote is on. */
+.remote-btn {
+  position: relative;
+}
+
+.remote-btn.is-on::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 /* Main Workspace Split */
 .workspace-body {
   flex: 1;
@@ -763,15 +779,6 @@ select {
   border-color: rgba(239, 68, 68, 0.55);
 }
 
-.folder-tab-lip {
-  height: 7px;
-  width: 44%;
-  margin: 7px 0 -2px;
-  margin-inline-start: 10px;
-  border-radius: 6px 6px 0 0;
-  background: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-}
-
 .card-artwork {
   position: relative;
   width: 100%;
@@ -782,7 +789,7 @@ select {
 
 .folder-artwork {
   aspect-ratio: 4 / 3;
-  margin: 4px 8px 0;
+  margin: 8px 8px 0;
   width: calc(100% - 16px);
   border-radius: 9px;
 }
@@ -2585,18 +2592,6 @@ select {
   outline-offset: 2px;
   box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 35%, transparent);
   z-index: 5;
-}
-
-/* Trackpad pointer overlay. */
-.remote-pointer {
-  position: fixed;
-  width: 26px;
-  height: 26px;
-  margin-left: -3px;
-  margin-top: -2px;
-  pointer-events: none;
-  z-index: 9999;
-  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55));
 }
 
 .tvremote-pair-row {

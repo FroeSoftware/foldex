@@ -40,6 +40,7 @@ export const ru: Record<string, string> = {
   "menu.searchLabel": "Поиск по библиотеке",
   "menu.clearSearch": "Очистить поиск",
   "menu.openSettings": "Открыть настройки",
+  'menu.phoneRemote': "Пульт телефона",
   "menu.mainMenu": "Главное меню",
   "sidebar.quickMenu": "Быстрое меню",
   "sidebar.addTab": "Добавить новую вкладку",
@@ -534,17 +535,17 @@ export const ru: Record<string, string> = {
 
   'tv.systemNoneDetected': "Не обнаружен",
 
-  'tv.systemMouseInApp': "Только указатель в приложении",
 
   'tv.systemChecking': "Проверка…",
   'tv.systemBackendPortal': "Портал Wayland",
   'tv.systemBackendX11': "X11",
   'tv.systemBackendYdotool': "ydotool",
-  'tv.systemScope': "Только в ТВ-режиме · уступает играм",
+  'tv.systemScope': "Режимы рабочего стола и ТВ · уступает играм",
   'tv.systemHandedOff': "Управление у игры — телефон молчит, кроме «Домой»",
   'tv.remoteConnected': "Телефон подключён",
   'tv.remoteReady': "Пульт готов",
   'tv.connectTitle': "Подключите телефон",
+  'remote.turnOff': "Выключить пульт",
   'tv.connectHint': "Отсканируйте QR-код или откройте адрес на телефоне и введите код.",
   'tv.connectContinue': "Продолжить",
   'tv.connectStarting': "Запуск пульта…",
@@ -568,6 +569,5 @@ export const ru: Record<string, string> = {
   'tv.connectLocked': "Слишком много попыток — нажмите «Новый код».",
   'tv.connectExpired': "Срок действия этого кода истёк — нажмите «Новый код».",
   'tv.connectClosed': "Подключение закрыто. Выберите «Подключить телефон», чтобы открыть его.",
-  'settings.tvRemotePairClosed': "Подключение открывается в ТВ-режиме. Откройте ТВ-режим и выберите «Подключить телефон».",
-  'settings.tvRemoteOpenTvMode': "Открыть ТВ-режим",
+  'settings.tvRemotePairClosed': "Сопряжение открывается кнопкой пульта на верхней панели или в режиме ТВ.",
 };
