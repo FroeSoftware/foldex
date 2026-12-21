@@ -10,6 +10,7 @@ import {
   createPinnedFetch,
   fetchWithRedirectValidation,
   formatArgvForDialog,
+  hasJpegMagic,
   isAllowedMediaPath,
   isLanOrLoopbackAddress,
   isPrivateOrLocalHost,
@@ -17,7 +18,12 @@ import {
   isDangerousEnvAssignment,
   isSafeOpenPathTarget,
   isSafeSteamUrl,
+  manualNavigationAllowed,
+  MEDIA_RESPONSE_HEADERS,
   quoteCommandArg,
+  readFilePrefixSync,
+  readFileWithinCapSync,
+  readTextFileWithinCapSync,
   readTextWithCap,
   splitCommandArgs,
   steamRunUrl,
@@ -34,10 +40,15 @@ import {
   validateCsoHeader,
 } from '../electron/resolvers.ts';
 import {
+  crc32OfBuffer,
+  extractZipRomToCache,
+  isSafeZipEntryName,
   listZipEntries,
   MAX_EXTRACTED_BYTES,
   MAX_TOTAL_EXTRACTED_BYTES,
   MAX_ZIP_COMPANIONS,
+  predictedExtractedPath,
+  readZipEntryData,
   zipEntryRatioExceeded,
   zipExtractionTotalBytes,
 } from '../electron/zipRom.ts';
@@ -302,6 +313,145 @@ await check('private file writes are owner-only (0o600 / 0o700)', () => {
   assert.equal(fs.statSync(target).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(target)).mode & 0o777, 0o700);
   assert.equal(fs.readFileSync(target, 'utf-8'), '{"secret":true}');
+});
+
+/* --- Deep-audit 2026-12-21: parser/theme/file-handling batch --- */
+
+await check('writePrivateFileSync never follows a planted tmp symlink (L-8)', () => {
+  const dir = path.join(tmp, 'oexcl');
+  fs.mkdirSync(dir, { recursive: true });
+  const victim = path.join(dir, 'victim.txt');
+  fs.writeFileSync(victim, 'original');
+  const target = path.join(dir, 'state.json');
+  // The old predictable tmp name, pre-planted as a symlink.
+  fs.symlinkSync(victim, `${target}.tmp-${process.pid}`);
+  writePrivateFileSync(target, 'new-state');
+  assert.equal(fs.readFileSync(victim, 'utf-8'), 'original');
+  assert.equal(fs.readFileSync(target, 'utf-8'), 'new-state');
+  // No tmp litter left behind besides the planted link itself.
+  const leftovers = fs.readdirSync(dir).filter((n) => n.includes('.tmp-'));
+  assert.deepEqual(leftovers, [`state.json.tmp-${process.pid}`]);
+});
+
+await check('bounded disk reads cap prefix and refuse oversize files (B13/L-1)', () => {
+  const big = path.join(tmp, 'big.json');
+  fs.writeFileSync(big, Buffer.alloc(4096, 0x61));
+  assert.equal(readFilePrefixSync(big, 100).length, 100);
+  assert.equal(readFileWithinCapSync(big, 100), null);
+  assert.equal(readTextFileWithinCapSync(big, 100), null);
+  assert.equal(readFileWithinCapSync(big, 8192).length, 4096);
+  assert.equal(readFilePrefixSync(path.join(tmp, 'missing'), 100), null);
+  assert.equal(readFileWithinCapSync(tmp, 8192), null); // directory, not a file
+});
+
+await check('JPEG magic + media response headers (L-8/A9)', () => {
+  assert.equal(hasJpegMagic(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), true);
+  assert.equal(hasJpegMagic(Buffer.from([0xff, 0xd8, 0x00])), false);
+  assert.equal(hasJpegMagic(Buffer.from('<html>')), false);
+  assert.equal(hasJpegMagic(Buffer.alloc(0)), false);
+  assert.equal(MEDIA_RESPONSE_HEADERS['X-Content-Type-Options'], 'nosniff');
+  assert.equal(MEDIA_RESPONSE_HEADERS['Content-Security-Policy'], 'sandbox');
+});
+
+await check('manual navigation allows only the opened file (L-2/A8)', () => {
+  const manual = 'file:///home/u/manuals/Game%20Manual.pdf';
+  assert.equal(manualNavigationAllowed(manual, manual), true);
+  assert.equal(manualNavigationAllowed(`${manual}#page=3`, manual), true);
+  assert.equal(manualNavigationAllowed('file:///home/u/manuals/other.pdf', manual), false);
+  assert.equal(manualNavigationAllowed('file:///etc/passwd', manual), false);
+  assert.equal(manualNavigationAllowed('https://example.com/x.pdf', manual), false);
+  assert.equal(manualNavigationAllowed('not a url', manual), false);
+});
+
+await check('isSafeZipEntryName rejects dot segments, NUL, backslashes (L-7)', () => {
+  assert.equal(isSafeZipEntryName('a/b.png'), true);
+  assert.equal(isSafeZipEntryName('a/./b'), false);
+  assert.equal(isSafeZipEntryName('./a'), false);
+  assert.equal(isSafeZipEntryName('a\0b'), false);
+  assert.equal(isSafeZipEntryName('a\\b'), false);
+  assert.equal(isSafeZipEntryName('../evil'), false);
+  assert.equal(isSafeZipEntryName('a//b'), false);
+  assert.equal(isSafeZipEntryName('/abs'), false);
+  assert.equal(isSafeZipEntryName(''), false);
+});
+
+/* Minimal stored-zip writer for CRC tests (local + central + EOCD). */
+function buildStoredZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, data, crcOverride } of entries) {
+    const nameBuf = Buffer.from(name, 'utf-8');
+    const crc = crcOverride ?? crc32OfBuffer(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x800, 6);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x800, 8);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const cdSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+await check('readZipEntryData verifies CRC and exact size (L-7)', async () => {
+  const goodPath = path.join(tmp, 'crc-good.zip');
+  fs.writeFileSync(goodPath, buildStoredZip([{ name: 'a.txt', data: Buffer.from('hello') }]));
+  const [good] = listZipEntries(goodPath);
+  assert.equal((await readZipEntryData(goodPath, good, 1024)).toString(), 'hello');
+
+  const badPath = path.join(tmp, 'crc-bad.zip');
+  fs.writeFileSync(
+    badPath,
+    buildStoredZip([{ name: 'a.txt', data: Buffer.from('hello'), crcOverride: 0xdeadbeef }])
+  );
+  const [bad] = listZipEntries(badPath);
+  await assert.rejects(() => readZipEntryData(badPath, bad, 1024), /corrupt/);
+});
+
+await check('extract cache hit re-verifies CRC and re-extracts tampered files (L-8)', async () => {
+  const zipPath = path.join(tmp, 'rom-cache.zip');
+  const rom = Buffer.from('ROM-BYTES-0123456789');
+  fs.writeFileSync(zipPath, buildStoredZip([{ name: 'game.gb', data: rom }]));
+  const cacheRoot = path.join(tmp, 'extracted-cache');
+  const [entry] = listZipEntries(zipPath);
+  const first = await extractZipRomToCache(cacheRoot, zipPath, entry);
+  assert.equal(first.ok, true, first.message);
+  const dest = predictedExtractedPath(cacheRoot, zipPath, entry);
+  assert.equal(fs.readFileSync(dest).toString(), rom.toString());
+
+  // Same-size tamper: a size-only cache check would trust this.
+  fs.writeFileSync(dest, Buffer.from('TAMPERED-0123456789!'));
+  const second = await extractZipRomToCache(cacheRoot, zipPath, entry);
+  assert.equal(second.ok, true, second.message);
+  assert.equal(fs.readFileSync(dest).toString(), rom.toString());
+
+  // No .part litter after extraction.
+  const litter = fs
+    .readdirSync(path.dirname(dest))
+    .filter((n) => n.includes('.part-'));
+  assert.deepEqual(litter, []);
 });
 
 await check('per-host probe cap is 2', () => {

@@ -14,7 +14,21 @@ import {
   type ZipCompanion,
   type ZipEntryInfo,
 } from './zipRom';
-import { cleanDisplayText, quoteCommandArg } from './security';
+import { cleanDisplayText, quoteCommandArg, readFilePrefixSync } from './security';
+
+/**
+ * Loose text parsers (.cue/.m3u/VDF/ACF) read at most this prefix of
+ * a file (audit L-1): a multi-GB crafted .cue must not block the main
+ * process or spike memory. Real cue sheets, playlists, and Steam
+ * manifests are kilobytes; anything past the prefix is ignored.
+ */
+export const MAX_LOOSE_TEXT_BYTES = 1024 * 1024;
+
+/** Prefix-read a loose text file as UTF-8; null when unreadable. */
+function readLooseTextPrefix(filePath: string, maxBytes = MAX_LOOSE_TEXT_BYTES): string | null {
+  const buf = readFilePrefixSync(filePath, maxBytes);
+  return buf ? buf.toString('utf-8') : null;
+}
 
 interface SteamGameInfo {
   appId: string;
@@ -218,6 +232,8 @@ interface ScanFolderResult {
   pkgSkippedCount: number;
   /** Zip files that contained no playable ROM. */
   zipSkippedCount: number;
+  /** True when scan caps (files/dirs/time) stopped collection early. */
+  scanTruncated?: boolean;
   systems: SystemEmulatorOptions[];
 }
 
@@ -798,7 +814,8 @@ function parseVdfStringPairs(text: string): Record<string, string> {
 export function detectSteamId64(): string | null {
   for (const root of findSteamRoots()) {
     try {
-      const text = fs.readFileSync(path.join(root, 'config', 'loginusers.vdf'), 'utf-8');
+      const text = readLooseTextPrefix(path.join(root, 'config', 'loginusers.vdf'));
+      if (text === null) continue;
       const blocks = text.matchAll(/"(\d{17})"\s*\{([^}]*)\}/g);
       let fallback: string | null = null;
       for (const block of blocks) {
@@ -867,7 +884,8 @@ export function scanSteamGames(): SteamGameInfo[] {
     const vdfPath = path.join(root, 'steamapps', 'libraryfolders.vdf');
     if (!fs.existsSync(vdfPath)) continue;
     try {
-      const content = fs.readFileSync(vdfPath, 'utf-8');
+      const content = readLooseTextPrefix(vdfPath);
+      if (content === null) continue;
       const pathRegex = /"path"\s+"([^"]+)"/g;
       let match: RegExpExecArray | null;
       while ((match = pathRegex.exec(content)) !== null) {
@@ -896,7 +914,8 @@ export function scanSteamGames(): SteamGameInfo[] {
       if (!/^appmanifest_\d+\.acf$/i.test(file)) continue;
       const fullAcf = path.join(steamappsDir, file);
       try {
-        const raw = fs.readFileSync(fullAcf, 'utf-8');
+        const raw = readLooseTextPrefix(fullAcf);
+        if (raw === null) continue;
         const kv = parseVdfStringPairs(raw);
         const appId = kv['appid'];
         const name = kv['name'];
@@ -1236,7 +1255,11 @@ function collectExecutableCandidates(): {
         } catch {
           continue;
         }
-        const content = fs.readFileSync(filePath, 'utf-8');
+        // Prefix read (not whole-file): the stat cap above is a
+        // precheck, the read itself stays bounded if the file
+        // grows between stat and read.
+        const content = readLooseTextPrefix(filePath, 256 * 1024);
+        if (content === null) continue;
         const nameMatch = /^Name=(.+)$/m.exec(content);
         const execMatch = /^Exec=(.+)$/m.exec(content);
         if (!nameMatch || !execMatch) continue;
@@ -1512,33 +1535,60 @@ function isInsideDir(resolved: string, root: string): boolean {
   return resolved === r || resolved.startsWith(r + path.sep);
 }
 
-function parseCueReferencedFile(cuePath: string, containmentRoot?: string): string | null {
+/**
+ * Realpath containment for cue/m3u references (audit L-6): a symlinked
+ * reference inside the scan root must not pull the sniffer outside
+ * it. Mirrors playlistScan.ts: resolve the real target and require it
+ * inside the real root. Returns the lexical resolved path (so scan
+ * bookkeeping still matches candidate paths) when contained.
+ */
+function containedReference(resolved: string, root: string): string | null {
+  if (!isInsideDir(resolved, root)) return null;
   try {
-    const text = fs.readFileSync(cuePath, 'utf-8');
+    const realRoot = fs.realpathSync(root);
+    const realTarget = fs.realpathSync(resolved);
+    if (!isInsideDir(realTarget, realRoot)) return null;
+  } catch {
+    return null; // missing target or unreadable root
+  }
+  return resolved;
+}
+
+export function parseCueReferencedFile(
+  cuePath: string,
+  containmentRoot?: string
+): string | null {
+  try {
+    const text = readLooseTextPrefix(cuePath);
+    if (text === null) return null;
     const match = /FILE\s+"([^"]+)"/i.exec(text) ?? /FILE\s+(\S+)/i.exec(text);
     if (!match) return null;
     const resolved = path.resolve(path.dirname(cuePath), match[1]);
     // A cue sheet must not pull the sniffer (or a launch) outside the
     // folder being scanned / the picked file's own folder (M8).
     const root = containmentRoot ?? path.dirname(cuePath);
-    if (!isInsideDir(resolved, root)) return null;
-    return fs.existsSync(resolved) ? resolved : null;
+    return containedReference(resolved, root);
   } catch {
     return null;
   }
 }
 
-function parseM3uReferences(m3uPath: string, containmentRoot?: string): string[] {
+/** Bound on references honored from one loose .m3u (prefix already caps bytes). */
+const MAX_M3U_REFERENCES = 4096;
+
+export function parseM3uReferences(m3uPath: string, containmentRoot?: string): string[] {
   try {
-    const text = fs.readFileSync(m3uPath, 'utf-8');
+    const text = readLooseTextPrefix(m3uPath);
+    if (text === null) return [];
     const refs: string[] = [];
     const root = containmentRoot ?? path.dirname(m3uPath);
     for (const line of text.split(/\r?\n/)) {
+      if (refs.length >= MAX_M3U_REFERENCES) break;
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const resolved = path.resolve(path.dirname(m3uPath), trimmed);
-      if (!isInsideDir(resolved, root)) continue;
-      if (fs.existsSync(resolved)) refs.push(resolved);
+      const contained = containedReference(resolved, root);
+      if (contained) refs.push(contained);
     }
     return refs;
   } catch {
@@ -2671,17 +2721,41 @@ export async function resolvePickedFile(
 
 const SCAN_DEPTH_CAP = 12;
 const SCAN_FILE_CAP = 5000;
+/** Directory-count cap: a tree of empty dirs must not hang the scan (L-1). */
+export const SCAN_DIR_CAP = 10000;
+/** Wall-clock budget for candidate collection (L-1). */
+export const SCAN_TIME_BUDGET_MS = 30000;
 
-function collectScanCandidates(rootPath: string): {
+export interface ScanCandidateLimits {
+  dirCap?: number;
+  timeBudgetMs?: number;
+  /** Clock override for tests. */
+  now?: () => number;
+}
+
+export function collectScanCandidates(
+  rootPath: string,
+  limits: ScanCandidateLimits = {}
+): {
   files: string[];
   ps3Games: Ps3GameFolder[];
+  /** True when a cap/budget stopped collection before the tree ended. */
+  truncated: boolean;
 } {
+  const dirCap = limits.dirCap ?? SCAN_DIR_CAP;
+  const deadline = (limits.now ?? Date.now)() + (limits.timeBudgetMs ?? SCAN_TIME_BUDGET_MS);
+  const now = limits.now ?? Date.now;
   const candidates: string[] = [];
   const ps3Games: Ps3GameFolder[] = [];
   const visitedDirs = new Set<string>();
   const stack: { dir: string; depth: number }[] = [{ dir: rootPath, depth: 0 }];
+  let truncated = false;
 
   while (stack.length > 0 && candidates.length < SCAN_FILE_CAP) {
+    if (visitedDirs.size >= dirCap || now() >= deadline) {
+      truncated = true;
+      break;
+    }
     const { dir, depth } = stack.pop() as { dir: string; depth: number };
     let real: string;
     try {
@@ -2722,9 +2796,11 @@ function collectScanCandidates(rootPath: string): {
       }
     }
   }
+  if (candidates.length >= SCAN_FILE_CAP && stack.length > 0) truncated = true;
   return {
     files: candidates.sort((a, b) => a.localeCompare(b)),
     ps3Games: ps3Games.sort((a, b) => a.gameDir.localeCompare(b.gameDir)),
+    truncated,
   };
 }
 
@@ -2741,7 +2817,11 @@ export async function scanFolder(
     launchOptions,
     cacheRoot,
   };
-  const { files: candidates, ps3Games } = collectScanCandidates(rootPath);
+  const {
+    files: candidates,
+    ps3Games,
+    truncated: scanTruncated,
+  } = collectScanCandidates(rootPath);
 
   const consumed = new Set<string>();
   for (const file of candidates) {
@@ -2927,6 +3007,7 @@ export async function scanFolder(
     skippedCount,
     pkgSkippedCount,
     zipSkippedCount,
+    scanTruncated,
     systems: SYSTEM_DEFS.map((system) => ({
       systemId: system.id,
       systemName: system.name,

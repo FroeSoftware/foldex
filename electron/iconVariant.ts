@@ -264,8 +264,10 @@ export function applyDesktopOverride(
     fs.mkdirSync(paths.iconDir, { recursive: true });
     fs.mkdirSync(paths.applicationsDir, { recursive: true });
     // Same path, new bytes: the entry stays valid across switches.
-    const tmpIcon = `${paths.iconFile}.tmp-${process.pid}`;
-    fs.copyFileSync(opts.variantIconPath, tmpIcon);
+    // COPYFILE_EXCL + an unpredictable name: never write through a
+    // pre-planted symlink at a guessable tmp path (audit L-8).
+    const tmpIcon = `${paths.iconFile}.tmp-${process.pid}-${Date.now().toString(36)}`;
+    fs.copyFileSync(opts.variantIconPath, tmpIcon, fs.constants.COPYFILE_EXCL);
     fs.renameSync(tmpIcon, paths.iconFile);
 
     const packagedText = readPackagedDesktopEntry(paths.desktopFile, env);

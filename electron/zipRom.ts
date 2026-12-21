@@ -111,6 +111,24 @@ function crc32Update(crc: number, chunk: Buffer): number {
   return c >>> 0;
 }
 
+/** CRC32 of a whole buffer, in the same form the zip directory stores. */
+export function crc32OfBuffer(data: Buffer): number {
+  return (crc32Update(0xffffffff, data) ^ 0xffffffff) >>> 0;
+}
+
+/** Stream a file's CRC32 (for verifying an extracted cache hit). */
+async function crc32OfFile(filePath: string): Promise<number | null> {
+  let crc = 0xffffffff;
+  try {
+    for await (const chunk of fs.createReadStream(filePath)) {
+      crc = crc32Update(crc, chunk as Buffer);
+    }
+  } catch {
+    return null;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 /* --- Central directory parsing --- */
 
 function readRange(fd: number, offset: number, length: number): Buffer {
@@ -244,12 +262,16 @@ export function listZipEntries(zipPath: string): ZipEntryInfo[] {
 
 /**
  * A zip entry name is safe to extract when it cannot escape the target
- * directory: no absolute paths, no drive letters, no `..` segments.
+ * directory: no absolute paths, no drive letters, no `..` or `.`
+ * segments, no empty segments, and no NUL/control characters or
+ * backslashes (audit L-7 — `.` and NUL used to slip through and only
+ * fail safe downstream; reject them explicitly).
  */
 export function isSafeZipEntryName(name: string): boolean {
   if (!name || name.startsWith('/') || /^[a-zA-Z]:/.test(name)) return false;
+  if (/[\0-\x1f\x7f\\]/.test(name)) return false;
   const segments = name.split('/');
-  return segments.every((segment) => segment !== '..' && segment !== '');
+  return segments.every((segment) => segment !== '..' && segment !== '.' && segment !== '');
 }
 
 function entryDataRange(
@@ -311,7 +333,12 @@ export async function readZipEntryPrefix(
   return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
-/** Read a whole (small) entry, refusing anything over `maxBytes`. */
+/**
+ * Read a whole (small) entry, refusing anything over `maxBytes`.
+ * The inflated bytes must match the directory's declared size and
+ * CRC32 exactly — a truncated or CRC-corrupt entry is rejected here
+ * instead of being trusted on magic bytes alone (audit L-7).
+ */
 export async function readZipEntryData(
   zipPath: string,
   entry: ZipEntryInfo,
@@ -322,6 +349,9 @@ export async function readZipEntryData(
   }
   const data = await readZipEntryPrefix(zipPath, entry, maxBytes + 1);
   if (data.length > maxBytes) throw new ZipError('Zip entry is larger than expected.');
+  if (data.length !== entry.uncompressedSize || crc32OfBuffer(data) !== entry.crc32) {
+    throw new ZipError('Zip entry is corrupt (size or CRC mismatch).');
+  }
   return data;
 }
 
@@ -410,7 +440,12 @@ async function extractEntryToFile(
 
   try {
     const existing = fs.statSync(destPath);
-    if (existing.isFile() && existing.size === entry.uncompressedSize) return;
+    if (existing.isFile() && existing.size === entry.uncompressedSize) {
+      // Cache hit: trust it only when its bytes still hash to the
+      // entry's CRC32 — a same-size tampered/truncated cache file
+      // re-extracts instead of being launched (audit L-8).
+      if ((await crc32OfFile(destPath)) === entry.crc32) return;
+    }
   } catch {
     // not extracted yet
   }
@@ -421,7 +456,10 @@ async function extractEntryToFile(
   } catch {
     /* best effort */
   }
-  const tmpPath = `${destPath}.part-${process.pid}`;
+  // O_EXCL ('wx') under an unpredictable name: a pre-planted symlink
+  // at a guessable .part path can never redirect the extraction
+  // write (audit L-8).
+  const tmpPath = `${destPath}.part-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   let written = 0;
   let crc = 0xffffffff;
   const counter = new Transform({
@@ -443,10 +481,14 @@ async function extractEntryToFile(
         source,
         zlib.createInflateRaw(),
         counter,
-        fs.createWriteStream(tmpPath, { mode: 0o600 })
+        fs.createWriteStream(tmpPath, { mode: 0o600, flags: 'wx' })
       );
     } else {
-      await pipeline(source, counter, fs.createWriteStream(tmpPath, { mode: 0o600 }));
+      await pipeline(
+        source,
+        counter,
+        fs.createWriteStream(tmpPath, { mode: 0o600, flags: 'wx' })
+      );
     }
   } catch (error) {
     fs.rmSync(tmpPath, { force: true });

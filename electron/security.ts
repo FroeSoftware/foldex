@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -313,21 +314,153 @@ export function ensurePrivateDir(dir: string): string {
   return dir;
 }
 
-/** Write a file atomically (tmp + rename) with owner-only permissions. */
+/**
+ * Write a file atomically (tmp + rename) with owner-only permissions.
+ * The tmp file is created with O_EXCL under an unpredictable name so a
+ * pre-planted symlink (or a stale tmp from a crashed write) at a
+ * guessable path can never redirect the write (audit L-8).
+ */
 export function writePrivateFileSync(filePath: string, data: string | Buffer): void {
   ensurePrivateDir(path.dirname(filePath));
-  const tmpPath = `${filePath}.tmp-${process.pid}`;
-  fs.writeFileSync(tmpPath, data, { mode: 0o600 });
-  try {
-    fs.chmodSync(tmpPath, 0o600);
-  } catch {
-    /* best effort */
+  const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : data;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    let fd: number;
+    try {
+      fd = fs.openSync(tmpPath, 'wx', 0o600);
+    } catch (error) {
+      lastError = error;
+      continue; // name collision (planted file/symlink): pick a new name
+    }
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.closeSync(fd);
+      fs.renameSync(tmpPath, filePath);
+    } catch (error) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* already closed */
+      }
+      fs.rmSync(tmpPath, { force: true });
+      throw error;
+    }
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      /* best effort */
+    }
+    return;
   }
-  fs.renameSync(tmpPath, filePath);
+  throw lastError instanceof Error ? lastError : new Error('Could not create a temp file.');
+}
+
+/* --- Bounded disk reads (audit B13 / L-1) --- */
+
+/** State JSON on disk: generous for a big library, fatal for a planted giant. */
+export const MAX_STATE_FILE_BYTES = 32 * 1024 * 1024;
+/** Trust registry / health map / cover-misses / catalog meta: small JSON. */
+export const MAX_SMALL_JSON_FILE_BYTES = 4 * 1024 * 1024;
+/** IPTV catalog + language playlist caches (matches the fetch cap). */
+export const MAX_CATALOG_CACHE_BYTES = 32 * 1024 * 1024;
+/** One achievements-cache entry (game lists are the largest). */
+export const MAX_ACHIEVEMENTS_CACHE_BYTES = 16 * 1024 * 1024;
+/** IPTV snapshot JPEGs are 320x180 frames; anything near this is not one. */
+export const MAX_SNAPSHOT_BYTES = 3 * 1024 * 1024;
+/** Manual PDFs larger than this are refused before PDFium sees them. */
+export const MAX_MANUAL_PDF_BYTES = 200 * 1024 * 1024;
+
+/**
+ * Read at most `maxBytes` from the start of a file (prefix read for
+ * parsers that can work with a truncated tail). Returns null when the
+ * file is missing, not a regular file, or unreadable. Never reads the
+ * whole file when it is larger than the cap.
+ */
+export function readFilePrefixSync(filePath: string, maxBytes: number): Buffer | null {
+  let fd: number;
   try {
-    fs.chmodSync(filePath, 0o600);
+    fd = fs.openSync(filePath, 'r');
   } catch {
-    /* best effort */
+    return null;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const length = Math.min(stat.size, Math.max(0, maxBytes));
+    const buf = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = fs.readSync(fd, buf, offset, length - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return buf.subarray(0, offset);
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Read a whole file only when it fits `maxBytes`; oversize files are
+ * refused (null) without being read, so callers can route them into
+ * their existing corrupt/fresh-start path (audit B13).
+ */
+export function readFileWithinCapSync(filePath: string, maxBytes: number): Buffer | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+  } catch {
+    return null;
+  }
+  const buf = readFilePrefixSync(filePath, maxBytes);
+  if (!buf || buf.length > maxBytes) return null;
+  return buf;
+}
+
+/** Text form of readFileWithinCapSync. */
+export function readTextFileWithinCapSync(filePath: string, maxBytes: number): string | null {
+  const buf = readFileWithinCapSync(filePath, maxBytes);
+  return buf ? buf.toString('utf-8') : null;
+}
+
+/** True when the bytes start with the JPEG SOI + marker magic (FF D8 FF). */
+export function hasJpegMagic(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/**
+ * Headers for every nassau-media:// response (audit A9): nosniff stops
+ * MIME confusion, and `Content-Security-Policy: sandbox` forces an
+ * opaque origin if a media URL is ever navigated to as a document —
+ * which is also what keeps a served .svg inert (script in SVG only
+ * runs in document context; <img>/video loads are unaffected).
+ */
+export const MEDIA_RESPONSE_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': 'sandbox',
+};
+
+/**
+ * Manual-reader navigation gate (audit L-2/A8): only the exact file
+ * the reader was opened for may load. Same-file fragment/query
+ * navigation (PDF page anchors) stays allowed; any other file,
+ * scheme, or host is refused.
+ */
+export function manualNavigationAllowed(candidateUrl: string, manualFileUrl: string): boolean {
+  try {
+    const candidate = new URL(candidateUrl);
+    const manual = new URL(manualFileUrl);
+    return (
+      candidate.protocol === 'file:' &&
+      manual.protocol === 'file:' &&
+      candidate.hostname === manual.hostname &&
+      candidate.pathname === manual.pathname
+    );
+  } catch {
+    return false;
   }
 }
 
