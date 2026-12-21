@@ -4,6 +4,7 @@
 import assert from 'node:assert';
 import {
   TV_GRID_BATCH,
+  gridBatchForSize,
   grownGridLimit,
   resolveOptionsTarget,
   shouldCloseWeb,
@@ -95,6 +96,25 @@ check('repeated growth reaches every entry (reachability precondition)', () => {
     guard += 1;
   }
   assert.equal(limit, 2400);
+});
+
+
+check('grid batch follows card size (large renders fewer, compact more)', () => {
+  assert.equal(gridBatchForSize('standard'), TV_GRID_BATCH);
+  assert.equal(gridBatchForSize('large'), 32);
+  assert.equal(gridBatchForSize('compact'), 72);
+  assert.equal(grownGridLimit(32, 2400, gridBatchForSize('large')), 64);
+  assert.equal(grownGridLimit(72, 2400, gridBatchForSize('compact')), 144);
+  // Growth still terminates exactly at the total for every size.
+  for (const size of ['compact', 'standard', 'large']) {
+    let limit = gridBatchForSize(size);
+    let guard = 0;
+    while (limit < 2400 && guard < 1000) {
+      limit = grownGridLimit(limit, 2400, gridBatchForSize(size));
+      guard += 1;
+    }
+    assert.equal(limit, 2400, size);
+  }
 });
 
 console.log(`\n${passed} TV-navigation checks passed.`);

@@ -387,6 +387,18 @@ const EMULATOR_CATALOG: EmulatorCatalogEntry[] = [
     flatpakIds: ['net.rpcs3.RPCS3'],
   },
   {
+    /* Round 3: arcade sets are .zip files identified by set name,
+       not extension, so the catalog claims no extensions; CPS-2
+       detection below routes sets here. Launch template: mame <set>. */
+    id: 'mame',
+    name: 'MAME',
+    extensions: [],
+    website: 'https://www.mamedev.org/',
+    description: 'Arcade emulator (CPS-2 and other arcade boards)',
+    binaryPatterns: ['mame'],
+    flatpakIds: ['org.mamedev.MAME'],
+  },
+  {
     id: 'retroarch',
     name: 'RetroArch',
     extensions: [
@@ -568,7 +580,60 @@ const SYSTEM_DEFS: SystemDef[] = [
     emulatorIds: ['ares', 'retroarch'],
     folderKeywords: ['neo geo pocket', 'ngp', 'ngpc'],
   },
+  {
+    /* Round 3: Capcom CPS-2 arcade sets. Detection only in the
+       mockup: known MAME set names + folder hints; sets are .zip
+       files whose inner ROMs carry no console extension. */
+    id: 'cps2',
+    name: 'Capcom CPS-2',
+    uniqueExtensions: [],
+    sharedExtensions: ['.zip'],
+    emulatorIds: ['mame', 'retroarch'],
+    folderKeywords: ['cps-2', 'cps2', 'capcom cps', 'cps ii'],
+  },
 ];
+
+/**
+ * Well-known CPS-2 MAME set names (parent sets). A .zip whose
+ * basename matches is a CPS-2 set regardless of folder. Detection
+ * shape only — set-health/DAT verification is separate.
+ */
+export const CPS2_SET_NAMES = new Set([
+  'sfa', 'sfa2', 'sfa3', 'sfz2al', 'ssf2', 'ssf2t', 'hsf2',
+  'mvc', 'msh', 'mshvsf', 'xmcota', 'xvsf', 'xmvsf',
+  'ddsom', 'ddtod', 'dstlk', 'nwarr', 'vsav', 'vsav2', 'vhunt2',
+  'gigawing', 'progear', 'dimahoo', '1944', 'mpang', 'pzloop2',
+  'ecofghtr', 'csclub', 'qndream', 'armwar', 'avsp', 'cybots',
+  'megaman2', 'rockman2j', 'spf2t', 'sfa3u',
+]);
+
+/** CPS-2 set name for a path, or null when it is not a known set. */
+export function cps2SetName(filePath: string): string | null {
+  const base = path.basename(filePath).toLowerCase();
+  const setName = base.endsWith('.zip') ? base.slice(0, -4) : base;
+  return CPS2_SET_NAMES.has(setName) ? setName : null;
+}
+
+/** MAME set name from a set file path (basename without extension). */
+export function mameSetName(targetPath: string): string {
+  const base = path.basename(targetPath);
+  const ext = path.extname(base);
+  return (ext ? base.slice(0, -ext.length) : base).toLowerCase();
+}
+
+/**
+ * MAME launch argv: `mame <set>` — the set name replaces the file
+ * path (MAME resolves sets from its rompath; the caller runs it
+ * with the set's folder as cwd). Fullscreen adds -window off via
+ * the documented -nowindow switch.
+ */
+export function buildMameArgv(
+  baseArgv: string[],
+  targetPath: string,
+  fullscreen = false
+): string[] {
+  return [...baseArgv, mameSetName(targetPath), ...(fullscreen ? ['-nowindow'] : [])];
+}
 
 const SYSTEM_BY_ID = new Map(SYSTEM_DEFS.map((s) => [s.id, s]));
 const CATALOG_BY_ID = new Map(EMULATOR_CATALOG.map((e) => [e.id, e]));
@@ -646,23 +711,46 @@ function launchTemplateFlags(
     case 'cemu':
       return [...(fullscreen ? ['-f'] : []), '-g'];
     case 'rpcs3':
-      return ['--no-gui'];
+      // --fullscreen is honored only together with --no-gui.
+      return ['--no-gui', ...(fullscreen ? ['--fullscreen'] : [])];
     case 'ares': {
       const systemName = aresSystemName(systemId, ext);
-      return systemName
+      const base = systemName
         ? ['--system', quoteIfNeeded(systemName), '--no-file-prompt']
         : ['--no-file-prompt'];
+      return fullscreen ? [...base, '--fullscreen'] : base;
     }
+    case 'eden':
+    case 'ryubing':
+      // Ryujinx-lineage CLI: --fullscreen launches the game fullscreen.
+      return fullscreen ? ['--fullscreen'] : [];
+    case 'azahar':
+    case 'azaharplus':
+      // Short -f only: some Azahar versions misread --fullscreen.
+      return fullscreen ? ['-f'] : [];
+    case 'snes9x':
+      return fullscreen ? ['-fullscreen'] : [];
+    case 'melonds':
+      return fullscreen ? ['-f'] : [];
+    case 'retroarch':
+      return fullscreen ? ['-f'] : [];
     case 'ppsspp':
       return fullscreen ? ['--fullscreen'] : [];
-    case 'mupen64plus':
-      // --fullscreen is mupen64plus CLI; the RMG GUI frontend doesn't take it.
-      return fullscreen && commandBaseName(baseCommand).includes('mupen64plus')
+    case 'mupen64plus': {
+      // --fullscreen is the mupen64plus console frontend's switch;
+      // the RMG GUI frontend has no CLI fullscreen flag, and both
+      // share this emulator id. Match any argv token so Flatpak
+      // launches (`flatpak run …mupen64plus…`) still resolve.
+      const tokens = baseCommand.split(/\s+/).map((t) => commandBaseName(t));
+      return fullscreen &&
+        tokens.some((t) => t.includes('mupen64plus')) &&
+        !tokens.some((t) => t.includes('rmg'))
         ? ['--fullscreen']
         : [];
+    }
     case 'mgba':
-      // -f/--fullscreen is documented for the SDL frontend only.
-      return fullscreen && commandBaseName(baseCommand).includes('sdl') ? ['-f'] : [];
+      // Both frontends document -f (mgba(6) and mgba-qt(6)).
+      return fullscreen ? ['-f'] : [];
     default:
       return [];
   }
@@ -687,6 +775,29 @@ function parseVdfStringPairs(text: string): Record<string, string> {
     result[match[1].toLowerCase()] = match[2];
   }
   return result;
+}
+
+/**
+ * SteamID64 of the most-recent Steam login (loginusers.vdf), for
+ * Steam achievements. Returns null when Steam has no login on
+ * this machine. The VDF is read-only; ids are digit-validated.
+ */
+export function detectSteamId64(): string | null {
+  for (const root of findSteamRoots()) {
+    try {
+      const text = fs.readFileSync(path.join(root, 'config', 'loginusers.vdf'), 'utf-8');
+      const blocks = text.matchAll(/"(\d{17})"\s*\{([^}]*)\}/g);
+      let fallback: string | null = null;
+      for (const block of blocks) {
+        if (/"MostRecent"\s*"1"/.test(block[2])) return block[1];
+        fallback = fallback ?? block[1];
+      }
+      if (fallback) return fallback;
+    } catch {
+      /* try next root */
+    }
+  }
+  return null;
 }
 
 function findSteamRoots(): string[] {
@@ -1745,6 +1856,11 @@ function identifySystem(filePath: string, depth = 0): SystemIdentification {
     }
   }
 
+  // CPS-2 arcade sets: known MAME set names identify the board.
+  if (cps2SetName(filePath)) {
+    return { systemId: 'cps2', via: 'header' };
+  }
+
   if (DISC_EXTENSIONS.includes(ext)) {
     const sniffed = sniffDiscSystem(filePath, ext);
     if (sniffed) return { systemId: sniffed, via: 'header' };
@@ -2212,6 +2328,48 @@ async function resolveZipFile(
   }
   const candidate = peek.candidates[0];
   if (!candidate) {
+    /* CPS-2 arcade sets: the zip IS the game (MAME reads sets
+       directly, nothing extracts). Known set names resolve to
+       MAME with the `mame <set>` template. */
+    const setName = cps2SetName(zipPath);
+    if (setName) {
+      const { chosen, options } = chooseEmulatorForSystem(
+        'cps2',
+        ctx.env,
+        ctx.defaults,
+        ctx.launchOptions,
+        '.zip'
+      );
+      if (chosen) {
+        return {
+          kind: 'emulator',
+          sourceType: 'emulator',
+          suggestedTitle: baseTitle,
+          suggestedSubtitle: `Capcom CPS-2 • ${chosen.name}`,
+          targetPath: zipPath,
+          launchArgs: chosen.launchCommand ?? chosen.command,
+          detectedEmulators: options,
+          missingEmulators: [],
+          statusMessage: `Capcom CPS-2 set "${setName}" identified by set name — auto-configured to run with ${chosen.name}.`,
+          systemId: 'cps2',
+          systemName: 'Capcom CPS-2',
+          identifiedVia: 'header',
+        };
+      }
+      return {
+        kind: 'emulator',
+        sourceType: 'emulator',
+        suggestedTitle: baseTitle,
+        suggestedSubtitle: 'Capcom CPS-2 • ZIP',
+        targetPath: zipPath,
+        detectedEmulators: [],
+        missingEmulators: missingPromptsForSystem('cps2', options),
+        statusMessage: `Capcom CPS-2 set "${setName}" identified by set name, but no CPS-2 emulator is installed. You can download one below.`,
+        systemId: 'cps2',
+        systemName: 'Capcom CPS-2',
+        identifiedVia: 'header',
+      };
+    }
     return {
       kind: 'unknown',
       sourceType: 'custom',
@@ -2890,6 +3048,39 @@ export function resolveEmulatorLaunch(
  * launch-template variant); null for custom/unknown commands, which
  * require explicit user confirmation before they run.
  */
+/**
+ * Rebuild a stored launch command with the current fullscreen
+ * choice when the stored command is exactly one Nassau itself
+ * would have generated for a detected emulator. Stored commands
+ * freeze the template flags from scan time, so without this a
+ * TV-mode launch would reuse a desktop-era command and never
+ * ask the emulator for fullscreen. Custom commands (anything
+ * Nassau didn't generate) return null and run verbatim.
+ */
+export function rebuildStoredLaunchCommand(
+  command: string,
+  targetPath: string,
+  fullscreen: boolean
+): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  const env = collectExecutableCandidates();
+  for (const entry of EMULATOR_CATALOG) {
+    const found = detectEmulatorInstall(entry, env);
+    if (!found) continue;
+    if (!knownCommandsForEmulator(found).has(trimmed)) continue;
+    const identification = identifySystem(targetPath);
+    return buildLaunchCommand(
+      found.id,
+      found.command,
+      identification.systemId,
+      path.extname(targetPath).toLowerCase(),
+      { fullscreen }
+    );
+  }
+  return null;
+}
+
 export function classifyStoredCommand(
   command: string
 ): { trust: 'system' | 'user'; commandPath: string; emulatorName: string } | null {

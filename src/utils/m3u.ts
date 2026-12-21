@@ -169,6 +169,108 @@ function parseExtinfAttrs(line: string): { attrs: Record<string, string>; name: 
   return { attrs, name };
 }
 
+/** Language names + ISO 639-2 codes → ISO 639-1, for tvg-language parsing. */
+const LANGUAGE_NAME_TO_CODE: Record<string, string> = {
+  english: 'en', spanish: 'es', french: 'fr', german: 'de',
+  portuguese: 'pt', italian: 'it', dutch: 'nl', russian: 'ru',
+  japanese: 'ja', korean: 'ko', chinese: 'zh', arabic: 'ar',
+  eng: 'en', spa: 'es', fra: 'fr', fre: 'fr', deu: 'de', ger: 'de',
+  por: 'pt', ita: 'it', nld: 'nl', dut: 'nl', rus: 'ru', jpn: 'ja',
+  kor: 'ko', zho: 'zh', chi: 'zh', ara: 'ar',
+  hin: 'hi', urd: 'ur', ben: 'bn', tam: 'ta', tel: 'te', mar: 'mr',
+  guj: 'gu', pan: 'pa', kan: 'kn', mal: 'ml', tha: 'th', vie: 'vi',
+  ind: 'id', msa: 'ms', tur: 'tr', pol: 'pl', ukr: 'uk', ces: 'cs',
+  ell: 'el', heb: 'he', fas: 'fa', pus: 'ps', sin: 'si', mya: 'my',
+  khm: 'km', lao: 'lo', amh: 'am', som: 'so', hau: 'ha', yor: 'yo',
+  ibo: 'ig', swa: 'sw', ron: 'ro', hun: 'hu', bul: 'bg', hrv: 'hr',
+  srp: 'sr', slk: 'sk', slv: 'sl', dan: 'da', nor: 'no', swe: 'sv',
+  fin: 'fi', est: 'et', lav: 'lv', lit: 'lt', kat: 'ka', aze: 'az',
+  kaz: 'kk', uzb: 'uz', tgk: 'tg', kir: 'ky', hye: 'hy',
+};
+
+/**
+ * Normalize a tvg-language attribute ("English", "eng", "en",
+ * "Spanish;English") to ISO 639-1 codes. Unknown tokens drop.
+ */
+export function parseTvgLanguages(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const codes: string[] = [];
+  for (const token of raw.split(/[;,/]/)) {
+    const t = token.trim().toLowerCase();
+    if (!t) continue;
+    const code = LANGUAGE_NAME_TO_CODE[t] ?? (/^[a-z]{2}$/.test(t) ? t : undefined);
+    if (code && !codes.includes(code)) codes.push(code);
+    if (codes.length >= 4) break;
+  }
+  return codes.length > 0 ? codes : undefined;
+}
+
+/** iptv-org language-playlist code for each UI language. */
+export const IPTV_ORG_LANGUAGE_CODES: Record<string, string> = {
+  en: 'eng', es: 'spa', fr: 'fra', de: 'deu', pt: 'por', it: 'ita',
+  nl: 'nld', ru: 'rus', ja: 'jpn', ko: 'kor', zh: 'zho', ar: 'ara',
+};
+
+/**
+ * Countries whose broadcasts are primarily in each UI language.
+ * Fallback for channels with no language data (the iptv-org
+ * language index is the primary source). Multilingual countries
+ * leak some foreign-language channels through this fallback —
+ * e.g. Hindi channels under 'en' via IN — which is why the
+ * index membership wins whenever it is loaded.
+ */
+export const LANGUAGE_COUNTRIES: Record<string, string[]> = {
+  en: ['US', 'GB', 'AU', 'CA', 'NZ', 'IE', 'ZA', 'IN', 'PH', 'SG', 'NG', 'KE', 'GH', 'JM', 'TT', 'BS', 'BZ', 'GY', 'MT', 'UG', 'TZ', 'ZM', 'ZW', 'BW', 'LK', 'FJ', 'PG'],
+  es: ['ES', 'MX', 'AR', 'CO', 'CL', 'PE', 'VE', 'EC', 'GT', 'CU', 'DO', 'BO', 'PY', 'UY', 'HN', 'NI', 'SV', 'CR', 'PA', 'PR', 'GQ'],
+  fr: ['FR', 'BE', 'CH', 'CA', 'LU', 'MC', 'SN', 'CI', 'CM', 'ML', 'BF', 'NE', 'TG', 'BJ', 'GA', 'CG', 'CD', 'MG', 'HT', 'MU', 'DZ', 'MA', 'TN', 'LB'],
+  de: ['DE', 'AT', 'CH', 'LI', 'LU'],
+  pt: ['PT', 'BR', 'AO', 'MZ', 'CV', 'GW', 'ST', 'TL'],
+  it: ['IT', 'CH', 'SM', 'VA'],
+  nl: ['NL', 'BE', 'SR'],
+  ru: ['RU', 'BY', 'KZ', 'KG'],
+  ja: ['JP'],
+  ko: ['KR', 'KP'],
+  zh: ['CN', 'TW', 'HK', 'MO', 'SG'],
+  ar: ['SA', 'EG', 'AE', 'QA', 'KW', 'OM', 'BH', 'JO', 'LB', 'IQ', 'SY', 'YE', 'LY', 'TN', 'DZ', 'MA', 'SD', 'PS', 'MR'],
+};
+
+export interface TvLanguageChannel {
+  streamUrl?: string;
+  countryCode?: string;
+  languages?: string[];
+  channelOrigin?: 'catalog' | 'user';
+  favorite?: boolean;
+}
+
+/**
+ * TV-mode IPTV language filter: does this channel belong to the
+ * selected UI language? Favorites always show (the user pinned
+ * them). Otherwise, in order: the channel's own tvg-language
+ * data; membership in the iptv-org language index (stream URL
+ * set, when loaded); the country fallback for user channels and
+ * for everything while the index is unavailable. Catalog
+ * channels absent from a loaded index are excluded — the index
+ * refreshes on the same daily cadence as the catalog.
+ */
+export function channelMatchesTvLanguage(
+  channel: TvLanguageChannel,
+  uiLanguage: string,
+  languageUrls: ReadonlySet<string> | null
+): boolean {
+  if (channel.favorite) return true;
+  if (channel.languages && channel.languages.length > 0) {
+    return channel.languages.includes(uiLanguage);
+  }
+  if (languageUrls && channel.streamUrl && languageUrls.has(channel.streamUrl)) {
+    return true;
+  }
+  const indexLoaded = languageUrls !== null;
+  if (indexLoaded && channel.channelOrigin !== 'user') return false;
+  const countries = LANGUAGE_COUNTRIES[uiLanguage] ?? LANGUAGE_COUNTRIES.en;
+  const code = (channel.countryCode ?? '').toUpperCase();
+  return countries.includes(code);
+}
+
 /** Country code from tvg-country, else the tvg-id suffix ("DWEnglish.de" → DE). */
 function countryCodeFromAttrs(attrs: Record<string, string>): string | undefined {
   const direct = attrs['tvg-country']?.trim();
@@ -250,6 +352,7 @@ export function parseM3u(text: string, options: ParseM3uOptions = {}): IptvChann
       countryCode,
       countryName: countryNameForCode(countryCode),
       category,
+      languages: parseTvgLanguages(attrs['tvg-language']),
     });
     pending = null;
   }

@@ -6,10 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  cmdlineHasFileArg,
   environHasSteamApp,
+  findGroupRepresentative,
+  findMediaProcesses,
   findSteamGameGroups,
   parseProcStat,
   readProcEntry,
+  selectMediaProcesses,
   selectSteamGameGroups,
   validateTrackedProcess,
 } from '../electron/gameProcess.ts';
@@ -128,6 +132,70 @@ check('readProcEntry + findSteamGameGroups work against a fake /proc', () => {
   assert.deepEqual(findSteamGameGroups('489830', 999, root), [
     { pgid: 5001, pids: [5001, 5002] },
   ]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+check('cmdlineHasFileArg matches the exact file argument only', () => {
+  assert.equal(cmdlineHasFileArg('/usr/bin/vlc /media/movie.mkv', '/media/movie.mkv'), true);
+  assert.equal(cmdlineHasFileArg('/usr/bin/vlc --started-from-file /media/movie.mkv', '/media/movie.mkv'), true);
+  // A longer path that merely contains the file path must not match.
+  assert.equal(cmdlineHasFileArg('/usr/bin/vlc /media/movie.mkv.bak', '/media/movie.mkv'), false);
+  assert.equal(cmdlineHasFileArg('/usr/bin/vlc /other/movie.mkv', '/media/movie.mkv'), false);
+  // Paths with spaces survive the space-joined cmdline form.
+  assert.equal(
+    cmdlineHasFileArg('/usr/bin/vlc /media/my movie.mkv', '/media/my movie.mkv'),
+    true
+  );
+  assert.equal(
+    cmdlineHasFileArg('/usr/bin/vlc /media/my movie.mkv2', '/media/my movie.mkv'),
+    false
+  );
+});
+
+check('selectMediaProcesses picks only pids playing the launched file', () => {
+  const entries = [
+    entry({ pid: 10, pgrp: 10, cmdline: '/usr/bin/vlc /media/movie.mkv' }),
+    entry({ pid: 11, pgrp: 10, cmdline: '/usr/bin/vlc /media/movie.mkv' }),
+    entry({ pid: 20, pgrp: 20, cmdline: '/usr/bin/vlc /media/other.mkv' }),
+    // Handler-launched players share Nassau's process group (999):
+    // pid-level selection must still find them.
+    entry({ pid: 30, pgrp: 999, cmdline: '/usr/bin/vlc /media/movie.mkv' }),
+    entry({ pid: 999, pgrp: 999, cmdline: '/usr/bin/nassau /media/movie.mkv' }), // Nassau itself
+    entry({ pid: 50, pgrp: 50, cmdline: '/usr/bin/mpv /media/movie.mkv.bak' }),
+  ];
+  assert.deepEqual(selectMediaProcesses(entries, '/media/movie.mkv', 999), [10, 11, 30]);
+  assert.deepEqual(selectMediaProcesses(entries, '/media/nothing.mkv', 999), []);
+});
+
+check('findMediaProcesses + findGroupRepresentative against a fake /proc', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nassau-fakeproc-media-'));
+  const write = (pid, comm, pgrp, startTime, cmdline) => {
+    const dir = path.join(root, String(pid));
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'stat'), statFor(comm, pgrp, startTime));
+    fs.writeFileSync(path.join(dir, 'cmdline'), cmdline);
+    fs.writeFileSync(path.join(dir, 'environ'), 'A=1\0');
+  };
+  // Forked launcher: direct child 7000 is gone; the player 7001
+  // carries the group (pgrp 7000) and the file argument.
+  write(7001, 'vlc', 7000, '111', '/usr/bin/vlc\0/media/movie.mkv\0');
+  write(7002, 'vlc', 7000, '112', '/usr/bin/vlc\0/media/movie.mkv\0');
+  write(8000, 'mpv', 8000, '113', '/usr/bin/mpv\0/media/other.mkv\0');
+  assert.deepEqual(findMediaProcesses('/media/movie.mkv', 999, root), [7001, 7002]);
+  // Group adoption for a dead direct child: a live member whose
+  // cmdline carries the launched program.
+  const rep = findGroupRepresentative(7000, ['vlc'], root);
+  assert.equal(rep?.pid, 7001);
+  assert.equal(rep?.pgrp, 7000);
+  // A group whose members run a different program is not adopted.
+  assert.equal(findGroupRepresentative(8000, ['vlc'], root), null);
+  assert.equal(findGroupRepresentative(9999, ['vlc'], root), null);
+  // Re-exec shapes (Flatpak/bwrap): argv[0] changed, but the
+  // target-path needle still identifies the group member.
+  write(9001, 'bwrap', 9000, '114', 'bwrap\\0--ro-bind\\0/app\\0/app\\0/app/bin/pcsx2\\0/games/rom.iso\\0');
+  const rep2 = findGroupRepresentative(9000, ['flatpak', '/games/rom.iso'], root);
+  assert.equal(rep2?.pid, 9001);
+  assert.equal(findGroupRepresentative(9000, ['flatpak', '/games/other.iso'], root), null);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

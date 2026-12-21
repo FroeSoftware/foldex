@@ -2,6 +2,8 @@
 // Covers the favorites-first cycling order for the IPTV player.
 import assert from 'node:assert';
 import {
+  channelMatchesTvLanguageForCycling,
+  filterChannelsForTvCycling,
   nextCycledChannel,
   orderChannelsForCycling,
 } from '../electron/playerChannels.ts';
@@ -81,6 +83,41 @@ check('empty list cycles to nothing', () => {
 check('missing order fields sort as 0 without dropping channels', () => {
   const list = [{ id: 'x', streamUrl: url('x') }, ch('y', 5, true), ch('z', 1)];
   assert.deepEqual(orderChannelsForCycling(list).map((c) => c.id), ['y', 'x', 'z']);
+});
+
+check('TV cycling filter: language data, index, country fallback, favorites', () => {
+  const de = { ...ch('de-x', 0), countryCode: 'DE', channelOrigin: 'catalog' };
+  const dwEn = { ...ch('dw-en', 1), countryCode: 'DE', channelOrigin: 'catalog' };
+  const us = { ...ch('us-x', 2), countryCode: 'US', channelOrigin: 'catalog' };
+  const favDe = { ...ch('fav-de', 3, true), countryCode: 'DE', channelOrigin: 'catalog' };
+  const userDe = { ...ch('user-de', 4), countryCode: 'DE', channelOrigin: 'user' };
+  const tagged = { ...ch('tagged', 5), countryCode: 'DE', languages: ['en'], channelOrigin: 'catalog' };
+  const index = new Set([url('dw-en')]);
+  // Index loaded: catalog DE excluded unless indexed/tagged/favorite;
+  // user channels fall back to country (DE not English → excluded).
+  assert.equal(channelMatchesTvLanguageForCycling(de, 'en', index), false);
+  assert.equal(channelMatchesTvLanguageForCycling(dwEn, 'en', index), true);
+  assert.equal(channelMatchesTvLanguageForCycling(us, 'en', index), false);
+  assert.equal(channelMatchesTvLanguageForCycling(favDe, 'en', index), true);
+  assert.equal(channelMatchesTvLanguageForCycling(userDe, 'en', index), false);
+  assert.equal(channelMatchesTvLanguageForCycling(tagged, 'en', index), true);
+  // No index: country fallback decides (US in, DE out).
+  assert.equal(channelMatchesTvLanguageForCycling(us, 'en', null), true);
+  assert.equal(channelMatchesTvLanguageForCycling(de, 'en', null), false);
+});
+
+check('TV cycling filter keeps the playing channel and never dead-ends', () => {
+  const list = [
+    { ...ch('de-1', 0), countryCode: 'DE', channelOrigin: 'catalog' },
+    { ...ch('us-1', 1), countryCode: 'US', channelOrigin: 'catalog' },
+    { ...ch('gb-1', 2), countryCode: 'GB', channelOrigin: 'catalog' },
+  ];
+  const filtered = filterChannelsForTvCycling(list, url('de-1'), 'en', null);
+  assert.deepEqual(filtered.map((c) => c.id), ['de-1', 'us-1', 'gb-1']);
+  // Surfing from the kept channel lands on a filtered neighbor.
+  assert.equal(nextCycledChannel(filtered, url('de-1'), 1).id, 'us-1');
+  const none = filterChannelsForTvCycling([list[0]], url('de-1'), 'en', null);
+  assert.deepEqual(none.map((c) => c.id), ['de-1']);
 });
 
 console.log(`\n${passed} playerchannels tests passed`);

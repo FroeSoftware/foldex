@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   ChevronRight,
   Folder,
   Globe,
@@ -23,6 +24,7 @@ import {
   DEFAULT_ICON_VARIANT,
   DisplaySettings,
   ICON_VARIANTS,
+  IptvHealthMap,
   IconVariant,
   LanguageCode,
   LibraryEntry,
@@ -32,11 +34,14 @@ import {
   TvRemoteCommand,
   TvRemoteStatus,
   TvSystemStatus,
+  TvThemeInfo,
+  TvThemeTokens,
   WebBookmark,
   WebNavState,
 } from '../../types';
 import { LANGUAGES, useT } from '../../i18n';
 import { toMediaUrl } from '../../utils/mediaUrl';
+import { snapshotKeyForUrl } from '../../utils/m3u';
 import {
   TvBackAction,
   TvScreen,
@@ -51,14 +56,39 @@ import {
 import {
   TV_GRID_BATCH,
   TvOptionsTarget,
+  gridBatchForSize,
   grownGridLimit,
   resolveOptionsTarget,
   shouldCloseWeb,
   shouldGrowGrid,
 } from '../../utils/tvNavigation';
 import { renderTabIcon } from '../TabIcon';
+import { ThemePreview } from '../ThemePreview';
+import {
+  resolveTvTheme,
+  tvChromaMode,
+  tvThemeBackground,
+  tvThemeCssVars,
+  tvThemeLayoutKeys,
+} from '../../utils/tvTheme';
+import { TvThemeEditor } from './TvThemeEditor';
 import { WebView } from '../WebView';
 import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
+import { channelMatchesTvLanguage } from '../../utils/m3u';
+import { attachStream } from '../../utils/iptvEngine';
+import { sanitizeLogoUrl } from '../../utils/urlSafety';
+import { SnapshotEntry, useChannelSnapshots } from '../../hooks/useChannelSnapshots';
+import { TvDetail } from './TvDetail';
+import {
+  AZ_LETTERS,
+  azAvailableLetters,
+  azJumpIndex,
+  bumperIndex,
+  formatPlaytime,
+  isGamesTab,
+  progressOf,
+  steamAppIdOf,
+} from '../../utils/detail';
 
 const ICON_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
   chrome: { thumb: iconChrome, labelKey: 'settings.iconChrome' },
@@ -72,6 +102,13 @@ type OptionsTarget = TvOptionsTarget;
 
 export interface TvShellProps {
   state: NassauState;
+  /** Stream health map (snapshot capture + preview skip dead streams). */
+  iptvHealth: IptvHealthMap;
+  /** Stream URLs in the UI language (iptv-org index); null until loaded. */
+  tvLanguageUrls: ReadonlySet<string> | null;
+  onPlaybackResult: (streamUrl: string, ok: boolean) => void;
+  /** Rendered channel URLs, for health probing of what TV shows. */
+  onVisibleChannelsChange: (urls: string[]) => void;
   gamepads: ConnectedGamepadInfo[];
   tvRemoteStatus: TvRemoteStatus | null;
   activeWebBookmark: WebBookmark | null;
@@ -96,6 +133,8 @@ export interface TvShellProps {
   onTvRemoteSetEnabled: (enabled: boolean) => void;
   onTvRemoteRefreshPairing: () => void;
   onTvRemoteRevoke: (deviceId: string) => void;
+  /** Round-3 detail pages: patch one item (progress, metadata cache). */
+  onPatchItem: (itemId: string, patch: Partial<LibraryEntry>) => void;
 }
 
 const KEYBOARD_ROWS = [
@@ -121,15 +160,18 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
      ('iptv', 'iptv-favorites', 'library'), reset per screen. */
   const [gridLimits, setGridLimits] = useState<Record<string, number>>({});
   const gridTotalsRef = useRef<Record<string, number>>({});
+  /* Windowing batch follows the theme's card-size preset (large
+     cards render fewer per batch); set from the active theme below. */
+  const gridBatchRef = useRef(TV_GRID_BATCH);
   const gridLimitFor = useCallback(
-    (key: string) => gridLimits[key] ?? TV_GRID_BATCH,
+    (key: string) => gridLimits[key] ?? gridBatchRef.current,
     [gridLimits]
   );
   const growGrid = useCallback((key: string) => {
     setGridLimits((prev) => {
       const total = gridTotalsRef.current[key] ?? 0;
-      const current = prev[key] ?? TV_GRID_BATCH;
-      const next = grownGridLimit(current, total);
+      const current = prev[key] ?? gridBatchRef.current;
+      const next = grownGridLimit(current, total, gridBatchRef.current);
       if (next === current) return prev;
       return { ...prev, [key]: next };
     });
@@ -138,6 +180,101 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     screen.kind === 'section'
       ? `section:${screen.tabId}:${screen.subsectionId ?? ''}`
       : screen.kind;
+
+  /* --- IPTV: language filter, snapshots, live preview ---
+     TV IPTV shows only channels in the selected UI language
+     (favorites always show). Rendered cards are the snapshot
+     capture candidates and the health-probe set, mirroring the
+     desktop visible-batch behavior. */
+  const uiLanguage = state.display.language ?? 'en';
+  const tvChannelsOf = useCallback(
+    (tabId: string) =>
+      state.items
+        .filter((i) => i.tabId === tabId && i.sourceType === 'channel')
+        .sort((a, b) => a.order - b.order)
+        .filter((c) => channelMatchesTvLanguage(c, uiLanguage, props.tvLanguageUrls)),
+    [state.items, uiLanguage, props.tvLanguageUrls]
+  );
+  const renderedChannels = useMemo(() => {
+    const seen = new Set<string>();
+    const out: LibraryEntry[] = [];
+    const push = (items: LibraryEntry[]) => {
+      for (const item of items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      }
+    };
+    if (screen.kind === 'section') {
+      const tab = state.tabs.find((tb) => tb.id === screen.tabId);
+      if (tab?.kind === 'iptv') {
+        const channels = tvChannelsOf(tab.id);
+        push(channels.filter((c) => c.favorite).slice(0, gridLimitFor('iptv-favorites')));
+        push(channels.slice(0, gridLimitFor('iptv')));
+      }
+    } else if (screen.kind === 'home') {
+      for (const tab of state.tabs) {
+        if (tab.kind !== 'iptv') continue;
+        const channels = tvChannelsOf(tab.id);
+        const favorites = channels.filter((c) => c.favorite);
+        push((favorites.length > 0 ? favorites : channels).slice(0, 10));
+      }
+    }
+    return out;
+  }, [screen, state.tabs, tvChannelsOf, gridLimitFor]);
+  /* Live preview: the single focused channel card plays muted
+     after a short dwell, capped, stopping on focus move, screen
+     change, options sheet, or playback. Mirrors desktop, where the
+     hover preview runs regardless of the snapshots setting (the
+     setting gates snapshot capture/display only). */
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const previewCapRef = useRef<number | null>(null);
+  const stopPreview = useCallback(() => {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (previewCapRef.current !== null) {
+      window.clearTimeout(previewCapRef.current);
+      previewCapRef.current = null;
+    }
+    setPreviewId(null);
+  }, []);
+  const schedulePreview = useCallback(
+    (item: LibraryEntry, instanceKey: string) => {
+      if (!item.streamUrl) return;
+      stopPreview();
+      previewTimerRef.current = window.setTimeout(() => {
+        setPreviewId(instanceKey);
+        previewCapRef.current = window.setTimeout(stopPreview, 60_000);
+      }, 350);
+    },
+    [stopPreview]
+  );
+  /* Don't capture a snapshot of the channel the preview is already
+     streaming — one stream per channel at a time. */
+  const previewChannelId = previewId ? previewId.slice(previewId.lastIndexOf(':') + 1) : null;
+  const snapshotCandidates = previewChannelId
+    ? renderedChannels.filter((c) => c.id !== previewChannelId)
+    : renderedChannels;
+  const snapshots = useChannelSnapshots(snapshotCandidates, {
+    captureEnabled: state.display.channelSnapshots === true,
+    health: props.iptvHealth,
+    onPlaybackResult: props.onPlaybackResult,
+  });
+  useEffect(() => {
+    props.onVisibleChannelsChange(
+      renderedChannels
+        .map((c) => c.streamUrl)
+        .filter((u): u is string => Boolean(u))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renderedChannels]);
+  useEffect(() => {
+    stopPreview();
+  }, [screenKey, stopPreview]);
   useEffect(() => {
     setGridLimits({});
   }, [screenKey]);
@@ -156,6 +293,11 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     if (shouldGrowGrid(index, gridLimitFor(key))) growGrid(key);
   }, [gridLimitFor, growGrid]);
   const [options, setOptions] = useState<OptionsTarget | null>(null);
+  /** Options sheet sub-level: the Update Progress picker (5b). */
+  const [optionsMode, setOptionsMode] = useState<'main' | 'progress'>('main');
+  useEffect(() => {
+    if (options) stopPreview();
+  }, [options, stopPreview]);
   /* Connect popup: shown on TV-mode entry when no phone is paired yet
      (a paired phone goes straight in); reachable again from TV
      settings. It floats over the current screen, home included. */
@@ -300,6 +442,132 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       window.clearInterval(timer);
     };
   }, [screen.kind]);
+  /* TV theme packs: fetched on entry, whenever the active theme id
+     changes, and when TV settings opens (so packs imported on the
+     desktop appear without restarting TV mode). Unknown ids resolve
+     to Default in resolveTvTheme. */
+  const [tvThemes, setTvThemes] = useState<TvThemeInfo[]>([]);
+  const tvThemeId = state.display.tvThemeId;
+  const loadTvThemes = useCallback(() => {
+    (window.nassau?.themesList() ?? Promise.resolve([] as TvThemeInfo[]))
+      .then((list) => {
+        if (Array.isArray(list)) setTvThemes(list);
+      })
+      .catch(() => {
+        /* keep the previous list; Default tokens still apply */
+      });
+  }, []);
+  useEffect(() => {
+    loadTvThemes();
+  }, [loadTvThemes, tvThemeId]);
+  useEffect(() => {
+    if (screen.kind === 'settings') loadTvThemes();
+  }, [loadTvThemes, screen.kind]);
+  const activeTheme = resolveTvTheme(tvThemes, tvThemeId);
+  /* Theme editor: a draft copy of the active theme's tokens. While
+     a draft exists it drives the shell vars/background (live
+     preview on the real UI); discarding it reverts the preview.
+     Saving always creates a new theme in main. */
+  const [editorDraft, setEditorDraft] = useState<TvThemeTokens | null>(null);
+  const [editorBase, setEditorBase] = useState<TvThemeInfo | null>(null);
+  const [editorBackSignal, setEditorBackSignal] = useState(0);
+  const [saveName, setSaveName] = useState('');
+  const [editorSaving, setEditorSaving] = useState(false);
+  const [editorSaveError, setEditorSaveError] = useState<string | null>(null);
+  const [editorSavedName, setEditorSavedName] = useState<string | null>(null);
+  const effectiveTheme: TvThemeInfo =
+    editorDraft && editorBase ? { ...editorBase, tokens: editorDraft } : activeTheme;
+  const themeStyle = tvThemeCssVars(effectiveTheme) as React.CSSProperties;
+  const themeBackground = tvThemeBackground(effectiveTheme, editorDraft !== null);
+  gridBatchRef.current = gridBatchForSize(effectiveTheme.tokens.card.size);
+  const homeLayout = effectiveTheme.tokens.home.layout;
+  const sectionView = effectiveTheme.tokens.section.view;
+  const backdropMode = effectiveTheme.tokens.backdrop;
+  /* Focus-following presentation (hero layout + focused backdrop):
+     the last focused card's title/meta/art. Focus landing on the
+     rail or a toolbar keeps the previous card, so the hero never
+     blanks while the user is just passing through navigation. */
+  const [focusedCard, setFocusedCard] = useState<{
+    title: string;
+    sub: string;
+    art: string;
+    /** IPTV: snapshot lookup key; the snapshot frame replaces the
+        logo as hero/backdrop art when one exists (see effect). */
+    snapshotKey?: string;
+  } | null>(null);
+  const snapshotArtCacheRef = useRef<Map<string, string | null>>(new Map());
+  /* Channel hero/backdrop art prefers the captured snapshot frame
+     (a real 16/9 picture of the channel) over the logo: logos are
+     often transparent or odd-aspect and make poor backdrops. The
+     logo shows immediately; the snapshot swaps in when loaded.
+     Fallback chain: snapshot -> logo -> theme background. */
+  useEffect(() => {
+    const key = focusedCard?.snapshotKey;
+    if (!key || state.display.channelSnapshots === false) return;
+    const cached = snapshotArtCacheRef.current.get(key);
+    if (cached !== undefined) {
+      if (cached && focusedCard.art !== cached) {
+        setFocusedCard((prev) =>
+          prev?.snapshotKey === key ? { ...prev, art: cached } : prev
+        );
+      }
+      return;
+    }
+    let cancelled = false;
+    (window.nassau?.getSnapshot(key) ?? Promise.resolve(null))
+      .then((res) => {
+        const dataUrl = res && typeof res === 'object' ? res.dataUrl : undefined;
+        snapshotArtCacheRef.current.set(key, dataUrl ?? null);
+        if (!cancelled && dataUrl) {
+          setFocusedCard((prev) =>
+            prev?.snapshotKey === key ? { ...prev, art: dataUrl } : prev
+          );
+        }
+      })
+      .catch(() => snapshotArtCacheRef.current.set(key, null));
+    return () => {
+      cancelled = true;
+    };
+  }, [focusedCard, state.display.channelSnapshots]);
+  /* Attract/showcase (round-2 exploration): after an idle stretch
+     on home/section screens, a full-screen art slideshow takes
+     over; any input exits. MOCKUP NOTE: the idle delay is 12s so
+     the state can be judged in a demo — a real build would use
+     minutes and a settings choice. */
+  const [attractOn, setAttractOn] = useState(false);
+  const [attractIndex, setAttractIndex] = useState(0);
+  /* Screensaver (round 3): the Showcase attract, generalized — any
+     theme honors the TV-settings idle delay; Showcase keeps its
+     12s demo delay when no delay is set. Any input exits. */
+  const screensaverDelayMin = state.display.screensaverDelayMin ?? 0;
+  const attractEnabled =
+    activeTheme.tokens.attract === 'showcase' || screensaverDelayMin > 0;
+  const idleDelayMs =
+    screensaverDelayMin > 0 ? screensaverDelayMin * 60_000 : 12_000;
+  const idleTimerRef = useRef<number | null>(null);
+  const pokeIdle = useCallback(() => {
+    if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = null;
+    if (!attractEnabled) return;
+    const kind = screenRef.current.kind;
+    if (kind !== 'home' && kind !== 'section' && kind !== 'detail') return;
+    idleTimerRef.current = window.setTimeout(() => setAttractOn(true), idleDelayMs);
+  }, [attractEnabled, idleDelayMs]);
+  useEffect(() => {
+    pokeIdle();
+    return () => {
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+    };
+  }, [pokeIdle, screen, focusedCard]);
+  useEffect(() => {
+    if (!attractOn) return;
+    const timer = window.setInterval(() => setAttractIndex((i) => i + 1), 4_000);
+    return () => window.clearInterval(timer);
+  }, [attractOn]);
+  const exitAttract = useCallback(() => {
+    setAttractOn(false);
+    pokeIdle();
+  }, [pokeIdle]);
   const optionsReturnIdRef = useRef<string | null>(null);
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -359,10 +627,80 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       ) {
         props.onCloseWebView();
       }
+      /* Leaving the theme editor by any path drops the draft, so
+         the live preview can never leak onto another screen. */
+      if (screenRef.current.kind === 'theme-editor' && next.kind !== 'theme-editor') {
+        setEditorDraft(null);
+        setEditorBase(null);
+        setEditorSavedName(null);
+        setEditorSaveError(null);
+      }
       setScreen(next);
     },
     [props]
   );
+
+  /* --- Theme editor lifecycle --- */
+
+  const draftFromTheme = useCallback((theme: TvThemeInfo): TvThemeTokens => {
+    const tokens = JSON.parse(JSON.stringify(theme.tokens)) as TvThemeTokens;
+    /* The editor authors solid/gradient backgrounds only; an image
+       background forks to a solid in the base bg color. */
+    if (tokens.background.kind === 'image') {
+      tokens.background = { kind: 'solid', color: tokens.colors.bg, dim: tokens.background.dim };
+    }
+    return tokens;
+  }, []);
+
+  const openThemeEditor = useCallback(() => {
+    setEditorBase(activeTheme);
+    setEditorDraft(draftFromTheme(activeTheme));
+    setSaveName(`${activeTheme.name} Custom`);
+    setEditorSaveError(null);
+    setEditorSavedName(null);
+    navigate({ kind: 'theme-editor' });
+  }, [activeTheme, draftFromTheme, navigate]);
+
+  const discardThemeEditor = useCallback(() => {
+    pendingFocusRef.current = 'edit-colors';
+    navigate({ kind: 'settings' });
+  }, [navigate]);
+
+  const resetThemeEditor = useCallback(() => {
+    if (editorBase) setEditorDraft(draftFromTheme(editorBase));
+  }, [draftFromTheme, editorBase]);
+
+  const saveThemeEditor = useCallback(async () => {
+    if (!editorDraft || editorSaving) return;
+    const name = saveName.trim();
+    if (!name) {
+      setEditorSaveError(t('tvEditor.nameEmpty'));
+      return;
+    }
+    setEditorSaving(true);
+    setEditorSaveError(null);
+    try {
+      const res = await window.nassau?.themesSaveCustom(name, editorDraft);
+      if (res?.ok && res.themeId) {
+        setEditorSavedName(res.name ?? name);
+        /* Point the preview base at the saved theme so the shell
+           already reports the new theme id on the confirmation. */
+        setEditorBase((base) =>
+          base ? { ...base, id: res.themeId as string, name: res.name ?? name, builtin: false } : base
+        );
+        loadTvThemes();
+        props.onUpdateDisplay({ tvThemeId: res.themeId });
+      } else {
+        setEditorSaveError(
+          `${t('tvEditor.saveError')}${res?.reason ? ` ${res.reason}` : ''}`
+        );
+      }
+    } catch {
+      setEditorSaveError(t('tvEditor.saveError'));
+    } finally {
+      setEditorSaving(false);
+    }
+  }, [editorDraft, editorSaving, loadTvThemes, props, saveName, t]);
 
   /* Safety net: no non-web screen may coexist with a live web view,
      whatever path set the screen. */
@@ -387,12 +725,220 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     [props]
   );
 
+  /* --- Round-3 detail pages --- */
+  const [manualOpen, setManualOpen] = useState(false);
+  const [detailOverlayOpen, setDetailOverlayOpen] = useState(false);
+  const [detailCloseSignal, setDetailCloseSignal] = useState(0);
+  const [detailSiblings, setDetailSiblings] = useState<string[]>([]);
+  const [detailIndex, setDetailIndex] = useState(0);
+  const [chipFilter, setChipFilter] = useState<string>('all');
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const pendingFocusRef = useRef<string | null>(null);
+  const metadataAttemptedRef = useRef<Set<string>>(new Set());
+
+  const detailSiblingsFor = useCallback(
+    (item: LibraryEntry): string[] => {
+      if (item.sourceType === 'channel') {
+        return tvChannelsOf(item.tabId).map((c) => c.id);
+      }
+      return itemsOf(item.tabId)
+        .filter((i) => i.subsectionId === item.subsectionId)
+        .map((i) => i.id);
+    },
+    [itemsOf, tvChannelsOf]
+  );
+
+  const openDetailForItem = useCallback(
+    (item: LibraryEntry) => {
+      const siblings = detailSiblingsFor(item);
+      const index = Math.max(0, siblings.indexOf(item.id));
+      setDetailSiblings(siblings);
+      setDetailIndex(index);
+      setDetailOverlayOpen(false);
+      const current = screenRef.current;
+      navigate({
+        kind: 'detail',
+        itemId: item.id,
+        returnTo:
+          current.kind === 'detail'
+            ? current.returnTo
+            : current,
+        returnFocusId: `item-${item.id}`,
+      });
+    },
+    [detailSiblingsFor, navigate]
+  );
+
+  const openDetailForBookmark = useCallback(
+    (bookmark: WebBookmark) => {
+      const siblings = bookmarks
+        .filter((b) => b.tabId === bookmark.tabId)
+        .sort((a, b) => a.order - b.order)
+        .map((b) => b.id);
+      setDetailSiblings(siblings);
+      setDetailIndex(Math.max(0, siblings.indexOf(bookmark.id)));
+      setDetailOverlayOpen(false);
+      const current = screenRef.current;
+      navigate({
+        kind: 'detail',
+        bookmarkId: bookmark.id,
+        returnTo: current.kind === 'detail' ? current.returnTo : current,
+        returnFocusId: `bm-${bookmark.id}`,
+      });
+    },
+    [bookmarks, navigate]
+  );
+
+  /* Bumper flip (6a): prev/next sibling on the detail page. */
+  const flipDetail = useCallback(
+    (delta: -1 | 1) => {
+      const current = screenRef.current;
+      if (current.kind !== 'detail' || detailSiblings.length === 0) return;
+      const next = bumperIndex(detailIndex, delta, detailSiblings.length);
+      if (next < 0) return;
+      setDetailIndex(next);
+      setDetailOverlayOpen(false);
+      setScreen({
+        ...current,
+        itemId: current.bookmarkId ? undefined : detailSiblings[next],
+        bookmarkId: current.bookmarkId ? detailSiblings[next] : undefined,
+        returnFocusId: current.bookmarkId
+          ? `bm-${detailSiblings[next]}`
+          : `item-${detailSiblings[next]}`,
+      });
+    },
+    [detailIndex, detailSiblings]
+  );
+
+  /* Store metadata: fetched once per Steam item when the detail
+     page opens and cover consent is on; cached via onPatchItem
+     (state validation bounds it again in main). */
+  const detailItemId = screen.kind === 'detail' ? screen.itemId : undefined;
+  useEffect(() => {
+    if (!detailItemId) return;
+    const item = state.items.find((i) => i.id === detailItemId);
+    if (!item || item.metadata || !steamAppIdOf(item)) return;
+    if (state.display.coverFetchConsent !== true) return;
+    if (metadataAttemptedRef.current.has(item.id)) return;
+    metadataAttemptedRef.current.add(item.id);
+    void window.nassau
+      ?.fetchMetadata(item.id)
+      .then((res) => {
+        if (res?.ok && (res.metadata || res.protondb)) {
+          props.onPatchItem(item.id, {
+            ...(res.metadata ? { metadata: res.metadata } : {}),
+            ...(res.protondb ? { protondb: res.protondb } : {}),
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, [detailItemId, state.items, state.display.coverFetchConsent, props]);
+
+  /* Manual reader closed (Back in the reader or its window X):
+     TV focus returns to the Manual rail card. */
+  useEffect(() => {
+    const off = window.nassau?.onManualClosed(() => {
+      setManualOpen(false);
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>('[data-tv-id="rail-manual"]');
+        if (el) setTvFocus(el);
+      });
+    });
+    return () => off?.();
+  }, []);
+
+  /* Resolve a focused card id to hero/backdrop presentation data. */
+  const describeFocusCard = useCallback(
+    (tvId: string | null): { title: string; sub: string; art: string; snapshotKey?: string } | null => {
+      if (!tvId) return null;
+      const artOf = (raw: string | undefined): string =>
+        raw ? (raw.startsWith('/') ? toMediaUrl(raw) : raw) : '';
+      if (tvId.startsWith('item-')) {
+        const item = state.items.find((i) => i.id === tvId.slice('item-'.length));
+        if (!item) return null;
+        const tabName = tabs.find((tb) => tb.id === item.tabId)?.name ?? '';
+        return {
+          title: item.title,
+          sub: item.subtitle || tabName,
+          art: artOf(item.sourceType === 'channel' ? item.logoUrl : item.coverImage),
+          snapshotKey:
+            item.sourceType === 'channel' && item.streamUrl
+              ? snapshotKeyForUrl(item.streamUrl)
+              : undefined,
+        };
+      }
+      if (tvId.startsWith('sub-')) {
+        const sub = state.subsections.find((x) => x.id === tvId.slice('sub-'.length));
+        if (!sub) return null;
+        const fallback = state.items
+          .filter((i) => i.subsectionId === sub.id && i.coverImage)
+          .sort((a, b) => a.order - b.order)[0]?.coverImage;
+        return { title: sub.name, sub: tabs.find((tb) => tb.id === sub.tabId)?.name ?? '', art: artOf(sub.coverImage ?? fallback) };
+      }
+      if (tvId.startsWith('bm-')) {
+        const bm = bookmarks.find((b) => b.id === tvId.slice('bm-'.length));
+        if (!bm) return null;
+        return {
+          title: bm.title,
+          sub: hostOf(bm.url),
+          art: bm.coverPath && !brokenBookmarkCovers.has(bm.id) ? toMediaUrl(bm.coverPath) : '',
+        };
+      }
+      return null;
+    },
+    [bookmarks, brokenBookmarkCovers, state.items, state.subsections, tabs]
+  );
+
+  const handleShellFocus = useCallback(
+    (e: React.FocusEvent) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tv-id]');
+      const info = describeFocusCard(el?.dataset.tvId ?? null);
+      if (info) setFocusedCard(info);
+      const tvId = el?.dataset.tvId ?? '';
+      if (tvId.startsWith('item-')) setFocusedItemId(tvId.slice('item-'.length));
+      /* Wheel home: recede neighbors by distance from the focused
+         card and center it. Transforms are set imperatively; the
+         focus ring (outline) is unaffected. Cleared when the
+         layout leaves wheel (effect below). */
+      if (homeLayout === 'wheel' && el) {
+        const strip = el.closest('.tv-row-cards');
+        if (strip) {
+          const cards = Array.from(strip.querySelectorAll<HTMLElement>('.tv-card'));
+          const at = cards.indexOf(el as HTMLElement);
+          cards.forEach((card, idx) => {
+            const d = Math.abs(idx - at);
+            card.style.transform =
+              d === 0 ? 'scale(1.22)' : d === 1 ? 'scale(0.92)' : 'scale(0.8)';
+            card.style.opacity = d === 0 ? '1' : d === 1 ? '0.78' : '0.5';
+          });
+          window.requestAnimationFrame(() =>
+            el.scrollIntoView({ block: 'nearest', inline: 'center' })
+          );
+        }
+      }
+    },
+    [describeFocusCard, homeLayout]
+  );
+
+  /* Leaving the wheel layout: drop imperative card transforms. */
+  useEffect(() => {
+    if (homeLayout === 'wheel') return;
+    document
+      .querySelectorAll<HTMLElement>('.tv-row-cards .tv-card')
+      .forEach((card) => {
+        card.style.transform = '';
+        card.style.opacity = '';
+      });
+  }, [homeLayout]);
+
   const openOptions = useCallback((target: OptionsTarget, returnId: string) => {
     optionsReturnIdRef.current = returnId;
+    setOptionsMode('main');
     setOptions(target);
   }, []);
 
   const closeOptions = useCallback(() => {
+    setOptionsMode('main');
     setOptions(null);
     const id = optionsReturnIdRef.current;
     window.requestAnimationFrame(() => {
@@ -411,6 +957,16 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
   }, [screen, state.subsections]);
 
   const handleBack = useCallback(() => {
+    /* Detail layers unwind first: manual reader, then panel/controls
+       overlay, then the page itself (handled by tvBackAction). */
+    if (manualOpen) {
+      void window.nassau?.manualKey('close');
+      return;
+    }
+    if (screenRef.current.kind === 'detail' && detailOverlayOpen) {
+      setDetailCloseSignal((n) => n + 1);
+      return;
+    }
     const action: TvBackAction = tvBackAction(
       {
         screen: screenRef.current,
@@ -420,6 +976,19 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       parentSubsectionId
     );
     switch (action) {
+      case 'close-theme-editor':
+        /* The editor unwinds its own sub-screens; at its main
+           screen it calls back into discardThemeEditor. */
+        setEditorBackSignal((n) => n + 1);
+        return;
+      case 'close-detail': {
+        const scr = screenRef.current;
+        if (scr.kind === 'detail') {
+          pendingFocusRef.current = scr.returnFocusId ?? null;
+          navigate(scr.returnTo);
+        }
+        return;
+      }
       // navigate() below unloads any open web page on the way home.
       case 'close-connect':
         connectAutoRef.current = false;
@@ -452,7 +1021,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       default:
         return;
     }
-  }, [closeOptions, goSection, navigate, parentSubsectionId, props]);
+  }, [closeOptions, detailOverlayOpen, goSection, manualOpen, navigate, parentSubsectionId, props]);
 
   const goHome = useCallback(() => {
     connectAutoRef.current = false;
@@ -482,6 +1051,23 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       closeOptions();
       return;
     }
+    /* On a detail page, ••• targets the page's item/bookmark. */
+    const scr = screenRef.current;
+    if (scr.kind === 'detail') {
+      if (scr.itemId) {
+        const item = state.items.find((i) => i.id === scr.itemId);
+        if (item) {
+          openOptions(
+            item.sourceType === 'channel' ? { kind: 'channel', item } : { kind: 'item', item },
+            'detail-menu'
+          );
+        }
+      } else if (scr.bookmarkId) {
+        const bookmark = bookmarks.find((b) => b.id === scr.bookmarkId);
+        if (bookmark) openOptions({ kind: 'bookmark', bookmark }, 'detail-menu');
+      }
+      return;
+    }
     const current = currentTvFocus(tvFocusables());
     const target = resolveOptionsTarget(current?.dataset.tvId ?? null, {
       items: state.items,
@@ -491,10 +1077,27 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     if (target && current) openOptions(target, current.dataset.tvId as string);
   }, [bookmarks, closeOptions, openOptions, state.items, state.subsections]);
 
-  /* Bumpers: previous/next section in sidebar order. */
+  /* Bumpers: on a detail page they flip prev/next item (6a);
+     elsewhere they cycle sections in sidebar order. */
   const cycleSection = useCallback(
     (delta: -1 | 1) => {
       if (connectOpenRef.current || optionsRef.current) return;
+      if (screenRef.current.kind === 'theme-editor') {
+        /* Bumpers step the focused editor slider faster; they
+           never cycle sections out of the editor. */
+        const current = currentTvFocus(tvFocusables());
+        const sliderId = current?.dataset.tvSlider;
+        if (sliderId) {
+          window.dispatchEvent(
+            new CustomEvent('nassau:tv-slider', { detail: { id: sliderId, delta: delta * 3 } })
+          );
+        }
+        return;
+      }
+      if (screenRef.current.kind === 'detail') {
+        flipDetail(delta);
+        return;
+      }
       const tabs = state.tabs;
       if (tabs.length === 0) return;
       const scr = screenRef.current;
@@ -508,12 +1111,21 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       const next = tabs[(index + delta + tabs.length) % tabs.length];
       goSection(next.id, null);
     },
-    [goSection, state.tabs]
+    [flipDetail, goSection, state.tabs]
   );
 
   /* D-pad handling shared by the phone remote and a physical keyboard. */
   const handleNav = useCallback(
     (key: 'up' | 'down' | 'left' | 'right' | 'select' | 'back') => {
+      if (attractOn) return exitAttract();
+      /* Manual reader open: D-pad flips pages, Back closes it. */
+      if (manualOpen) {
+        if (key === 'back') return handleBack();
+        void window.nassau?.manualKey(
+          key === 'up' || key === 'left' ? 'PageUp' : 'PageDown'
+        );
+        return;
+      }
       if (key === 'back') return handleBack();
       // Modal popups (connect card, options sheet) trap D-pad focus
       // until dismissed with Back or their Continue/Cancel stop.
@@ -536,6 +1148,20 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       // While the web page stop is focused, D-pad drives the page.
       const list = tvFocusables();
       const current = currentTvFocus(list);
+      /* Editor sliders: Left/Right adjusts the value instead of
+         moving focus (Up/Down still moves between controls). */
+      if (
+        (key === 'left' || key === 'right') &&
+        current?.dataset.tvSlider &&
+        screenRef.current.kind === 'theme-editor'
+      ) {
+        window.dispatchEvent(
+          new CustomEvent('nassau:tv-slider', {
+            detail: { id: current.dataset.tvSlider, delta: key === 'right' ? 1 : -1 },
+          })
+        );
+        return;
+      }
       if (current?.dataset.tvPage === 'true' && !optionsRef.current) {
         if (key === 'select') {
           void window.nassau?.webSendKey('Enter');
@@ -553,7 +1179,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       moveTvFocus(key);
       maybeGrowGrid();
     },
-    [activateFocused, handleBack, maybeGrowGrid]
+    [activateFocused, attractOn, exitAttract, handleBack, manualOpen, maybeGrowGrid]
   );
 
   useEffect(() => {
@@ -606,7 +1232,21 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           if (screenRef.current.kind === 'search') {
             e.preventDefault();
             setQuery((q) => q.slice(0, -1));
+          } else if (
+            screenRef.current.kind === 'theme-editor' &&
+            document.querySelector('[data-tv-editor-view="save"]')
+          ) {
+            e.preventDefault();
+            setSaveName((name) => name.slice(0, -1));
           }
+          return;
+        case 'PageDown':
+          e.preventDefault();
+          cycleSection(1);
+          return;
+        case 'PageUp':
+          e.preventDefault();
+          cycleSection(-1);
           return;
         case 'ContextMenu':
           e.preventDefault();
@@ -614,8 +1254,14 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           return;
         case 'o':
         case 'O':
-          // In search, O is a typed character, not a command.
+          // In search (and the editor name entry), O is typed text.
           if (screenRef.current.kind === 'search') return;
+          if (
+            screenRef.current.kind === 'theme-editor' &&
+            document.querySelector('[data-tv-editor-view="save"]')
+          ) {
+            return;
+          }
           e.preventDefault();
           handleOptionsCommand();
           return;
@@ -624,10 +1270,17 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       }
     };
     const onKeyPress = (e: KeyboardEvent) => {
-      if (screenRef.current.kind !== 'search') return;
       const target = e.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
-      if (e.key && e.key.length === 1) setQuery((q) => (q + e.key).slice(0, 80));
+      if (!e.key || e.key.length !== 1) return;
+      if (screenRef.current.kind === 'search') {
+        setQuery((q) => (q + e.key).slice(0, 80));
+      } else if (
+        screenRef.current.kind === 'theme-editor' &&
+        document.querySelector('[data-tv-editor-view="save"]')
+      ) {
+        setSaveName((name) => (name + e.key).slice(0, 60));
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keypress', onKeyPress);
@@ -635,7 +1288,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keypress', onKeyPress);
     };
-  }, [handleNav, handleOptionsCommand]);
+  }, [cycleSection, handleNav, handleOptionsCommand]);
 
   /* Land focus deterministically whenever the screen changes. */
   useEffect(() => {
@@ -648,10 +1301,20 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
         moveTvFocusIn(optionsSheetRef.current, 'down');
         return;
       }
+      /* Back from a detail page restores the exact card focus. */
+      const pending = pendingFocusRef.current;
+      if (pending) {
+        pendingFocusRef.current = null;
+        const el = document.querySelector<HTMLElement>(`[data-tv-id="${pending}"]`);
+        if (el) {
+          setTvFocus(el);
+          return;
+        }
+      }
       focusTvFirst();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [screen, options, connectOpen]);
+  }, [screen, options, optionsMode, connectOpen]);
 
   const screenTitle =
     screen.kind === 'home'
@@ -660,9 +1323,15 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
         ? t('tv.search')
         : screen.kind === 'settings'
           ? t('tv.settings')
+          : screen.kind === 'theme-editor'
+            ? t('tvEditor.title')
           : screen.kind === 'web'
             ? (bookmarks.find((b) => b.id === screen.bookmarkId)?.title ?? t('tv.web'))
-            : (tabs.find((tb) => tb.id === screen.tabId)?.name ?? '');
+            : screen.kind === 'detail'
+              ? (state.items.find((i) => i.id === screen.itemId)?.title ??
+                bookmarks.find((b) => b.id === screen.bookmarkId)?.title ??
+                '')
+              : (tabs.find((tb) => tb.id === screen.tabId)?.name ?? '');
 
   const timeLabel = clock.toLocaleTimeString(state.display.language ?? 'en', {
     hour: '2-digit',
@@ -678,33 +1347,49 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     gridIndex?: number
   ) => {
     const id = `item-${item.id}`;
-    const isChannel = item.sourceType === 'channel';
-    const cover = isChannel ? item.logoUrl : item.coverImage;
+    if (item.sourceType === 'channel') {
+      return (
+        <TvChannelCard
+          key={id}
+          item={item}
+          first={first}
+          gridKey={gridKey}
+          gridIndex={gridIndex}
+          snapshot={
+            state.display.channelSnapshots === true && item.streamUrl
+              ? snapshots[snapshotKeyForUrl(item.streamUrl)]
+              : undefined
+          }
+          previewing={previewId === `${gridKey ?? 'home'}:${item.id}`}
+          onActivate={() => {
+            stopPreview();
+            openDetailForItem(item);
+          }}
+          onPreviewStart={() => schedulePreview(item, `${gridKey ?? 'home'}:${item.id}`)}
+          onPreviewStop={stopPreview}
+          onPlaybackResult={props.onPlaybackResult}
+        />
+      );
+    }
+    const cover = item.coverImage;
     const coverUrl = cover && cover.startsWith('/') ? toMediaUrl(cover) : cover;
     return (
-      <div className={`tv-card-wrap ${isChannel ? 'tv-card-wide' : ''}`} key={id}>
+      <div className="tv-card-wrap" key={id}>
         <button
           type="button"
-          className={`tv-card ${isChannel ? 'tv-channel-card' : ''}`}
+          className="tv-card"
           data-tv-focusable="true"
           data-tv-id={id}
           data-tv-focus-first={first ? 'true' : undefined}
           data-tv-grid-key={gridKey}
           data-tv-grid-index={gridIndex}
-          onClick={() => activateItem(item)}
+          onClick={() => openDetailForItem(item)}
         >
           <span className="tv-card-art">
             {coverUrl ? (
               <img src={coverUrl} alt="" loading="lazy" decoding="async" />
-            ) : isChannel ? (
-              <Tv size={64} />
             ) : (
               <Play size={64} />
-            )}
-            {isChannel && item.favorite && (
-              <span className="tv-fav-badge" aria-hidden="true">
-                <Star size={22} fill="#facc15" color="#facc15" />
-              </span>
             )}
           </span>
           <span className="tv-card-title">{item.title}</span>
@@ -771,10 +1456,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           data-tv-focusable="true"
           data-tv-id={id}
           data-tv-focus-first={first ? 'true' : undefined}
-          onClick={() => {
-            props.onOpenBookmark(bookmark);
-            setScreen({ kind: 'web', tabId: bookmark.tabId, bookmarkId: bookmark.id });
-          }}
+          onClick={() => openDetailForBookmark(bookmark)}
         >
           <span className="tv-card-art">
             {coverUrl ? (
@@ -825,7 +1507,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     }
     for (const tab of tabs) {
       if (tab.kind === 'iptv') {
-        const channels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
+        const channels = tvChannelsOf(tab.id);
         const favorites = channels.filter((c) => c.favorite);
         const shown = (favorites.length > 0 ? favorites : channels).slice(0, 10);
         rows.push({
@@ -876,19 +1558,147 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, tabs, bookmarks, recentItems]);
 
-  const renderHome = () => (
+  /* Hero presentation: the focused card (or the first recent item
+     before anything is focused) as a large backdrop panel with its
+     title/meta; the rows continue below it. The hero is display
+     only — focus stays on the cards, so no new focus stops or
+     traps are introduced. */
+  const heroCard =
+    focusedCard ??
+    (recentItems[0]
+      ? describeFocusCard(`item-${recentItems[0].id}`)
+      : state.items[0]
+        ? describeFocusCard(`item-${state.items[0].id}`)
+        : null);
+
+  /* Category-tile home: sections themselves are the home screen —
+     one big tile per tab with its first cover as art. Content is
+     one Select deeper than rows; navigation is a plain 2D grid. */
+  const renderTilesHome = () => (
     <div className="tv-home">
-      {homeRows.map((row) => (
-        <section className="tv-row" key={row.id} aria-label={row.title}>
-          <h2 className="tv-row-title">{row.title}</h2>
-          <div className="tv-row-cards">{row.cards}</div>
-        </section>
-      ))}
+      <div className="tv-tiles">
+        {tabs.map((tab, idx) => {
+          const tabItems = itemsOf(tab.id);
+          const tabBookmarks = bookmarks.filter((b) => b.tabId === tab.id);
+          const firstCover =
+            tab.kind === 'web'
+              ? tabBookmarks.find((b) => b.coverPath && !brokenBookmarkCovers.has(b.id))
+                  ?.coverPath
+              : tabItems.find((i) => i.coverImage || i.logoUrl)?.coverImage ??
+                tabItems.find((i) => i.logoUrl)?.logoUrl;
+          const art = firstCover
+            ? firstCover.startsWith('/')
+              ? toMediaUrl(firstCover)
+              : firstCover
+            : '';
+          const count = tab.kind === 'web' ? tabBookmarks.length : tabItems.length;
+          return (
+            <button
+              type="button"
+              key={tab.id}
+              className="tv-tile"
+              data-tv-focusable="true"
+              data-tv-id={`tile-${tab.id}`}
+              data-tv-focus-first={idx === 0 ? 'true' : undefined}
+              onClick={() => goSection(tab.id, null)}
+            >
+              {art ? (
+                <img className="tv-tile-art" src={art} alt="" decoding="async" />
+              ) : (
+                <span className="tv-tile-icon">{renderTabIcon(tab.icon, 72)}</span>
+              )}
+              <span className="tv-tile-scrim" />
+              <span className="tv-tile-text">
+                <span className="tv-tile-name">{tab.name}</span>
+                <span className="tv-tile-count">
+                  {t('grid.itemCount', {
+                    count,
+                    items: count === 1 ? t('common.item') : t('common.items'),
+                  })}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
       {state.items.length === 0 && bookmarks.length === 0 && (
         <p className="tv-empty">{t('tv.homeEmpty')}</p>
       )}
     </div>
   );
+
+  const renderHome = () => {
+    if (homeLayout === 'tiles') return renderTilesHome();
+    if (homeLayout === 'grid') {
+      /* Unified grid: every home card in one wrapping flow, grouped
+         by full-width subheads. Chosen over a section-tile grid
+         because it keeps the same cards (and options targets) as
+         rows — only the flow changes. */
+      return (
+        <div className="tv-home">
+          <div className="tv-grid tv-home-grid">
+            {homeRows.map((row) => (
+              <React.Fragment key={row.id}>
+                <h2 className="tv-home-grid-head">{row.title}</h2>
+                {row.cards}
+              </React.Fragment>
+            ))}
+          </div>
+          {state.items.length === 0 && bookmarks.length === 0 && (
+            <p className="tv-empty">{t('tv.homeEmpty')}</p>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="tv-home">
+        {homeLayout === 'hero' && heroCard && (
+          <div className="tv-hero" aria-hidden="true">
+            {heroCard.art && (
+              <>
+                {/* Aspect-safe hero art: a blurred cover-fill behind
+                    the real art shown whole (contain, right-anchored),
+                    so portrait covers, square album art, landscape
+                    snapshots, and site covers all read correctly. */}
+                <img
+                  key={`fill-${heroCard.art}`}
+                  className="tv-hero-art-fill"
+                  src={heroCard.art}
+                  alt=""
+                  decoding="async"
+                />
+                <img
+                  key={heroCard.art}
+                  className="tv-hero-art"
+                  src={heroCard.art}
+                  alt=""
+                  decoding="async"
+                />
+              </>
+            )}
+            <div className="tv-hero-scrim" />
+            <div className="tv-hero-text">
+              <div className="tv-hero-title">{heroCard.title}</div>
+              {heroCard.sub && <div className="tv-hero-sub">{heroCard.sub}</div>}
+            </div>
+          </div>
+        )}
+        {homeRows.map((row) => (
+          <section
+            className={`tv-row ${homeLayout === 'wheel' ? 'tv-wheel-row' : ''}`}
+            key={row.id}
+            aria-label={row.title}
+          >
+            <h2 className="tv-row-title">{row.title}</h2>
+            <div className="tv-row-cards">{row.cards}</div>
+          </section>
+        ))}
+        {state.items.length === 0 && bookmarks.length === 0 && (
+          <p className="tv-empty">{t('tv.homeEmpty')}</p>
+        )}
+      </div>
+    );
+  };
 
   const renderSection = (tabId: string, subsectionId: string | null) => {
     const tab = tabs.find((tb) => tb.id === tabId) ?? tabs[0];
@@ -934,7 +1744,8 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     );
 
     if (tab.kind === 'iptv') {
-      const channels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
+      const allChannels = itemsOf(tab.id).filter((i) => i.sourceType === 'channel');
+      const channels = tvChannelsOf(tab.id);
       const favorites = channels.filter((c) => c.favorite);
       gridTotalsRef.current = {
         iptv: channels.length,
@@ -948,7 +1759,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           {favorites.length > 0 && (
             <>
               <h2 className="tv-row-title">{t('tv.liveFavorites')}</h2>
-              <div className="tv-grid tv-grid-wide">
+              <div className={`tv-grid tv-grid-wide ${sectionView === 'list' ? 'tv-list' : ''}`}>
                 {shownFavorites.map((item, idx) =>
                   itemCard(item, idx === 0, 'iptv-favorites', idx)
                 )}
@@ -956,7 +1767,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               <h2 className="tv-row-title">{t('tv.allChannels')}</h2>
             </>
           )}
-          <div className="tv-grid tv-grid-wide">
+          <div className={`tv-grid tv-grid-wide ${sectionView === 'list' ? 'tv-list' : ''}`}>
             {shownChannels.map((item, idx) =>
               itemCard(item, favorites.length === 0 && idx === 0, 'iptv', idx)
             )}
@@ -971,7 +1782,10 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               <span className="tv-card-title">{t('tv.addChannel')}</span>
             </button>
           </div>
-          {channels.length === 0 && <p className="tv-empty">{t('tv.noChannels')}</p>}
+          {allChannels.length === 0 && <p className="tv-empty">{t('tv.noChannels')}</p>}
+          {allChannels.length > 0 && channels.length === 0 && (
+            <p className="tv-empty">{t('tv.noChannelsInLanguage')}</p>
+          )}
         </div>
       );
     }
@@ -984,7 +1798,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       return (
         <div className="tv-section">
           {crumbs}
-          <div className="tv-grid tv-grid-wide">
+          <div className={`tv-grid tv-grid-wide ${sectionView === 'list' ? 'tv-list' : ''}`}>
             {tabBookmarks.map((b, idx) => bookmarkCard(b, idx === 0))}
             <button
               type="button"
@@ -1010,10 +1824,130 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     gridTotalsRef.current = { library: childItems.length };
     const shownItems = childItems.slice(0, gridLimitFor('library'));
     const firstIsSub = childSubs.length > 0;
+
+    /* Consolized browse (round 3, 1a/7b): top-rail theme with a
+       portrait row (7 visible, scrolls), subsection/platform
+       chips, an A–Z jump bar on Games sections, and a focused-
+       game info block under the row. Other themes keep the grid. */
+    if (activeTheme.id === 'consolized') {
+      const allTabItems = itemsOf(tab.id);
+      const gamesTab = isGamesTab(allTabItems);
+      const chipSubs = subsOf(tab.id, null);
+      const effectiveChip =
+        chipFilter !== 'all' && chipSubs.some((s) => s.id === chipFilter)
+          ? chipFilter
+          : 'all';
+      const rowItems = (
+        effectiveChip === 'all'
+          ? allTabItems
+          : allTabItems.filter((i) => i.subsectionId === effectiveChip)
+      )
+        .slice()
+        .sort((a, b) => a.title.localeCompare(b.title));
+      const titles = rowItems.map((i) => i.title);
+      const available = azAvailableLetters(titles);
+      const focusedItem =
+        rowItems.find((i) => i.id === focusedItemId) ?? rowItems[0] ?? null;
+      const focusedMeta = focusedItem?.metadata;
+      const focusedMetaLine = focusedItem
+        ? [
+            focusedMeta?.genres?.join(', ') ?? '',
+            focusedMeta?.developers?.join(', ') ?? '',
+            focusedMeta?.rating ? `${t('detail.rating')} ${focusedMeta.rating}` : '',
+          ]
+            .filter(Boolean)
+            .join(' • ') || focusedItem.subtitle || ''
+        : '';
+      const jumpToLetter = (letter: string) => {
+        const idx = azJumpIndex(titles, letter);
+        if (idx < 0) return;
+        const el = document.querySelector<HTMLElement>(
+          `[data-tv-id="item-${rowItems[idx].id}"]`
+        );
+        if (el) setTvFocus(el);
+      };
+      return (
+        <div className="tv-section tv-consolized">
+          {crumbs}
+          <div className="tv-chips" role="group" aria-label={t('detail.chips')}>
+            <button
+              type="button"
+              className={`tv-chip ${effectiveChip === 'all' ? 'is-active' : ''}`}
+              data-tv-focusable="true"
+              data-tv-id="chip-all"
+              onClick={() => setChipFilter('all')}
+            >
+              {t('detail.all')}
+            </button>
+            {chipSubs.map((sub) => (
+              <button
+                type="button"
+                key={sub.id}
+                className={`tv-chip ${effectiveChip === sub.id ? 'is-active' : ''}`}
+                data-tv-focusable="true"
+                data-tv-id={`chip-${sub.id}`}
+                onClick={() => setChipFilter(sub.id)}
+              >
+                {sub.name}
+              </button>
+            ))}
+          </div>
+          <div className="tv-consolized-row">
+            {rowItems.map((item, idx) => itemCard(item, idx === 0, 'consolized', idx))}
+            {rowItems.length === 0 && <p className="tv-empty">{t('tv.sectionEmpty')}</p>}
+          </div>
+          {gamesTab && (
+            <div className="tv-azbar" role="group" aria-label={t('detail.azBar')}>
+              {AZ_LETTERS.map((letter) => (
+                <button
+                  type="button"
+                  key={letter}
+                  className={`tv-az-letter ${available.has(letter) ? '' : 'is-dim'}`}
+                  data-tv-focusable="true"
+                  data-tv-id={`az-${letter}`}
+                  disabled={!available.has(letter)}
+                  onClick={() => jumpToLetter(letter)}
+                >
+                  {letter}
+                </button>
+              ))}
+            </div>
+          )}
+          {focusedItem && (
+            <div className="tv-focused-info" aria-live="polite">
+              <div className="tv-focused-title">{focusedItem.title}</div>
+              {focusedMetaLine && (
+                <div className="tv-focused-meta">{focusedMetaLine}</div>
+              )}
+              <div className="tv-focused-stats">
+                {formatPlaytime(focusedItem.playtimeSeconds) && (
+                  <span>
+                    {t('detail.timePlayed')} {formatPlaytime(focusedItem.playtimeSeconds)}
+                  </span>
+                )}
+                {focusedItem.lastPlayedAt && (
+                  <span>
+                    {t('detail.lastPlayed')}{' '}
+                    {new Date(focusedItem.lastPlayedAt).toLocaleDateString()}
+                  </span>
+                )}
+                <span>
+                  {progressOf(focusedItem) === 'completed'
+                    ? t('detail.progressCompleted')
+                    : progressOf(focusedItem) === 'in-progress'
+                      ? t('detail.progressInProgress')
+                      : t('detail.progressNotStarted')}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="tv-section">
         {crumbs}
-        <div className="tv-grid">
+        <div className={`tv-grid ${sectionView === 'list' ? 'tv-list' : ''}`}>
           {childSubs.map((sub, idx) => subCard(sub, idx === 0))}
           {shownItems.map((item, idx) =>
             itemCard(item, !firstIsSub && idx === 0, 'library', idx)
@@ -1124,7 +2058,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           </button>
         </div>
       </div>
-      <div className="tv-grid tv-search-results">
+      <div className={`tv-grid tv-search-results ${sectionView === 'list' ? 'tv-list' : ''}`}>
         {searchResults.subs.map((sub) => subCard(sub))}
         {searchResults.items.map((item) => itemCard(item))}
         {searchResults.bms.map((b) => bookmarkCard(b))}
@@ -1164,6 +2098,91 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               </button>
             ))}
           </div>
+        </section>
+
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('tv.settingsThemes')}</h2>
+          <div className="tv-theme-row">
+            {(tvThemes.length > 0 ? tvThemes : [activeTheme]).map((theme) => {
+              const isActive = theme.id === activeTheme.id;
+              return (
+                <button
+                  type="button"
+                  key={theme.id}
+                  className={`tv-theme-choice ${isActive ? 'is-active' : ''}`}
+                  data-tv-focusable="true"
+                  data-tv-id={`theme-${theme.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => props.onUpdateDisplay({ tvThemeId: theme.id })}
+                >
+                  <ThemePreview theme={theme} large />
+                  <span className="tv-theme-choice-head">
+                    <span className="tv-theme-choice-name">{theme.name}</span>
+                    {isActive && (
+                      <span className="tv-theme-check" aria-label={t('tvThemes.active')}>
+                        <Check size={20} strokeWidth={3} />
+                      </span>
+                    )}
+                  </span>
+                  <span className="tv-theme-layout">
+                    {tvThemeLayoutKeys(theme)
+                      .map((key) => t(key))
+                      .join(' · ')}
+                  </span>
+                  <span className="tv-theme-swatches" aria-hidden="true">
+                    <span
+                      className="tv-theme-swatch"
+                      style={{ background: theme.tokens.colors.bg }}
+                    />
+                    <span
+                      className="tv-theme-swatch"
+                      style={{ background: theme.tokens.colors.accent }}
+                    />
+                    <span
+                      className="tv-theme-swatch"
+                      style={{ background: theme.tokens.colors.focus }}
+                    />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="tv-settings-row">
+            <span className="tv-settings-label">{activeTheme.name}</span>
+            <button
+              type="button"
+              className="tv-action-btn"
+              data-tv-focusable="true"
+              data-tv-id="edit-colors"
+              onClick={openThemeEditor}
+            >
+              {t('tvThemes.editColors')}
+            </button>
+          </div>
+          <p className="tv-settings-note">{t('tvThemes.tvNote')}</p>
+        </section>
+
+        <section className="tv-settings-group">
+          <h2 className="tv-row-title">{t('detail.screensaver')}</h2>
+          <div className="tv-lang-row">
+            {[0, 1, 5, 10, 15].map((mins) => (
+              <button
+                type="button"
+                key={mins}
+                className={`tv-lang-choice ${
+                  (state.display.screensaverDelayMin ?? 0) === mins ? 'is-active' : ''
+                }`}
+                data-tv-focusable="true"
+                data-tv-id={`screensaver-${mins}`}
+                aria-pressed={(state.display.screensaverDelayMin ?? 0) === mins}
+                onClick={() => props.onUpdateDisplay({ screensaverDelayMin: mins })}
+              >
+                {mins === 0 ? t('tv.off') : `${mins} ${t('detail.minutes')}`}
+              </button>
+            ))}
+          </div>
+          <p className="tv-settings-note">{t('detail.screensaverNote')}</p>
+          <p className="tv-settings-note">{t('detail.providersNote')}</p>
         </section>
 
         <section className="tv-settings-group">
@@ -1409,12 +2428,71 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     );
   };
 
+  const renderDetail = () => {
+    if (screen.kind !== 'detail') return null;
+    const item = screen.itemId
+      ? (state.items.find((i) => i.id === screen.itemId) ?? null)
+      : null;
+    const bookmark = screen.bookmarkId
+      ? (bookmarks.find((b) => b.id === screen.bookmarkId) ?? null)
+      : null;
+    const snapshotArt =
+      item?.sourceType === 'channel' && item.streamUrl
+        ? snapshots[snapshotKeyForUrl(item.streamUrl)]?.dataUrl
+        : undefined;
+    return (
+      <TvDetail
+        item={item}
+        bookmark={bookmark}
+        siblingIds={detailSiblings}
+        index={detailIndex}
+        snapshotArt={snapshotArt}
+        playLog={state.playLog}
+        manualOpen={manualOpen}
+        closeSignal={detailCloseSignal}
+        onOverlayChange={setDetailOverlayOpen}
+        onFlip={flipDetail}
+        onPlay={() => {
+          if (item) activateItem(item);
+        }}
+        onOpenMenu={handleOptionsCommand}
+        onToggleFavorite={() => {
+          if (item) props.onToggleFavorite(item);
+        }}
+        onOpenSite={() => {
+          if (bookmark) {
+            props.onOpenBookmark(bookmark);
+            setScreen({ kind: 'web', tabId: bookmark.tabId, bookmarkId: bookmark.id });
+          }
+        }}
+        onManualOpenChange={setManualOpen}
+      />
+    );
+  };
+
   /* --- Options sheet --- */
 
   const optionsActions = (): { id: string; label: string; run: () => void }[] => {
     if (!options) return [];
     switch (options.kind) {
-      case 'item':
+      case 'item': {
+        if (optionsMode === 'progress') {
+          const current = progressOf(options.item);
+          return (['not-started', 'in-progress', 'completed'] as const).map((p) => ({
+            id: `progress-${p}`,
+            label: `${current === p ? '✓ ' : ''}${
+              p === 'completed'
+                ? t('detail.progressCompleted')
+                : p === 'in-progress'
+                  ? t('detail.progressInProgress')
+                  : t('detail.progressNotStarted')
+            }`,
+            run: () => {
+              props.onPatchItem(options.item.id, { progress: p });
+              closeOptions();
+            },
+          }));
+        }
         return [
           {
             id: 'play',
@@ -1423,6 +2501,19 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               setOptions(null);
               activateItem(options.item);
             },
+          },
+          {
+            id: 'favorite',
+            label: options.item.favorite ? t('iptv.unfavorite') : t('iptv.favorite'),
+            run: () => {
+              props.onPatchItem(options.item.id, { favorite: options.item.favorite !== true });
+              closeOptions();
+            },
+          },
+          {
+            id: 'progress',
+            label: t('detail.updateProgress'),
+            run: () => setOptionsMode('progress'),
           },
           {
             id: 'edit',
@@ -1441,6 +2532,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             },
           },
         ];
+      }
       case 'channel':
         return [
           {
@@ -1546,12 +2638,69 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       ? 'home'
       : screen.kind === 'search'
         ? 'search'
-        : screen.kind === 'settings'
+        : screen.kind === 'settings' || screen.kind === 'theme-editor'
           ? 'settings'
-          : screen.tabId;
+          : screen.kind === 'detail'
+            ? screen.returnTo.kind === 'section' || screen.returnTo.kind === 'web'
+              ? screen.returnTo.tabId
+              : 'home'
+            : screen.tabId;
+
+  const attractItems = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { title: string; sub: string; art: string }[] = [];
+    const push = (info: { title: string; sub: string; art: string } | null) => {
+      if (info?.art && !seen.has(info.art)) {
+        seen.add(info.art);
+        out.push(info);
+      }
+    };
+    recentItems.forEach((item) => push(describeFocusCard(`item-${item.id}`)));
+    state.items.forEach((item) => push(describeFocusCard(`item-${item.id}`)));
+    bookmarks.forEach((b) => push(describeFocusCard(`bm-${b.id}`)));
+    return out.slice(0, 12);
+  }, [bookmarks, describeFocusCard, recentItems, state.items]);
+  const attractItem =
+    attractItems.length > 0 ? attractItems[attractIndex % attractItems.length] : null;
+
+  const showFocusBackdrop =
+    backdropMode === 'focused' &&
+    (screen.kind === 'home' || screen.kind === 'section') &&
+    Boolean(focusedCard?.art);
 
   return (
-    <div className="tv-shell">
+    <div
+      className="tv-shell"
+      style={themeStyle}
+      data-tv-theme={effectiveTheme.id}
+      data-tv-chroma={tvChromaMode(effectiveTheme)}
+      data-tv-rail={effectiveTheme.tokens.rail.mode}
+      data-tv-rail-position={effectiveTheme.tokens.rail.position}
+      data-tv-home-layout={homeLayout}
+      data-tv-card-size={effectiveTheme.tokens.card.size}
+      data-tv-section-view={sectionView}
+      data-tv-backdrop={backdropMode}
+      onFocusCapture={handleShellFocus}
+      onClickCapture={() => {
+        if (attractOn) exitAttract();
+      }}
+    >
+      <div
+        className="tv-bg-layer"
+        style={themeBackground ? { background: themeBackground } : undefined}
+        aria-hidden="true"
+      />
+      {showFocusBackdrop && (
+        <div className="tv-focus-backdrop" aria-hidden="true">
+          <img
+            key={focusedCard?.art}
+            src={focusedCard?.art}
+            alt=""
+            decoding="async"
+          />
+          <div className="tv-focus-backdrop-scrim" />
+        </div>
+      )}
       <header className="tv-topbar">
         <span className="tv-wordmark">nassau</span>
         <span className="tv-topbar-section">{screenTitle}</span>
@@ -1574,10 +2723,12 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             className={`tv-rail-btn ${railActive === 'home' ? 'is-active' : ''}`}
             data-tv-focusable="true"
             data-tv-id="rail-home"
+            aria-label={t('tv.home')}
+            title={t('tv.home')}
             onClick={goHome}
           >
             <Home size={30} />
-            <span>{t('tv.home')}</span>
+            <span className="tv-rail-label">{t('tv.home')}</span>
           </button>
           {tabs.map((tab) => (
             <button
@@ -1586,10 +2737,12 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               className={`tv-rail-btn ${railActive === tab.id ? 'is-active' : ''}`}
               data-tv-focusable="true"
               data-tv-id={`rail-${tab.id}`}
+              aria-label={tab.name}
+              title={tab.name}
               onClick={() => goSection(tab.id, null)}
             >
               {renderTabIcon(tab.icon, 30)}
-              <span>{tab.name}</span>
+              <span className="tv-rail-label">{tab.name}</span>
             </button>
           ))}
           <button
@@ -1597,20 +2750,24 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             className={`tv-rail-btn ${railActive === 'search' ? 'is-active' : ''}`}
             data-tv-focusable="true"
             data-tv-id="rail-search"
+            aria-label={t('tv.search')}
+            title={t('tv.search')}
             onClick={() => navigate({ kind: 'search' })}
           >
             <Search size={30} />
-            <span>{t('tv.search')}</span>
+            <span className="tv-rail-label">{t('tv.search')}</span>
           </button>
           <button
             type="button"
             className={`tv-rail-btn ${railActive === 'settings' ? 'is-active' : ''}`}
             data-tv-focusable="true"
             data-tv-id="rail-settings"
+            aria-label={t('tv.settings')}
+            title={t('tv.settings')}
             onClick={() => navigate({ kind: 'settings' })}
           >
             <SettingsIcon size={30} />
-            <span>{t('tv.settings')}</span>
+            <span className="tv-rail-label">{t('tv.settings')}</span>
           </button>
         </nav>
 
@@ -1628,7 +2785,26 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             renderSection(screen.tabId, screen.subsectionId)}
           {screen.kind === 'search' && renderSearch()}
           {screen.kind === 'settings' && renderSettings()}
+          {screen.kind === 'theme-editor' && editorDraft && editorBase && (
+            <TvThemeEditor
+              t={t}
+              draft={editorDraft}
+              baseName={editorBase.name}
+              onDraftChange={setEditorDraft}
+              onReset={resetThemeEditor}
+              onDiscard={discardThemeEditor}
+              backSignal={editorBackSignal}
+              saveName={saveName}
+              onSaveNameChange={setSaveName}
+              onSave={() => void saveThemeEditor()}
+              saving={editorSaving}
+              saveError={editorSaveError}
+              savedName={editorSavedName}
+              onDone={discardThemeEditor}
+            />
+          )}
           {screen.kind === 'web' && renderWeb(screen.tabId, screen.bookmarkId)}
+          {screen.kind === 'detail' && renderDetail()}
         </main>
       </div>
 
@@ -1638,6 +2814,24 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
         <span>{t('tv.hintBack')}</span>
         <span>{t('tv.hintOptions')}</span>
       </footer>
+
+      {attractOn && attractItem && (
+        <div className="tv-attract" aria-hidden="true">
+          <img
+            key={attractItem.art}
+            className="tv-attract-art"
+            src={attractItem.art}
+            alt=""
+            decoding="async"
+          />
+          <div className="tv-attract-scrim" />
+          <div className="tv-attract-text">
+            <div className="tv-attract-title">{attractItem.title}</div>
+            {attractItem.sub && <div className="tv-attract-sub">{attractItem.sub}</div>}
+            <div className="tv-attract-hint">{t('tv.attractHint')}</div>
+          </div>
+        </div>
+      )}
 
       {connectOpen && (
         <div className="tv-connect-scrim">
@@ -1757,6 +2951,136 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           </div>
         </div>
       )}
+    </div>
+  );
+};
+
+
+interface TvChannelCardProps {
+  item: LibraryEntry;
+  first: boolean;
+  gridKey?: string;
+  gridIndex?: number;
+  snapshot?: SnapshotEntry;
+  previewing: boolean;
+  onActivate: () => void;
+  onPreviewStart: () => void;
+  onPreviewStop: () => void;
+  onPlaybackResult: (streamUrl: string, ok: boolean) => void;
+}
+
+/**
+ * TV channel card: snapshot frame art with the channel logo as a
+ * chip (desktop card precedence), and a muted live preview of the
+ * single focused card. Focus arrives from D-pad moves (real DOM
+ * focus) and from the mouse alike.
+ */
+const TvChannelCard: React.FC<TvChannelCardProps> = ({
+  item,
+  first,
+  gridKey,
+  gridIndex,
+  snapshot,
+  previewing,
+  onActivate,
+  onPreviewStart,
+  onPreviewStop,
+  onPlaybackResult,
+}) => {
+  const t = useT();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [previewLive, setPreviewLive] = useState(false);
+  const logoUrl = sanitizeLogoUrl(item.logoUrl);
+  const showSnapshot = Boolean(snapshot?.dataUrl);
+  const previewActive = previewing && Boolean(item.streamUrl);
+
+  useEffect(() => {
+    if (!previewActive || !item.streamUrl) {
+      setPreviewLive(false);
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    const cleanup = attachStream(video, item.streamUrl, {
+      lowestQuality: true,
+      allowPrivateHosts: item.channelOrigin === 'user',
+      onFatalError: () => {
+        if (item.streamUrl) onPlaybackResult(item.streamUrl, false);
+        setPreviewLive(false);
+      },
+    });
+    const onPlaying = () => {
+      setPreviewLive(true);
+      if (item.streamUrl) onPlaybackResult(item.streamUrl, true);
+    };
+    video.addEventListener('playing', onPlaying);
+    video.play().catch(() => undefined);
+    return () => {
+      video.removeEventListener('playing', onPlaying);
+      cleanup();
+      setPreviewLive(false);
+    };
+  }, [previewActive, item.streamUrl, item.channelOrigin, onPlaybackResult]);
+
+  return (
+    <div className="tv-card-wrap tv-card-wide">
+      <button
+        type="button"
+        className="tv-card tv-channel-card"
+        data-tv-focusable="true"
+        data-tv-id={`item-${item.id}`}
+        data-tv-focus-first={first ? 'true' : undefined}
+        data-tv-grid-key={gridKey}
+        data-tv-grid-index={gridIndex}
+        onClick={onActivate}
+        onFocus={onPreviewStart}
+        onBlur={onPreviewStop}
+        onMouseEnter={onPreviewStart}
+        onMouseLeave={onPreviewStop}
+      >
+        <span className="tv-card-art">
+          {showSnapshot ? (
+            <img
+              className="tv-snapshot"
+              src={snapshot?.dataUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+            />
+          ) : logoUrl ? (
+            <img src={logoUrl} alt="" loading="lazy" decoding="async" />
+          ) : (
+            <Tv size={64} />
+          )}
+          {previewActive && (
+            <video
+              ref={videoRef}
+              className={`tv-preview-video ${previewLive ? 'is-live' : ''}`}
+              muted
+              playsInline
+              autoPlay
+              aria-label={t('iptv.livePreview')}
+            />
+          )}
+          {(previewLive || showSnapshot) && logoUrl && (
+            <span className="tv-logo-chip" aria-hidden="true">
+              <img src={logoUrl} alt="" loading="lazy" decoding="async" />
+            </span>
+          )}
+          {item.favorite && (
+            <span className="tv-fav-badge" aria-hidden="true">
+              <Star size={22} fill="#facc15" color="#facc15" />
+            </span>
+          )}
+          {previewActive && (
+            <span className="tv-preview-pill" aria-hidden="true">
+              {previewLive ? t('iptv.livePreview') : t('iptv.playerConnecting')}
+            </span>
+          )}
+        </span>
+        <span className="tv-card-title">{item.title}</span>
+        {item.subtitle && <span className="tv-card-sub">{item.subtitle}</span>}
+      </button>
     </div>
   );
 };

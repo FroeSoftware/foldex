@@ -8,16 +8,19 @@
  * enabled, in desktop mode and TV mode alike.
  *
  * While a game Nassau launched is in front, the phone goes quiet
- * except Home and Back (Back closes the game): no pointer, no
- * keys, no D-pad system keys, no play/pause/fullscreen routing,
- * and volume/mute quiet too. Only a launch-matched MPRIS player
+ * except Home and Back (Back closes the game): no keys, no D-pad
+ * system keys, no play/pause/fullscreen routing, and volume/mute
+ * quiet too. The trackpad pointer is the one exception (user's
+ * pick, 2026-12-21, for accessibility): pointer motion, tap
+ * clicks, and scroll stay live during games. Only a launch-matched MPRIS player
  * reporting Playing (the file Nassau itself opened, still
  * playing) means the front app is media, not a game, so the phone
  * stays live — background music from any other player never
  * defeats the handoff (tightened 2026-12-20). Nassau regaining
- * focus also ends the handoff (the focus event clears the game
- * flag in main; this function treats focused Nassau as never
- * quiet as a second guard).
+ * focus ends the quiet while it is front (this function treats
+ * focused Nassau as never quiet); main keeps tracking the game
+ * across focus, so Back still closes it when its window comes
+ * front again.
  */
 
 export interface TvRoutingInput {
@@ -38,10 +41,16 @@ export interface TvRoutingInput {
 }
 
 export interface TvRouting {
-  /** Game handoff: drop every remote command except Home/Back. */
+  /** Game handoff: drop every remote command except Home/Back/pointer. */
   quiet: boolean;
-  /** Pointer/keyboard commands may drive the real desktop. */
+  /** Keyboard/D-pad system keys may drive the real desktop. */
   systemInput: boolean;
+  /**
+   * Trackpad pointer commands (move/click/scroll) may drive the
+   * real cursor. Live whenever the remote is on — including during
+   * the game handoff (accessibility pick, 2026-12-21).
+   */
+  pointerInput: boolean;
   /** Volume/mute commands may drive the system sink. */
   systemVolume: boolean;
   /** Play/pause/fullscreen may route to an MPRIS external player. */
@@ -49,15 +58,25 @@ export interface TvRouting {
 }
 
 /**
- * While a game is front (quiet), Home and Back stay live: Home
- * raises Nassau and leaves the game running; Back closes the
- * Nassau-launched game and raises Nassau. Everything else drops.
+ * While a game is front (quiet), Home, Back, and the trackpad
+ * pointer stay live: Home raises Nassau and leaves the game
+ * running; Back closes the Nassau-launched game and raises
+ * Nassau; pointer motion/click/scroll drive the real cursor
+ * (accessibility). Everything else drops.
  */
 export function commandLiveDuringQuiet(command: {
   type: string;
   key?: string;
 }): boolean {
   if (command.type === 'home') return true;
+  if (
+    command.type === 'pointer-show' ||
+    command.type === 'pointer-move' ||
+    command.type === 'pointer-click' ||
+    command.type === 'pointer-scroll'
+  ) {
+    return true;
+  }
   return command.type === 'nav' && command.key === 'back';
 }
 
@@ -70,6 +89,7 @@ export function decideTvRouting(input: TvRoutingInput): TvRouting {
   return {
     quiet,
     systemInput: input.remoteEnabled && !quiet,
+    pointerInput: input.remoteEnabled,
     systemVolume: volumeMprisLive,
     mprisRouting: volumeMprisLive,
   };

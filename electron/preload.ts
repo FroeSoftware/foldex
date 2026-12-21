@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('nassau', {
     ipcRenderer.invoke('nassau:fetch-cover', title, sourceType, force),
   fetchIptvCatalog: (force?: boolean) => ipcRenderer.invoke('nassau:fetch-iptv-catalog', force),
   fetchPlaylist: (url: string) => ipcRenderer.invoke('nassau:fetch-playlist', url),
+  fetchIptvLanguagePlaylist: (language: string) =>
+    ipcRenderer.invoke('nassau:fetch-iptv-language-playlist', language),
   saveSnapshot: (key: string, dataUrl: string) =>
     ipcRenderer.invoke('nassau:save-snapshot', key, dataUrl),
   getSnapshot: (key: string) => ipcRenderer.invoke('nassau:get-snapshot', key),
@@ -125,4 +127,27 @@ contextBridge.exposeInMainWorld('nassau', {
   setTvFullscreen: (on: boolean) => ipcRenderer.invoke('nassau:set-tv-fullscreen', on),
   getTvSystemStatus: () => ipcRenderer.invoke('nassau:get-tv-system-status'),
   gamepadCommand: (command: unknown) => ipcRenderer.invoke('nassau:gamepad-command', command),
+  themesList: () => ipcRenderer.invoke('nassau:themes-list'),
+  themesImportFile: (path?: string) => ipcRenderer.invoke('nassau:themes-import-file', path),
+  themesScanFolder: (dir?: string) => ipcRenderer.invoke('nassau:themes-scan-folder', dir),
+  themesRemove: (id: string) => ipcRenderer.invoke('nassau:themes-remove', id),
+  themesSaveCustom: (name: string, tokens: unknown) =>
+    ipcRenderer.invoke('nassau:themes-save-custom', name, tokens),
+  themesOpenFolder: () => ipcRenderer.invoke('nassau:themes-open-folder'),
+  fetchMetadata: (itemId: string) => ipcRenderer.invoke('nassau:fetch-metadata', itemId),
+  openManual: (itemId: string) => ipcRenderer.invoke('nassau:open-manual', itemId),
+  manualKey: (key: string) => ipcRenderer.invoke('nassau:manual-key', key),
+  onManualClosed: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('nassau:manual-closed', listener);
+    return () => ipcRenderer.removeListener('nassau:manual-closed', listener);
+  },
+  onPlaySessionEnded: (cb: (session: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, session: unknown) => cb(session);
+    ipcRenderer.on('nassau:play-session-ended', listener);
+    return () => ipcRenderer.removeListener('nassau:play-session-ended', listener);
+  },
+  getAchievements: (itemId: string) => ipcRenderer.invoke('nassau:get-achievements', itemId),
+  setDetailKey: (provider: string, value: string) =>
+    ipcRenderer.invoke('nassau:set-detail-key', provider, value),
 });

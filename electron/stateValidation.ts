@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import { cleanDisplayText, isPathWithinDir, parseHttpUrl, stripBidiControls } from './security';
 import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
+import { validateItemMetadata, validateProtonDbInfo } from './metadataParse';
+import { validateAchievementData } from './achievementsParse';
 
 /**
  * Schema validation for nassau-state.json (H3/L1).
@@ -221,8 +223,58 @@ function validateItem(raw: unknown): Json | null {
   if (favorite !== undefined) item.favorite = favorite;
   const category = str(raw.category, 200);
   if (category) item.category = category;
+  if (Array.isArray(raw.languages)) {
+    const languages = raw.languages
+      .filter((l): l is string => typeof l === 'string' && /^[a-z]{2}$/.test(l))
+      .slice(0, 4);
+    if (languages.length > 0) item.languages = [...new Set(languages)];
+  }
   if (raw.channelOrigin === 'catalog' || raw.channelOrigin === 'user') {
     item.channelOrigin = raw.channelOrigin;
+  }
+  /* --- Round-3 detail-page fields (all bounded) --- */
+  if (
+    raw.progress === 'not-started' ||
+    raw.progress === 'in-progress' ||
+    raw.progress === 'completed'
+  ) {
+    item.progress = raw.progress;
+  }
+  if (typeof raw.playtimeSeconds === 'number' && Number.isFinite(raw.playtimeSeconds)) {
+    item.playtimeSeconds = Math.min(100 * 365 * 24 * 3600, Math.max(0, Math.floor(raw.playtimeSeconds)));
+  }
+  if (typeof raw.lastPlayedAt === 'number' && Number.isFinite(raw.lastPlayedAt) && raw.lastPlayedAt >= 0) {
+    item.lastPlayedAt = raw.lastPlayedAt;
+  }
+  const metadata = validateItemMetadata(raw.metadata);
+  if (metadata) item.metadata = metadata;
+  const protondb = validateProtonDbInfo(raw.protondb);
+  if (protondb) item.protondb = protondb;
+  const manualPath = absPath(raw.manualPath);
+  if (manualPath && path.extname(manualPath).toLowerCase() === '.pdf') {
+    item.manualPath = manualPath;
+  }
+  const controlsImagePath = absPath(raw.controlsImagePath);
+  if (controlsImagePath && IMAGE_EXTS.has(path.extname(controlsImagePath).toLowerCase())) {
+    item.controlsImagePath = controlsImagePath;
+  }
+  const setHealth = str(raw.setHealth, 300);
+  if (setHealth) item.setHealth = setHealth;
+  const missingBios = str(raw.missingBios, 200);
+  if (missingBios) item.missingBios = missingBios;
+  const missingEmulatorId = str(raw.missingEmulatorId, 64);
+  if (missingEmulatorId && /^[a-z0-9-]+$/.test(missingEmulatorId)) {
+    item.missingEmulatorId = missingEmulatorId;
+  }
+  const achievementCache = validateAchievementData(raw.achievementCache);
+  if (achievementCache) item.achievementCache = achievementCache;
+  if (
+    typeof raw.raGameId === 'number' &&
+    Number.isInteger(raw.raGameId) &&
+    raw.raGameId > 0 &&
+    raw.raGameId <= 10000000
+  ) {
+    item.raGameId = raw.raGameId;
   }
   return item;
 }
@@ -318,7 +370,80 @@ function validateDisplay(raw: unknown): Json {
   if (tvMode !== undefined) out.tvMode = tvMode;
   const tvRemoteAutoStarted = boolOrUndefined(d.tvRemoteAutoStarted);
   if (tvRemoteAutoStarted !== undefined) out.tvRemoteAutoStarted = tvRemoteAutoStarted;
+  // TV theme id: pattern-bounded here; an id that names no installed
+  // theme resolves to the Default theme at render time.
+  if (typeof d.tvThemeId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(d.tvThemeId)) {
+    out.tvThemeId = d.tvThemeId;
+  }
+  const screensaverDelay = finiteNumber(d.screensaverDelayMin, 0, 0, 120);
+  if (screensaverDelay > 0) out.screensaverDelayMin = Math.round(screensaverDelay);
   return out;
+}
+
+const MAX_PLAY_LOG = 5000;
+
+/** Play-session log: bounded records feeding playtime + monthly recap. */
+function validatePlayLog(raw: unknown, itemIds: Set<string>): Json[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Json[] = [];
+  for (const rec of raw.slice(-MAX_PLAY_LOG)) {
+    if (!isRecord(rec)) continue;
+    const itemId = idStr(rec.itemId);
+    if (!itemId || !itemIds.has(itemId)) continue;
+    out.push({
+      itemId,
+      startedAt: finiteNumber(rec.startedAt, 0, 0),
+      seconds: Math.min(7 * 24 * 3600, Math.max(0, Math.floor(finiteNumber(rec.seconds, 0, 0)))),
+    });
+  }
+  return out;
+}
+
+/**
+ * Achievement-provider settings. API keys follow the IPTV
+ * credential treatment: `enc:v1:` safeStorage blobs when a keyring
+ * exists, plaintext only as the 0600 no-keyring fallback. Main is
+ * authoritative — it strips keys before state reaches the renderer
+ * (only raKeySet/steamKeySet booleans cross) and re-attaches the
+ * stored form on save. Validation here bounds every shape so a
+ * crafted state cannot plant an oversized or malformed blob.
+ */
+function validateDetailSettings(raw: unknown): Json | null {
+  if (!isRecord(raw)) return null;
+  const out: Json = {};
+  const username = str(raw.raUsername, 64);
+  if (username && /^[A-Za-z0-9_.-]+$/.test(username)) out.raUsername = username;
+  if (typeof raw.steamId === 'string' && /^\d{17}$/.test(raw.steamId)) {
+    out.steamId = raw.steamId;
+  }
+  for (const key of ['raApiKey', 'steamApiKey'] as const) {
+    const value = raw[key];
+    if (
+      typeof value === 'string' &&
+      value.length >= 8 &&
+      value.length <= 128 &&
+      !/[\u0000-\u001f\u007f\s]/.test(value)
+    ) {
+      out[key] = value;
+    }
+  }
+  for (const key of ['raApiKeyEnc', 'steamApiKeyEnc'] as const) {
+    const value = raw[key];
+    if (
+      typeof value === 'string' &&
+      value.startsWith('enc:v1:') &&
+      value.length > 'enc:v1:'.length &&
+      value.length <= 4096 &&
+      /^[A-Za-z0-9+/=]+$/.test(value.slice('enc:v1:'.length))
+    ) {
+      out[key] = value;
+    }
+  }
+  const raKeySet = boolOrUndefined(raw.raKeySet);
+  if (raKeySet !== undefined) out.raKeySet = raKeySet;
+  const steamKeySet = boolOrUndefined(raw.steamKeySet);
+  if (steamKeySet !== undefined) out.steamKeySet = steamKeySet;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function validateTrim(raw: unknown): Json {
@@ -491,6 +616,10 @@ export function validateState(raw: unknown, coverCacheDir?: string): Json | null
   if (tvRemoteSystem) state.tvRemoteSystem = tvRemoteSystem;
   const consent = boolOrUndefined(raw.iptvHealthConsent);
   if (consent !== undefined) state.iptvHealthConsent = consent;
+  const playLog = validatePlayLog(raw.playLog, itemIds);
+  if (playLog.length > 0) state.playLog = playLog;
+  const detailSettings = validateDetailSettings(raw.detailSettings);
+  if (detailSettings) state.detailSettings = detailSettings;
   return state;
 }
 

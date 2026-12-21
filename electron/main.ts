@@ -7,18 +7,33 @@ import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import {
+  buildMameArgv,
   classifyStoredCommand,
+  cps2SetName,
   detectProtonVersions,
   extractZipRomByName,
   listEmulatorSystems,
+  rebuildStoredLaunchCommand,
   recheckEmulatorItems,
   resolveEmulatorLaunch,
   resolvePickedFile,
   resolveSystemProgram,
+  detectSteamId64,
   scanFolder,
   scanSteamGames,
   steamAppIdForTarget,
 } from './resolvers';
+import {
+  fetchProtonDbSummary,
+  fetchSteamMetadata,
+  setMetadataHostResolver,
+} from './metadata';
+import {
+  fetchRaAchievements,
+  fetchSteamAchievements,
+  setAchievementsHostResolver,
+} from './achievements';
+import { ACH_TTL, cacheFresh, type AchievementData } from './achievementsParse';
 import {
   downloadImageBytes,
   fetchCoverArt,
@@ -57,6 +72,15 @@ import {
 import { validateHealthMap, validateState } from './stateValidation';
 import { scanPlaylistFolder } from './playlistScan';
 import {
+  BUILTIN_THEMES,
+  ensureThemesDir,
+  importThemePack,
+  listThemes,
+  removeTheme,
+  saveCustomTheme,
+  scanThemeFolder,
+} from './themePacks';
+import {
   applyDesktopOverride,
   desktopOverridePaths,
   getVariantIconPath,
@@ -64,6 +88,12 @@ import {
   type IconVariant,
 } from './iconVariant';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from './webBookmarks';
+import {
+  orphanPartitions,
+  removedBookmarkPartitions,
+  wipeWebPartitions,
+  type WebSessionCleanupDeps,
+} from './webSessionCleanup';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
 import {
   lanAddress,
@@ -73,10 +103,13 @@ import {
   type RemotePublicState,
 } from './tvRemote';
 import { createSystemInput } from './systemInput';
-import { nextCycledChannel } from './playerChannels';
+import { filterChannelsForTvCycling, nextCycledChannel } from './playerChannels';
 import { commandLiveDuringQuiet, decideTvRouting } from './tvRouting';
 import {
   environHasSteamApp,
+  findGroupRepresentative,
+  cmdlineHasFileArg,
+  findMediaProcesses,
   findSteamGameGroups,
   readProcEntry,
   validateTrackedProcess,
@@ -99,6 +132,7 @@ import {
   getMprisTarget,
   mprisDisplayTitle,
   mprisPlayPause,
+  mprisQuit,
   mprisSetFullscreen,
   type LastExternalLaunch,
   type MprisPlayerInfo,
@@ -196,6 +230,9 @@ const MEDIA_PATH_KEYS = new Set([
   'backgroundPath',
   'extractedPath',
   'path',
+  'controlsImagePath',
+  'fanartUrl',
+  'logoUrl',
 ]);
 
 /** Register media paths found under known keys in a main-side value. */
@@ -219,6 +256,16 @@ function allowedMediaDirs(): string[] {
 
 const IPTV_CATALOG_URL = 'https://iptv-org.github.io/iptv/index.m3u';
 const IPTV_CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** iptv-org language-playlist code per UI language (fixed allowlist). */
+const IPTV_LANGUAGE_PLAYLIST_CODES: Record<string, string> = {
+  en: 'eng', es: 'spa', fr: 'fra', de: 'deu', pt: 'por', it: 'ita',
+  nl: 'nld', ru: 'rus', ja: 'jpn', ko: 'kor', zh: 'zho', ar: 'ara',
+};
+
+function getIptvLanguageCachePath(code: string): string {
+  return path.join(app.getPath('userData'), `iptv-lang-${code}.m3u`);
+}
 
 function getIptvCatalogCachePath(): string {
   return path.join(app.getPath('userData'), 'iptv-catalog.m3u');
@@ -458,6 +505,46 @@ function registerMediaProtocol(): void {
 
 let mainWindow: BrowserWindow | null = null;
 let playerWindow: BrowserWindow | null = null;
+/** Round-3 manual reader window (Electron built-in PDF viewer). */
+let manualWindow: BrowserWindow | null = null;
+
+/**
+ * Open a local PDF manual in a dedicated window using Chromium's
+ * built-in PDF viewer (plugins: true). No preload, no Node, no
+ * navigation away from the file; D-pad page flips arrive as
+ * PageDown/PageUp input events from the main window's IPC.
+ */
+function openManualWindow(manualPath: string): void {
+  if (manualWindow && !manualWindow.isDestroyed()) {
+    void manualWindow.loadFile(manualPath);
+    manualWindow.show();
+    manualWindow.focus();
+    return;
+  }
+  manualWindow = new BrowserWindow({
+    width: 1100,
+    height: 800,
+    title: 'Manual',
+    autoHideMenuBar: true,
+    webPreferences: {
+      plugins: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  manualWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  manualWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
+  manualWindow.on('closed', () => {
+    manualWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('nassau:manual-closed');
+    }
+  });
+  void manualWindow.loadFile(manualPath);
+}
 
 interface PlayerPayload {
   streamUrl: string;
@@ -614,7 +701,9 @@ function openPlayerWindow(payload: PlayerPayload): void {
     playerWindow?.webContents.send('nassau:player-fullscreen-changed', false);
   });
   playerWindow.on('focus', () => {
-    gameLaunch = null;
+    if (gameLaunch && !gameLaunch.pid && !gameLaunch.steamAppId) {
+      gameLaunch = null;
+    }
   });
   playerWindow.on('closed', () => {
     playerWindow = null;
@@ -754,6 +843,43 @@ function destroyWebView(): void {
   if (!view.webContents.isDestroyed()) view.webContents.close();
   webViewDestroyedCount += 1;
   sendWebNavState();
+}
+
+/** Real Electron wiring for webSessionCleanup's wipe orchestration. */
+function webSessionCleanupDeps(): WebSessionCleanupDeps {
+  return {
+    fromPartition: (partition) => session.fromPartition(partition),
+    destroyViewForPartitions: (partitions) => {
+      if (
+        webViewBookmarkId &&
+        partitions.includes(partitionForBookmark(webViewBookmarkId))
+      ) {
+        destroyWebView();
+      }
+    },
+    logError: (message, error) => console.error(message, error),
+  };
+}
+
+/**
+ * Wipe partition dirs no live bookmark backs (pre-cleanup
+ * leftovers, corrupt-state resets). Returns wipe success.
+ */
+async function sweepOrphanWebPartitions(): Promise<boolean> {
+  const state = currentState();
+  const liveIds = stateBookmarks(state)
+    .map((b) => (typeof b.id === 'string' ? b.id : ''))
+    .filter(Boolean);
+  let dirNames: string[] = [];
+  try {
+    dirNames = fs.readdirSync(path.join(app.getPath('userData'), 'Partitions'));
+  } catch {
+    return true; // No partitions dir yet — nothing to sweep.
+  }
+  return wipeWebPartitions(
+    orphanPartitions(dirNames, liveIds),
+    webSessionCleanupDeps()
+  );
 }
 
 /** Save paths reserved by in-flight downloads, so two simultaneous
@@ -955,9 +1081,15 @@ function createWindow(): BrowserWindow {
   Menu.setApplicationMenu(null);
 
   mainWindow = win;
-  // Nassau back in front ends any game handoff (TV-remote scope).
+  // Nassau back in front ends the game handoff while it is
+  // focused (routing treats focused Nassau as never quiet).
+  // Tracked games stay tracked across focus so Back can still
+  // close them when their window comes front again; untracked
+  // launches (no pid/Steam app to validate) end here.
   win.on('focus', () => {
-    gameLaunch = null;
+    if (gameLaunch && !gameLaunch.pid && !gameLaunch.steamAppId) {
+      gameLaunch = null;
+    }
   });
   // Keep the embedded web view glued to the content area (and to the
   // full window while a site is in HTML5 fullscreen).
@@ -1359,14 +1491,69 @@ function decryptStateSecrets(parsed: unknown): void {
 
 /** Encrypt credential-bearing stream URLs for writing (0600 fallback when no keyring). */
 function encryptStateSecrets(state: StateRecord): StateRecord {
-  if (!encryptionAvailable()) return state;
   const copy: StateRecord = { ...state, items: stateItems(state).map((i) => ({ ...i })) };
-  for (const item of stateItems(copy)) {
-    if (typeof item.streamUrl === 'string' && urlHasCredentials(item.streamUrl)) {
-      item.streamUrl = encryptSecret(item.streamUrl);
+  if (encryptionAvailable()) {
+    for (const item of stateItems(copy)) {
+      if (typeof item.streamUrl === 'string' && urlHasCredentials(item.streamUrl)) {
+        item.streamUrl = encryptSecret(item.streamUrl);
+      }
     }
   }
+  /* Achievement API keys: main-held secrets ride the disk copy
+     only — enc:v1: blobs with a keyring, plaintext on the 0600
+     state file without one (the IPTV credential fallback). The
+     renderer-facing state carries only raKeySet/steamKeySet. */
+  const ds = (copy.detailSettings ?? {}) as StateRecord;
+  const diskSettings: StateRecord = { ...ds };
+  delete diskSettings.raKeySet;
+  delete diskSettings.steamKeySet;
+  if (detailKeys.ra) {
+    if (encryptionAvailable()) diskSettings.raApiKeyEnc = encryptSecret(detailKeys.ra);
+    else diskSettings.raApiKey = detailKeys.ra;
+  }
+  if (detailKeys.steam) {
+    if (encryptionAvailable()) diskSettings.steamApiKeyEnc = encryptSecret(detailKeys.steam);
+    else diskSettings.steamApiKey = detailKeys.steam;
+  }
+  copy.detailSettings = diskSettings;
   return copy;
+}
+
+/**
+ * Achievement API keys held by main only. Extracted from state at
+ * load (decrypting enc:v1: blobs), stripped from every
+ * renderer-facing state, written back authoritatively on save.
+ * Never logged, never sent to the renderer.
+ */
+const detailKeys: { ra: string | null; steam: string | null } = { ra: null, steam: null };
+
+function extractDetailKeys(state: StateRecord): void {
+  const ds = (state.detailSettings ?? {}) as StateRecord;
+  const read = (enc: unknown, plain: unknown): string | null => {
+    if (typeof enc === 'string' && enc.startsWith(ENC_PREFIX)) {
+      return decryptSecret(enc);
+    }
+    return typeof plain === 'string' && plain.length > 0 ? plain : null;
+  };
+  detailKeys.ra = read(ds.raApiKeyEnc, ds.raApiKey);
+  detailKeys.steam = read(ds.steamApiKeyEnc, ds.steamApiKey);
+  const safe: StateRecord = {};
+  if (typeof ds.raUsername === 'string') safe.raUsername = ds.raUsername;
+  if (typeof ds.steamId === 'string') safe.steamId = ds.steamId;
+  safe.raKeySet = detailKeys.ra !== null;
+  safe.steamKeySet = detailKeys.steam !== null;
+  state.detailSettings = safe;
+}
+
+/** Persist a fetched achievements payload (+ RA match) on its item. */
+function persistAchievementCache(itemId: string, data: AchievementData): void {
+  const state = currentState();
+  if (!state) return;
+  const item = stateItems(state).find((i) => i.id === itemId);
+  if (!item) return;
+  item.achievementCache = data as unknown as StateRecord;
+  if (data.raGameId) item.raGameId = data.raGameId;
+  saveStateToDisk(state);
 }
 
 
@@ -1448,6 +1635,7 @@ function loadStateFromDisk(): StateRecord | null {
       return null;
     }
     chmodPrivateFile(statePath);
+    extractDetailKeys(validated);
     lastValidatedState = validated;
     rebuildUserStreamHosts(validated);
     // Paths in the validated on-disk state were written by Nassau
@@ -1480,6 +1668,14 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
   const nextList = Array.isArray(validated.webBookmarks)
     ? (validated.webBookmarks as StateRecord[])
     : [];
+  // Bookmarks that disappeared in this save (delete, section
+  // delete, validation drop) lose their stored site logins too.
+  const removedPartitions = removedBookmarkPartitions(
+    prevBookmarks.keys(),
+    nextList
+      .map((b) => (typeof b.id === 'string' ? b.id : ''))
+      .filter(Boolean)
+  );
   for (const b of nextList) {
     if (typeof b.id !== 'string' || typeof b.url !== 'string') continue;
     const prev = prevBookmarks.get(b.id);
@@ -1507,6 +1703,16 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
   validated.tvRemote = authoritativeTvRemote();
   // Same for the portal restore token: only main writes it.
   validated.tvRemoteSystem = authoritativeTvRemoteSystem();
+  // Achievement keys are main-held: the renderer-facing state gets
+  // only the *KeySet booleans; encryptStateSecrets re-attaches the
+  // stored secret form to the disk copy.
+  {
+    const ds = (validated.detailSettings ?? {}) as StateRecord;
+    const safe: StateRecord = { raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
+    if (typeof ds.raUsername === 'string') safe.raUsername = ds.raUsername;
+    if (typeof ds.steamId === 'string') safe.steamId = ds.steamId;
+    validated.detailSettings = safe;
+  }
   try {
     // Note: saving state does not register new media paths. Paths enter
     // the allowlist only via dialogs/resolvers/fetches (main-side) or
@@ -1527,6 +1733,13 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
     // (consent + negative-cache checks happen in the queue runner).
     for (const trigger of webCoverTriggers) {
       queueWebCoverFetch(trigger.id, trigger.url);
+    }
+    // Fire-and-forget: wipe stored site data for bookmarks this
+    // save removed. The save already succeeded — a wipe failure
+    // logs and leaves the privacy-clear sweep as the retry path,
+    // never resurrecting the bookmark by failing the save.
+    if (removedPartitions.length > 0) {
+      void wipeWebPartitions(removedPartitions, webSessionCleanupDeps());
     }
     return { ok: true };
   } catch (error) {
@@ -1773,6 +1986,9 @@ interface LaunchResult {
   pid?: number;
   startTime?: string;
   program?: string;
+  /** Cmdline needles identifying the launch after a re-exec
+   * (target path, Flatpak app id) — see findGroupRepresentative. */
+  needles?: string[];
   generation?: number;
 }
 
@@ -1845,6 +2061,12 @@ async function launchEmulatorTarget(
         trust = classified.trust;
         commandPath = classified.commandPath;
         displayName = classified.emulatorName;
+        // A command Nassau itself generated carries scan-time
+        // template flags; rebuild it with the current fullscreen
+        // choice so TV launches actually request fullscreen.
+        // Custom commands run verbatim.
+        const rebuilt = rebuildStoredLaunchCommand(stored, target, fullscreen);
+        if (rebuilt) command = rebuilt;
       }
     }
   }
@@ -1886,15 +2108,21 @@ async function launchEmulatorTarget(
     recordTrustedLaunch(argv, `${displayName} (${commandPath})`);
   }
 
+  /* MAME takes a set name, not a file path: `mame <set>` run from
+     the set's folder so its rompath finds the set. */
+  const isMame = path.basename(argv[0]).toLowerCase() === 'mame';
+  const spawnArgv = isMame ? buildMameArgv(argv, target, fullscreen) : argv;
+
   const generation = ++gameLaunchGeneration;
   const result = await spawnWatched(
-    argv[0],
-    [...argv.slice(1), target],
+    spawnArgv[0],
+    isMame ? spawnArgv.slice(1) : [...spawnArgv.slice(1), target],
     {
+      cwd: isMame ? path.dirname(target) : undefined,
       env: sanitizedSpawnEnv(),
       onExit: (pid) => {
         if (gameLaunch?.generation === generation && gameLaunch.pid === pid) {
-          gameLaunch = null;
+          endGameLaunch();
         }
       },
     },
@@ -1907,6 +2135,7 @@ async function launchEmulatorTarget(
     updatedLaunchArgs: fromDetection ? command : undefined,
     startTime: entry?.startTime,
     program: argv[0],
+    needles: launchNeedles(argv, target),
     generation,
   };
 }
@@ -1998,7 +2227,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
       env,
       onExit: (pid) => {
         if (gameLaunch?.generation === generation && gameLaunch.pid === pid) {
-          gameLaunch = null;
+          endGameLaunch();
         }
       },
     },
@@ -2012,6 +2241,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
     ...result,
     startTime: entry?.startTime,
     program: argv[0],
+    needles: launchNeedles(argv, target),
     generation,
   };
 }
@@ -2087,6 +2317,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
       gameLaunch = {
         at: Date.now(),
         title,
+        itemId,
         steamAppId: appId ?? undefined,
         generation: ++gameLaunchGeneration,
       };
@@ -2104,6 +2335,13 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         ok: false,
         message: `"${title}" is a PS3 install package (.pkg) — RPCS3 installs these; they don't boot directly. Install it in RPCS3, then scan the installed games folder to add the playable game.`,
       };
+    }
+
+    if (lower.endsWith('.zip') && cps2SetName(target)) {
+      // CPS-2 sets boot as-is in MAME — no extraction.
+      const result = await launchEmulatorTarget(target, item, defaults, fullscreen);
+      trackGameLaunch(title, result, itemId);
+      return result;
     }
 
     if (lower.endsWith('.zip')) {
@@ -2130,7 +2368,7 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         fullscreen,
         extracted.launchArgs
       );
-      trackGameLaunch(title, result);
+      trackGameLaunch(title, result, itemId);
       return { ...result, updatedTargetPath: extracted.extractedPath };
     }
 
@@ -2139,13 +2377,13 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
         return { ok: false, message: `"${title}" is not a Windows .exe file.` };
       }
       const result = await launchExeTarget(item, target);
-      trackGameLaunch(title, result);
+      trackGameLaunch(title, result, itemId);
       return result;
     }
 
     if (sourceType === 'emulator') {
       const result = await launchEmulatorTarget(target, item, defaults, fullscreen);
-      trackGameLaunch(title, result);
+      trackGameLaunch(title, result, itemId);
       return result;
     }
 
@@ -2166,10 +2404,11 @@ async function launchItemById(itemId: unknown): Promise<LaunchResult> {
     const err = await shell.openPath(target);
     if (err) return { ok: false, message: `Couldn't open "${title}".` };
     // Remember the file handed to the system player so the TV
-    // remote can drive that player over MPRIS. Local files only —
-    // this branch never sees steam:// or http targets.
+    // remote can drive that player over MPRIS — and close it on
+    // Back/Home. Local files only — this branch never sees
+    // steam:// or http targets.
     if (path.isAbsolute(target)) {
-      lastExternalLaunch = { path: target, at: Date.now() };
+      recordMediaLaunch(target);
     }
     return { ok: true, message: `Opened ${title}` };
   } catch (error) {
@@ -2205,6 +2444,21 @@ let playerRemoteState: { playing: boolean; volume: number; muted: boolean; title
 let portalRestoreToken: string | null = null;
 let lastExternalLaunch: LastExternalLaunch | null = null;
 /**
+ * Media files Nassau handed to the system player this session
+ * (newest last, capped). Back closes the front one; Home closes
+ * them all. Games never land here — Home leaves games running.
+ */
+let mediaLaunches: LastExternalLaunch[] = [];
+
+function recordMediaLaunch(filePath: string): void {
+  const entry = { path: filePath, at: Date.now() };
+  lastExternalLaunch = entry;
+  mediaLaunches = [
+    ...mediaLaunches.filter((m) => m.path !== filePath),
+    entry,
+  ].slice(-8);
+}
+/**
  * Game handoff (TV-remote scope): set when Nassau launches a game
  * (Steam, .exe/Proton, emulator, zipped ROM). While set and Nassau
  * is unfocused, the phone goes quiet except Home (raise Nassau,
@@ -2223,43 +2477,100 @@ let lastExternalLaunch: LastExternalLaunch | null = null;
 interface GameLaunch {
   at: number;
   title: string;
+  /** Library item this launch belongs to (playtime attribution). */
+  itemId?: string;
   generation: number;
   pid?: number;
   pgid?: number;
   startTime?: string;
   program?: string;
+  needles?: string[];
   steamAppId?: string;
 }
 
 let gameLaunch: GameLaunch | null = null;
 let gameLaunchGeneration = 0;
 
+/**
+ * End the tracked game session: clear the handoff and report the
+ * finished session to the renderer, which accumulates playtime
+ * (playtimeSeconds + lastPlayedAt + play log). Sessions under a
+ * second still report — the renderer decides what counts.
+ */
+function endGameLaunch(): void {
+  if (!gameLaunch) return;
+  const launch = gameLaunch;
+  gameLaunch = null;
+  if (launch.itemId && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('nassau:play-session-ended', {
+      itemId: launch.itemId,
+      startedAt: launch.at,
+      seconds: Math.max(0, Math.floor((Date.now() - launch.at) / 1000)),
+    });
+  }
+}
+
 function tvModeActive(): boolean {
   return ((currentState()?.display ?? {}) as Record<string, unknown>).tvMode === true;
 }
 
+/** Cmdline needles that identify a launch after a re-exec: the
+ * target file plus dotted argv tokens (Flatpak app ids). */
+function launchNeedles(argv: string[], target: string): string[] {
+  const needles = [target];
+  for (const token of argv) {
+    if (/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/.test(token)) needles.push(token);
+  }
+  return needles;
+}
+
 /** Record a successful direct-spawn launch for the game handoff. */
-function trackGameLaunch(title: string, result: LaunchResult): void {
+function trackGameLaunch(title: string, result: LaunchResult, itemId?: string): void {
   if (!result.ok) return;
   if (result.pid) {
     const entry = readProcEntry(result.pid);
-    // Already gone (exited cleanly during the watch window): no
-    // handoff to hold.
-    if (!entry || !validateTrackedProcess(entry, result)) return;
-    gameLaunch = {
-      at: Date.now(),
-      title,
-      pid: result.pid,
-      pgid: entry.pgrp,
-      startTime: result.startTime ?? entry.startTime,
-      program: result.program,
-      generation: result.generation ?? ++gameLaunchGeneration,
-    };
+    if (entry && validateTrackedProcess(entry, result)) {
+      gameLaunch = {
+        at: Date.now(),
+        title,
+        itemId,
+        pid: result.pid,
+        pgid: entry.pgrp,
+        startTime: result.startTime ?? entry.startTime,
+        program: result.program,
+        needles: result.needles,
+        generation: result.generation ?? ++gameLaunchGeneration,
+      };
+      return;
+    }
+    // The direct child is gone but its process group may live on:
+    // launchers that fork (wrapper scripts, some AppImages) exit
+    // immediately while the real emulator continues in the group
+    // the detached spawn created (pgid == child pid). Adopt the
+    // group when a member still carries the launched program, so
+    // Back can close the game instead of losing the handoff.
+    const needles = [result.program ?? '', ...(result.needles ?? [])].filter(Boolean);
+    const representative = findGroupRepresentative(result.pid, needles);
+    if (representative) {
+      gameLaunch = {
+        at: Date.now(),
+        title,
+        pid: representative.pid,
+        pgid: representative.pgrp,
+        startTime: representative.startTime,
+        program: result.program,
+        needles: result.needles,
+        generation: result.generation ?? ++gameLaunchGeneration,
+      };
+    }
+    // No live group member: the game exited cleanly during the
+    // watch window — no handoff to hold.
     return;
   }
   gameLaunch = {
     at: Date.now(),
     title,
+    itemId,
     generation: result.generation ?? ++gameLaunchGeneration,
   };
 }
@@ -2286,8 +2597,8 @@ function gameGroupAlive(pgid: number): boolean {
   }
 }
 
-/** SIGTERM a launched game's process group; SIGKILL after a grace. */
-function terminateGameGroup(pgid: number): void {
+/** SIGTERM a launched process group; SIGKILL after a grace. */
+function terminateProcessGroup(pgid: number): void {
   if (pgid <= 1 || pgid === ownPgid()) return;
   if (!signalGameGroup(pgid, 'SIGTERM')) return;
   const timer = setTimeout(() => {
@@ -2314,11 +2625,19 @@ function raiseNassau(closePlayer: boolean): void {
  */
 function closeLaunchedGame(): void {
   const launch = gameLaunch;
-  gameLaunch = null;
+  endGameLaunch();
   if (launch?.pid && launch.pgid) {
     const entry = readProcEntry(launch.pid);
     if (entry && entry.pgrp === launch.pgid && validateTrackedProcess(entry, launch)) {
-      terminateGameGroup(launch.pgid);
+      terminateProcessGroup(launch.pgid);
+    } else {
+      // The tracked pid may have re-exec'd (Flatpak/bwrap, AppImage
+      // mounts) since tracking: fall back to a needle-matching
+      // member of the tracked group before giving up, so Back
+      // still closes the game instead of only raising Nassau.
+      const needles = [launch.program ?? '', ...(launch.needles ?? [])].filter(Boolean);
+      const representative = findGroupRepresentative(launch.pgid, needles);
+      if (representative) terminateProcessGroup(representative.pgrp);
     }
   } else if (launch?.steamAppId) {
     const appId = launch.steamAppId;
@@ -2333,10 +2652,75 @@ function closeLaunchedGame(): void {
           environHasSteamApp(entry.environ, appId)
         );
       });
-      if (stillValid) terminateGameGroup(group.pgid);
+      if (stillValid) terminateProcessGroup(group.pgid);
     }
   }
   raiseNassau(false);
+}
+
+/**
+ * Close the external player for one media file Nassau launched:
+ * MPRIS Quit when the launch-matched player accepts it, else
+ * terminate the validated processes carrying that exact
+ * file path. Only Nassau-launched media is ever closed — the
+ * launch match (MPRIS url or cmdline path) is the proof.
+ * Returns true when a player was found and closed.
+ */
+async function closeExternalMediaPlayer(
+  launch: LastExternalLaunch
+): Promise<boolean> {
+  const target = await getMprisTarget(launch);
+  if (target && target.canQuit && (await mprisQuit(target.busName))) {
+    return true;
+  }
+  // Pid-level termination: handler-launched players share
+  // Nassau's process group, so the group is never signaled.
+  // Each pid is re-validated (still carrying the exact file)
+  // right before signaling, and again before the SIGKILL grace
+  // expires — a recycled pid must never be signaled.
+  const pids = findMediaProcesses(launch.path, process.pid);
+  let closed = false;
+  for (const pid of pids) {
+    const entry = readProcEntry(pid);
+    if (!entry || !cmdlineHasFileArg(entry.cmdline, launch.path)) continue;
+    try {
+      process.kill(pid, 'SIGTERM');
+      closed = true;
+    } catch {
+      /* already gone */
+    }
+  }
+  if (closed) {
+    const timer = setTimeout(() => {
+      for (const pid of pids) {
+        const entry = readProcEntry(pid);
+        if (!entry || !cmdlineHasFileArg(entry.cmdline, launch.path)) continue;
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+    }, 3000);
+    timer.unref();
+  }
+  return closed;
+}
+
+/**
+ * Remote Home: close every media window Nassau opened — the
+ * IPTV player window (raiseNassau) and each external player for
+ * a launched media file. Games are not media windows: a running
+ * game is left running.
+ */
+function closeAllMediaWindows(): void {
+  const launches = mediaLaunches;
+  mediaLaunches = [];
+  lastExternalLaunch = null;
+  mprisCache = null;
+  for (const launch of launches) {
+    void closeExternalMediaPlayer(launch);
+  }
 }
 
 const systemInput = createSystemInput({
@@ -2427,8 +2811,25 @@ function refreshMprisTarget(force = false): Promise<MprisPlayerInfo | null> {
 }
 
 /** Current phone-remote routing scope (both modes, hand off to games). */
+function gameLaunchAlive(): boolean {
+  if (!gameLaunch) return false;
+  if (gameLaunch.pid && gameLaunch.pgid) {
+    const entry = readProcEntry(gameLaunch.pid);
+    return Boolean(
+      entry &&
+        entry.pgrp === gameLaunch.pgid &&
+        validateTrackedProcess(entry, gameLaunch)
+    );
+  }
+  if (gameLaunch.steamAppId) {
+    return findSteamGameGroups(gameLaunch.steamAppId, ownPgid()).length > 0;
+  }
+  return true;
+}
+
 function currentTvRouting() {
   void refreshMprisTarget();
+  if (gameLaunch && !gameLaunchAlive()) endGameLaunch();
   return decideTvRouting({
     remoteEnabled: tvRemoteEnabled,
     tvMode: tvModeActive(),
@@ -2487,9 +2888,9 @@ function remotePublicState(): RemotePublicState {
       ? systemVolumeCache.state
       : null;
   // The phone trackpad drives the system mouse whenever the
-  // remote is on; the page disables it only during a game
-  // handoff (quiet), when pointer commands drop anyway.
-  const trackpad = currentTvRouting().systemInput;
+  // remote is on — including during a game handoff (pointer stays
+  // live for accessibility; keys/volume still go quiet).
+  const trackpad = currentTvRouting().pointerInput;
 
   if (playerWindow && !playerWindow.isDestroyed() && playerRemoteState) {
     // Nassau's own player keeps the readout; volume follows the
@@ -2641,15 +3042,60 @@ function activeWebContents(): Electron.WebContents | null {
  * Favorites come first (the order the favorites row shows), then
  * the rest of the list; wrapping is handled by nextCycledChannel.
  */
+/* Stream URLs from the cached iptv-org language playlist for the
+   UI language, or null when no cache exists yet (the cycling
+   filter then uses the country fallback, like the renderer). */
+let languageIndexCache: { code: string; mtimeMs: number; urls: Set<string> } | null = null;
+function readLanguageIndexUrls(uiLanguage: string): Set<string> | null {
+  const code = IPTV_LANGUAGE_PLAYLIST_CODES[uiLanguage];
+  if (!code) return null;
+  const file = getIptvLanguageCachePath(code);
+  try {
+    const stat = fs.statSync(file);
+    if (
+      languageIndexCache &&
+      languageIndexCache.code === code &&
+      languageIndexCache.mtimeMs === stat.mtimeMs
+    ) {
+      return languageIndexCache.urls;
+    }
+    const urls = new Set<string>();
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        urls.add(trimmed);
+      }
+    }
+    languageIndexCache = { code, mtimeMs: stat.mtimeMs, urls };
+    return urls;
+  } catch {
+    return null;
+  }
+}
+
 function cyclePlayerChannel(delta: -1 | 1): boolean {
   if (!playerWindow || playerWindow.isDestroyed() || !pendingPlayerPayload) return false;
-  const channels = stateItems(currentState()).filter(
+  const state = currentState();
+  let channels = stateItems(state).filter(
     (item) =>
       item.sourceType === 'channel' &&
       typeof item.streamUrl === 'string' &&
       parseHttpUrl(item.streamUrl)
   );
   if (channels.length < 2) return false;
+  // In TV mode the browse list is language-filtered; surfing walks
+  // the same set so it can't surface channels TV mode hides.
+  if (tvModeActive()) {
+    const display = (state?.display ?? {}) as Record<string, unknown>;
+    const language = typeof display.language === 'string' ? display.language : 'en';
+    channels = filterChannelsForTvCycling(
+      channels,
+      pendingPlayerPayload.streamUrl,
+      language,
+      readLanguageIndexUrls(language)
+    );
+    if (channels.length < 2) return false;
+  }
   const next = nextCycledChannel(
     channels,
     pendingPlayerPayload.streamUrl,
@@ -2682,9 +3128,10 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   };
   // Scope (user's pick): system control follows the remote in
   // both modes, and the phone goes quiet while a Nassau-launched
-  // game is in front —
-  // every command except Home and Back is dropped. Home raises
-  // Nassau and leaves the game running; Back closes the game.
+  // game is in front — every command except Home, Back, and the
+  // trackpad pointer is dropped. Home raises Nassau and leaves
+  // the game running; Back closes the game; the pointer keeps
+  // driving the real cursor (accessibility).
   const routing = currentTvRouting();
   if (routing.quiet && !commandLiveDuringQuiet(command)) return;
   if (routing.quiet && command.type === 'nav' && command.key === 'back') {
@@ -2696,9 +3143,18 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   // and a backend session is live. Whenever the remote is on and
   // no backend is up, (re)start the session — throttling and
   // auto-recovery live inside systemInput, so a dead session can
-  // never strand TV mode on a fallback.
+  // never strand TV mode on a fallback. Keys follow systemInput
+  // (quiet during games); the pointer follows pointerInput (live
+  // during games too).
   const sysInputActive = (): boolean => {
     if (!routing.systemInput) return false;
+    const status = systemInput.status();
+    if (status.available) return true;
+    void systemInput.ensureSession();
+    return false;
+  };
+  const pointerInputActive = (): boolean => {
+    if (!routing.pointerInput) return false;
     const status = systemInput.status();
     if (status.available) return true;
     void systemInput.ensureSession();
@@ -2844,9 +3300,36 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       // Nassau focused: internal dispatch (this also keeps gamepad
       // commands internal — the gamepad IPC already requires focus,
       // so a launched game keeps its controller). An external app
-      // focused: real arrow/Enter/Escape keys to that app.
+      // focused: real arrow/Enter/Escape keys to that app — except
+      // Back over a Nassau-launched media player, which closes
+      // that player instead of sending Escape (VLC only minimized
+      // on Escape; the couch expectation is close).
       if (nassauFocused()) {
         dispatchNavInternal(command.key);
+        return;
+      }
+      if (command.key === 'back' && lastExternalLaunch) {
+        const launch = lastExternalLaunch;
+        void (async () => {
+          const target = await refreshMprisTarget(true);
+          const mediaFront =
+            target !== null ||
+            findMediaProcesses(launch.path, process.pid).length > 0;
+          if (mediaFront && (await closeExternalMediaPlayer(launch))) {
+            if (lastExternalLaunch === launch) {
+              lastExternalLaunch = null;
+              mediaLaunches = mediaLaunches.filter((m) => m !== launch);
+              mprisCache = null;
+            }
+            raiseNassau(false);
+            return;
+          }
+          if (sysInputActive()) {
+            systemInput.keySym('Escape');
+            return;
+          }
+          dispatchNavInternal('back');
+        })();
         return;
       }
       if (sysInputActive()) {
@@ -2863,9 +3346,11 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
       return;
     }
     case 'home': {
-      // Home always works and ends any game handoff; a running
-      // game is left running.
-      gameLaunch = null;
+      // Home always works; a running game is left running (and
+      // stays tracked, so Back closes it when it is front again).
+      // Media windows close: the IPTV player window and every
+      // external player Nassau launched.
+      closeAllMediaWindows();
       raiseNassau(true);
       toMain(command);
       return;
@@ -2897,25 +3382,26 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
     }
     case 'pointer-show': {
       // No in-app pointer anywhere: the trackpad drives the real
-      // system cursor whenever the remote is on (both modes).
-      // Showing the trackpad just kicks the session off if needed.
-      if (routing.systemInput) sysInputActive();
+      // system cursor whenever the remote is on (both modes, and
+      // during games). Showing the trackpad just kicks the
+      // session off if needed.
+      if (routing.pointerInput) pointerInputActive();
       return;
     }
     case 'pointer-move': {
-      if (routing.systemInput && sysInputActive()) {
+      if (routing.pointerInput && pointerInputActive()) {
         systemInput.pointerMove(command.dx, command.dy);
       }
       return;
     }
     case 'pointer-click': {
-      if (routing.systemInput && sysInputActive()) {
+      if (routing.pointerInput && pointerInputActive()) {
         systemInput.pointerClick(command.button === 'right' ? 'right' : 'left');
       }
       return;
     }
     case 'pointer-scroll': {
-      if (routing.systemInput && sysInputActive()) {
+      if (routing.pointerInput && pointerInputActive()) {
         systemInput.pointerScroll(command.dy);
       }
       return;
@@ -2958,6 +3444,236 @@ function registerIpcHandlers(): void {
     },
     async () => tvSystemStatus()
   );
+
+  /* --- TV theme packs --- */
+
+  handleMain('nassau:themes-list', BUILTIN_THEMES, async () => {
+    return listThemes(app.getPath('userData'));
+  });
+
+  handleMain(
+    'nassau:themes-import-file',
+    { ok: false, reason: 'Theme import is unavailable.' },
+    async (_event, explicitPath?: unknown) => {
+      // An explicit absolute path is accepted for harness use; the
+      // sender check in handleMain still applies, and the pack is
+      // fully validated before anything is stored.
+      if (typeof explicitPath === 'string' && explicitPath.length <= 4096 && path.isAbsolute(explicitPath)) {
+        return importThemePack(app.getPath('userData'), explicitPath);
+      }
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: 'Add TV Theme Pack',
+        properties: ['openFile'],
+        filters: [{ name: 'Nassau theme packs', extensions: ['nassautheme', 'zip'] }],
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+      if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
+      return importThemePack(app.getPath('userData'), res.filePaths[0]);
+    }
+  );
+
+  handleMain(
+    'nassau:themes-scan-folder',
+    [{ file: '', ok: false, reason: 'Theme scan is unavailable.' }],
+    async (_event, explicitDir?: unknown) => {
+      if (typeof explicitDir === 'string' && explicitDir.length <= 4096 && path.isAbsolute(explicitDir)) {
+        return scanThemeFolder(app.getPath('userData'), explicitDir);
+      }
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: 'Scan Folder for TV Theme Packs',
+        properties: ['openDirectory'],
+      };
+      const res =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+      if (res.canceled || res.filePaths.length === 0) return [];
+      return scanThemeFolder(app.getPath('userData'), res.filePaths[0]);
+    }
+  );
+
+  handleMain(
+    'nassau:themes-remove',
+    { ok: false, reason: 'Theme removal is unavailable.' },
+    async (_event, id?: unknown) => {
+      if (typeof id !== 'string') return { ok: false, reason: 'Unknown theme.' };
+      return removeTheme(app.getPath('userData'), id);
+    }
+  );
+
+  handleMain(
+    'nassau:themes-save-custom',
+    { ok: false, reason: 'Theme saving is unavailable.' },
+    async (_event, name?: unknown, tokens?: unknown) => {
+      /* saveCustomTheme builds the manifest in main and validates
+         it like an imported pack; the renderer never writes files
+         and can never overwrite a built-in or existing theme. */
+      return saveCustomTheme(app.getPath('userData'), name, tokens);
+    }
+  );
+
+  handleMain(
+    'nassau:themes-open-folder',
+    { ok: false, reason: 'Opening the themes folder is unavailable.' },
+    async () => {
+      /* The path is fixed to the themes root — the renderer cannot
+         supply or influence it. Dropping files here does not
+         install them; Add/Scan remains the install path. */
+      try {
+        const dir = ensureThemesDir(app.getPath('userData'));
+        const error = await shell.openPath(dir);
+        return error ? { ok: false, reason: error } : { ok: true };
+      } catch {
+        return { ok: false, reason: 'The themes folder could not be opened.' };
+      }
+    }
+  );
+
+  /* --- Round-3 detail pages: store metadata + manual reader --- */
+
+  handleMain(
+    'nassau:fetch-metadata',
+    { ok: false },
+    async (_event, itemId?: unknown) => {
+      if (typeof itemId !== 'string' || !itemId) return { ok: false };
+      const state = currentState();
+      const item = stateItems(state).find((i) => i.id === itemId);
+      if (!item) return { ok: false };
+      // Same consent gate as cover lookups: no consent, no network.
+      if (!coverAutoFetchAllowed(state?.display as StateRecord | undefined)) {
+        return { ok: false, reason: 'consent' };
+      }
+      const target = typeof item.targetPath === 'string' ? item.targetPath : '';
+      const appId = steamAppIdForTarget(target);
+      if (!appId) return { ok: false, reason: 'not-steam' };
+      const [metadata, protondb] = await Promise.all([
+        fetchSteamMetadata(appId),
+        fetchProtonDbSummary(appId),
+      ]);
+      if (!metadata && !protondb) return { ok: false, reason: 'unreachable' };
+      return {
+        ok: true,
+        metadata: metadata
+          ? { ...metadata, source: 'steam' as const, fetchedAt: Date.now() }
+          : undefined,
+        protondb: protondb ? { ...protondb, fetchedAt: Date.now() } : undefined,
+      };
+    }
+  );
+
+  handleMain(
+    'nassau:set-detail-key',
+    { ok: false, raKeySet: false, steamKeySet: false },
+    async (_event, provider?: unknown, value?: unknown) => {
+      if (provider !== 'ra' && provider !== 'steam') {
+        return { ok: false, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
+      }
+      const clean = typeof value === 'string' ? value.trim() : '';
+      if (clean.length > 128 || /[\u0000-\u001f\u007f\s]/.test(clean)) {
+        return { ok: false, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
+      }
+      detailKeys[provider] = clean.length >= 8 ? clean : null;
+      const state = currentState();
+      if (state) saveStateToDisk(state);
+      return { ok: true, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
+    }
+  );
+
+  handleMain('nassau:get-achievements', { ok: false }, async (_event, itemId?: unknown) => {
+    if (typeof itemId !== 'string' || !itemId) return { ok: false };
+    const state = currentState();
+    const item = stateItems(state).find((i) => i.id === itemId);
+    if (!item) return { ok: false };
+    const sourceType = typeof item.sourceType === 'string' ? item.sourceType : '';
+    const cached = item.achievementCache as AchievementData | undefined;
+    const empty = (provider: 'ra' | 'steam', status: AchievementData['status']): AchievementData => ({
+      provider,
+      status,
+      source: 'live',
+      total: 0,
+      unlocked: 0,
+      rows: [],
+      leaderboards: [],
+      fetchedAt: Date.now(),
+    });
+
+    if (sourceType === 'steam') {
+      if (!detailKeys.steam) {
+        return { ok: true, data: cached?.source === 'fixture' ? cached : empty('steam', 'no-key') };
+      }
+      if (cached && cached.source === 'live' && cacheFresh(cached.fetchedAt, ACH_TTL.progressMs, Date.now())) {
+        return { ok: true, data: cached };
+      }
+      const ds = (state?.detailSettings ?? {}) as StateRecord;
+      const steamId = typeof ds.steamId === 'string' ? ds.steamId : detectSteamId64();
+      if (!steamId) return { ok: true, data: empty('steam', 'no-steamid') };
+      const appId = steamAppIdForTarget(typeof item.targetPath === 'string' ? item.targetPath : '');
+      if (!appId) return { ok: true, data: empty('steam', 'error') };
+      const data = await fetchSteamAchievements({ key: detailKeys.steam, steamId, appId });
+      if (data.status === 'ok' || data.status === 'no-achievements') {
+        persistAchievementCache(itemId, data);
+      }
+      return { ok: true, data };
+    }
+
+    if (sourceType === 'emulator') {
+      const ds = (state?.detailSettings ?? {}) as StateRecord;
+      const username = typeof ds.raUsername === 'string' ? ds.raUsername : '';
+      if (!detailKeys.ra) {
+        return { ok: true, data: cached?.source === 'fixture' ? cached : empty('ra', 'no-key') };
+      }
+      if (!username) return { ok: true, data: empty('ra', 'no-username') };
+      if (cached && cached.source === 'live' && cacheFresh(cached.fetchedAt, ACH_TTL.progressMs, Date.now())) {
+        return { ok: true, data: cached };
+      }
+      const romPath = typeof item.targetPath === 'string' ? item.targetPath : '';
+      if (!romPath || !path.isAbsolute(romPath)) return { ok: true, data: empty('ra', 'error') };
+      const data = await fetchRaAchievements({
+        username,
+        key: detailKeys.ra,
+        romPath,
+        knownGameId: typeof item.raGameId === 'number' ? item.raGameId : undefined,
+      });
+      if (data.status === 'ok' || data.status === 'no-achievements') {
+        persistAchievementCache(itemId, data);
+      }
+      return { ok: true, data };
+    }
+
+    return { ok: true, data: empty('steam', 'no-achievements') };
+  });
+
+  handleMain('nassau:open-manual', { ok: false }, async (_event, itemId?: unknown) => {
+    if (typeof itemId !== 'string' || !itemId) return { ok: false };
+    const state = currentState();
+    const item = stateItems(state).find((i) => i.id === itemId);
+    const manualPath = typeof item?.manualPath === 'string' ? item.manualPath : '';
+    if (
+      !manualPath ||
+      !path.isAbsolute(manualPath) ||
+      path.extname(manualPath).toLowerCase() !== '.pdf' ||
+      !statFile(manualPath)
+    ) {
+      return { ok: false };
+    }
+    openManualWindow(manualPath);
+    return { ok: true };
+  });
+
+  handleMain('nassau:manual-key', { ok: false }, async (_event, key?: unknown) => {
+    if (!manualWindow || manualWindow.isDestroyed()) return { ok: false };
+    if (key === 'close') {
+      manualWindow.close();
+      return { ok: true };
+    }
+    if (key !== 'PageDown' && key !== 'PageUp') return { ok: false };
+    manualWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
+    manualWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+    return { ok: true };
+  });
 
   /* --- TV Remote --- */
 
@@ -3438,6 +4154,57 @@ function registerIpcHandlers(): void {
     }
   });
 
+  // TV-mode IPTV shows only the selected language's channels; the
+  // language index is iptv-org's per-language playlist (stream
+  // URLs), cached like the catalog. The language argument is
+  // validated against the fixed UI-language allowlist — the URL
+  // is never renderer-controlled.
+  handleMain(
+    'nassau:fetch-iptv-language-playlist',
+    { ok: false },
+    async (_event, language: unknown) => {
+      const code =
+        typeof language === 'string'
+          ? IPTV_LANGUAGE_PLAYLIST_CODES[language]
+          : undefined;
+      if (!code) return { ok: false, error: 'Unknown language.' };
+      const cachePath = getIptvLanguageCachePath(code);
+      try {
+        const stat = fs.statSync(cachePath);
+        if (Date.now() - stat.mtimeMs < IPTV_CATALOG_MAX_AGE_MS) {
+          chmodPrivateFile(cachePath);
+          return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
+        }
+      } catch {
+        /* no cache yet — fetch below */
+      }
+      try {
+        const text = await fetchTextViaMain(
+          `https://iptv-org.github.io/iptv/languages/${code}.m3u`,
+          60000,
+          MAX_TEXT_RESPONSE_BYTES,
+          false,
+          false
+        );
+        if (!text.includes('#EXTM3U') && !text.includes('#EXTINF')) {
+          throw new Error('Language response was not a playlist');
+        }
+        writePrivateFileSync(cachePath, text);
+        return { ok: true, text };
+      } catch (error) {
+        if (fs.existsSync(cachePath)) {
+          try {
+            return { ok: true, text: fs.readFileSync(cachePath, 'utf-8') };
+          } catch {
+            /* fall through */
+          }
+        }
+        console.error('Language playlist fetch failed:', error);
+        return { ok: false, error: 'Could not download the language index.' };
+      }
+    }
+  );
+
   handleMain('nassau:fetch-playlist', { ok: false }, async (_event, rawUrl: unknown) => {
     // Playlists are fetched only when the user explicitly adds one, so
     // LAN addresses (home tuners, local servers) stay allowed here.
@@ -3701,11 +4468,23 @@ function registerIpcHandlers(): void {
           return saveHealthToDisk({});
         }
         case 'browser-cache': {
+          // The app shell session plus every web-bookmark
+          // partition: this button promises a logout, so bookmark
+          // logins (cookies, local storage, IndexedDB, HTTP auth)
+          // go too, along with any orphaned partitions.
           await session.defaultSession.clearCache();
-          await session.defaultSession.clearStorageData({
-            storages: ['cookies', 'cachestorage', 'serviceworkers', 'shadercache'],
-          });
-          return { ok: true };
+          await session.defaultSession.clearStorageData();
+          await session.defaultSession.clearAuthCache();
+          const livePartitions = stateBookmarks(currentState())
+            .map((b) => (typeof b.id === 'string' ? b.id : ''))
+            .filter(Boolean)
+            .map((id) => partitionForBookmark(id));
+          const wipedLive = await wipeWebPartitions(
+            livePartitions,
+            webSessionCleanupDeps()
+          );
+          const swept = await sweepOrphanWebPartitions();
+          return { ok: wipedLive && swept };
         }
         default:
           return { ok: false };
@@ -3776,6 +4555,11 @@ app.whenReady().then(async () => {
   // the taskbar/launcher icons are right from launch.
   const bootState = loadStateFromDisk();
   applyIconVariant((bootState?.display as StateRecord | undefined)?.iconVariant);
+  // Self-healing: wipe web partitions no live bookmark backs
+  // (leftovers from before delete-cleanup existed). Gated on a
+  // successful state load so a transient read failure can never
+  // wipe live logins.
+  if (bootState) void sweepOrphanWebPartitions();
   // TV Remote: restore pairings; start the server only if the user
   // left it enabled (off by default on fresh profiles).
   {
@@ -3801,6 +4585,8 @@ app.whenReady().then(async () => {
   }
   registerNetworkGuards();
   setCoverHostResolver(resolveHostAddresses);
+  setMetadataHostResolver(resolveHostAddresses);
+  setAchievementsHostResolver(resolveHostAddresses);
   registerMediaProtocol();
   registerIpcHandlers();
   await widevineReady;

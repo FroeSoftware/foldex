@@ -52,7 +52,8 @@ export interface RemotePublicState {
   muted: boolean;
   fullscreen: boolean;
   view: string;
-  /** Trackpad live (system mouse scope: TV mode, not handed off). */
+  /** Trackpad live (pointer scope: remote on — stays live during
+   * the game handoff, unlike system keys). */
   trackpad: boolean;
 }
 
@@ -659,9 +660,9 @@ export const REMOTE_PAGE_HTML = `<!doctype html>
     document.getElementById('playIcon').hidden = !!state.playing;
     document.getElementById('pauseIcon').hidden = !state.playing;
     document.getElementById('playBtn').setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
-    // The trackpad moves the system mouse, which is TV-mode only:
-    // outside TV mode the button is disabled and an open trackpad
-    // closes.
+    // The trackpad moves the system mouse whenever the remote is
+    // on (it stays live during games); with the remote off the
+    // button is disabled and an open trackpad closes.
     var tpBtn = document.getElementById('tpBtn');
     tpBtn.disabled = !state.trackpad;
     if (!state.trackpad) {

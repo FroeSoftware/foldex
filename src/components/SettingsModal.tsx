@@ -32,8 +32,11 @@ import {
   TrimColorOption,
   TrimSettings,
   TvRemoteStatus,
+  TvThemeInfo,
   VisualStyle,
 } from '../types';
+import { ThemePreview } from './ThemePreview';
+import { resolveTvTheme, tvThemeLayoutKeys } from '../utils/tvTheme';
 
 const ICON_VARIANT_ART: Record<IconVariant, { thumb: string; labelKey: string }> = {
   chrome: { thumb: iconChrome, labelKey: 'settings.iconChrome' },
@@ -70,6 +73,9 @@ interface SettingsModalProps {
   onTvRemoteRevoke: (deviceId: string) => void;
   /** Close Settings and open the top-bar remote popup (pairing). */
   onOpenRemotePopup: () => void;
+  /** Round-3 achievement-provider settings (mock storage). */
+  detailSettings?: import('../types').DetailSettings;
+  onUpdateDetailSettings: (patch: Partial<import('../types').DetailSettings>) => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -118,9 +124,111 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTvRemoteRefreshPairing,
   onTvRemoteRevoke,
   onOpenRemotePopup,
+  detailSettings,
+  onUpdateDetailSettings,
 }) => {
   const t = useT();
   const [clearedKind, setClearedKind] = useState<string | null>(null);
+
+  /* TV theme packs (Display section manager). */
+  const [tvThemes, setTvThemes] = useState<TvThemeInfo[]>([]);
+  /* Achievement API keys are write-only here: drafts go straight
+     to main's encrypted store; saved keys never come back. */
+  const [raKeyDraft, setRaKeyDraft] = useState('');
+  const [steamKeyDraft, setSteamKeyDraft] = useState('');
+  const saveDetailKey = async (
+    provider: 'ra' | 'steam',
+    value: string,
+    clear: (v: string) => void
+  ) => {
+    if (!value.trim()) return;
+    const res = await window.nassau?.setDetailKey(provider, value.trim());
+    clear('');
+    if (res?.ok) {
+      onUpdateDetailSettings({ raKeySet: res.raKeySet, steamKeySet: res.steamKeySet });
+    }
+  };
+  const [themeMessage, setThemeMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [themeBusy, setThemeBusy] = useState(false);
+  const activeTvTheme = resolveTvTheme(tvThemes, display.tvThemeId);
+  const loadTvThemes = React.useCallback(async () => {
+    const list = await window.nassau?.themesList().catch(() => null);
+    if (Array.isArray(list)) setTvThemes(list);
+  }, []);
+  React.useEffect(() => {
+    if (open) void loadTvThemes();
+  }, [open, loadTvThemes]);
+  const handleThemeImport = async () => {
+    setThemeBusy(true);
+    try {
+      const res = await window.nassau?.themesImportFile();
+      if (!res || res.canceled) return;
+      if (res.ok) {
+        setThemeMessage({
+          text: t('tvThemes.imported', { name: res.name ?? res.themeId ?? '' }),
+          error: false,
+        });
+        await loadTvThemes();
+      } else {
+        setThemeMessage({
+          text: `${t('tvThemes.importError')}${res.reason ? ` ${res.reason}` : ''}`,
+          error: true,
+        });
+      }
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+  const handleThemeScan = async () => {
+    setThemeBusy(true);
+    try {
+      const results = await window.nassau?.themesScanFolder();
+      if (!results || results.length === 0) return; // dialog canceled
+      const added = results.filter((r) => r.ok);
+      const failed = results.filter((r) => !r.ok);
+      const lines = [
+        t('tvThemes.scanResult', { added: added.length, failed: failed.length }),
+        ...added.map((r) => t('tvThemes.imported', { name: r.name ?? r.file })),
+        ...failed.map((r) => `${r.file}: ${r.reason ?? t('tvThemes.importError')}`),
+      ];
+      setThemeMessage({ text: lines.join('\n'), error: added.length === 0 });
+      await loadTvThemes();
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+  const handleThemeOpenFolder = async () => {
+    setThemeBusy(true);
+    try {
+      const res = await window.nassau?.themesOpenFolder();
+      if (!res?.ok) {
+        setThemeMessage({
+          text: `${t('tvThemes.openFolderError')}${res?.reason ? ` ${res.reason}` : ''}`,
+          error: true,
+        });
+      }
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+  const handleThemeRemove = async (theme: TvThemeInfo) => {
+    setThemeBusy(true);
+    try {
+      const res = await window.nassau?.themesRemove(theme.id);
+      if (res?.ok) {
+        setThemeMessage({ text: t('tvThemes.removed', { name: theme.name }), error: false });
+        if (display.tvThemeId === theme.id) onUpdateDisplay({ tvThemeId: 'default' });
+        await loadTvThemes();
+      } else {
+        setThemeMessage({
+          text: `${t('tvThemes.importError')}${res?.reason ? ` ${res.reason}` : ''}`,
+          error: true,
+        });
+      }
+    } finally {
+      setThemeBusy(false);
+    }
+  };
   const handleClearData = async (
     kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
   ) => {
@@ -702,6 +810,156 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   ))}
                 </div>
+                <div className="pref-group-label">{t('settings.tvThemes')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.tvThemes')}</div>
+                      <div className="pref-desc">{t('tvThemes.desc')}</div>
+                    </div>
+                    <div className="theme-pack-actions">
+                      <button
+                        type="button"
+                        className="ubuntu-btn primary"
+                        disabled={themeBusy}
+                        onClick={() => void handleThemeImport()}
+                      >
+                        <Upload size={14} />
+                        <span>{t('tvThemes.add')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ubuntu-btn"
+                        disabled={themeBusy}
+                        onClick={() => void handleThemeScan()}
+                      >
+                        <span>{t('tvThemes.scan')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ubuntu-btn"
+                        disabled={themeBusy}
+                        onClick={() => void handleThemeOpenFolder()}
+                      >
+                        <span>{t('tvThemes.openFolder')}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {themeMessage && (
+                    <div
+                      className={`theme-pack-message ${themeMessage.error ? 'is-error' : ''}`}
+                      role="status"
+                    >
+                      {themeMessage.text}
+                    </div>
+                  )}
+                  <div className="theme-pack-grid">
+                    {(tvThemes.length > 0 ? tvThemes : [activeTvTheme]).map((theme) => {
+                      const isActive = theme.id === activeTvTheme.id;
+                      return (
+                        <div
+                          key={theme.id}
+                          className={`theme-pack-card ${isActive ? 'is-active' : ''}`}
+                        >
+                          <ThemePreview theme={theme} />
+                          <div className="theme-pack-name-row">
+                            <span className="theme-pack-name">{theme.name}</span>
+                            {isActive && (
+                              <span className="theme-pack-active-badge">
+                                {t('tvThemes.active')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="theme-pack-author">
+                            {theme.builtin
+                              ? t('tvThemes.builtin')
+                              : t('tvThemes.byAuthor', { author: theme.author })}
+                          </div>
+                          <div className="theme-pack-layout">
+                            {tvThemeLayoutKeys(theme)
+                              .map((key) => t(key))
+                              .join(' · ')}
+                          </div>
+                          <div className="theme-pack-buttons">
+                            <button
+                              type="button"
+                              className="ubuntu-btn primary"
+                              disabled={isActive || themeBusy}
+                              onClick={() => onUpdateDisplay({ tvThemeId: theme.id })}
+                            >
+                              {t('tvThemes.apply')}
+                            </button>
+                            {!theme.builtin && (
+                              <button
+                                type="button"
+                                className="ubuntu-btn danger"
+                                disabled={themeBusy}
+                                onClick={() => void handleThemeRemove(theme)}
+                              >
+                                {t('tvThemes.remove')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="pref-group-label">{t('settings.detailProviders')}</div>
+                <div className="pref-card">
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.detailProviders')}</div>
+                      <div className="pref-desc">{t('settings.detailProvidersDesc')}</div>
+                    </div>
+                  </div>
+                  <div className="pref-row">
+                    <div className="pref-title">{t('settings.raUsername')}</div>
+                    <input
+                      type="text"
+                      className="ubuntu-input"
+                      value={detailSettings?.raUsername ?? ''}
+                      autoComplete="off"
+                      onChange={(e) => onUpdateDetailSettings({ raUsername: e.target.value })}
+                    />
+                  </div>
+                  <div className="pref-row">
+                    <div className="pref-title">{t('settings.raApiKey')}</div>
+                    <input
+                      type="password"
+                      className="ubuntu-input"
+                      value={raKeyDraft}
+                      placeholder={detailSettings?.raKeySet ? t('settings.apiKeySaved') : ''}
+                      autoComplete="off"
+                      onChange={(e) => setRaKeyDraft(e.target.value)}
+                      onBlur={() => void saveDetailKey('ra', raKeyDraft, setRaKeyDraft)}
+                    />
+                  </div>
+                  <div className="pref-row">
+                    <div className="pref-title">{t('settings.steamApiKey')}</div>
+                    <input
+                      type="password"
+                      className="ubuntu-input"
+                      value={steamKeyDraft}
+                      placeholder={detailSettings?.steamKeySet ? t('settings.apiKeySaved') : ''}
+                      autoComplete="off"
+                      onChange={(e) => setSteamKeyDraft(e.target.value)}
+                      onBlur={() => void saveDetailKey('steam', steamKeyDraft, setSteamKeyDraft)}
+                    />
+                  </div>
+                  <div className="pref-row">
+                    <div className="pref-title">{t('settings.steamId')}</div>
+                    <input
+                      type="text"
+                      className="ubuntu-input"
+                      value={detailSettings?.steamId ?? ''}
+                      placeholder={t('settings.steamIdAuto')}
+                      autoComplete="off"
+                      onChange={(e) => onUpdateDetailSettings({ steamId: e.target.value })}
+                    />
+                  </div>
+                </div>
+
               </>
             )}
 
