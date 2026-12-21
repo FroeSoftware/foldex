@@ -153,16 +153,35 @@ function validManifest(overrides = {}) {
   };
 }
 
-const PNG_BYTES = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  Buffer.from('fake-png-body'),
-]);
-const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
-const WEBP_BYTES = Buffer.concat([
-  Buffer.from('RIFF', 'ascii'),
-  Buffer.from([0x10, 0x00, 0x00, 0x00]),
-  Buffer.from('WEBP', 'ascii'),
-]);
+/* Structurally valid headers (magic + parseable dimensions): theme
+   images must pass the dimension/structure check, not just sniff. */
+const PNG_BYTES = (() => {
+  const buf = Buffer.alloc(33);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(600, 16);
+  buf.writeUInt32BE(900, 20);
+  return Buffer.concat([buf, Buffer.from('fake-png-body')]);
+})();
+const JPEG_BYTES = (() => {
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+  const sof = Buffer.alloc(11);
+  sof.set([0xff, 0xc0, 0x00, 0x0b, 0x08], 0);
+  sof.writeUInt16BE(1080, 5);
+  sof.writeUInt16BE(1920, 7);
+  sof[9] = 1;
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof]);
+})();
+const WEBP_BYTES = (() => {
+  const buf = Buffer.alloc(30);
+  buf.write('RIFF', 0, 'ascii');
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8X', 12, 'ascii');
+  buf[24] = 799 & 0xff; buf[25] = (799 >> 8) & 0xff; buf[26] = 0;
+  buf[27] = 599 & 0xff; buf[28] = (599 >> 8) & 0xff; buf[29] = 0;
+  return buf;
+})();
 
 /* --- manifest validation --- */
 
@@ -458,6 +477,22 @@ await check('CRC-corrupt pack entry is rejected (L-7/PoC 13)', async () => {
   const res = await parseThemePack(pack);
   assert.equal(res.ok, false);
   assert.match(res.reason, /could not be read/);
+});
+
+await check('truncated PNG with valid magic is rejected (L-7/PoC 13)', async () => {
+  const manifest = validManifest();
+  manifest.tokens.background = { kind: 'image', imageAsset: 'bg.png', dim: 0 };
+  const truncated = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64, 0),
+  ]);
+  const pack = writePack('truncated-png.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+    { name: 'bg.png', data: truncated },
+  ]);
+  const res = await parseThemePack(pack);
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /corrupt/);
 });
 
 await check('high-ratio theme entry is rejected like ROM bombs (L-7/PoC 05)', async () => {

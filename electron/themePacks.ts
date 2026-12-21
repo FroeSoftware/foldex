@@ -13,6 +13,7 @@ import {
   zipEntryRatioExceeded,
   ZipError,
 } from './zipRom';
+import { dimensionsWithinCaps, parseImageDimensions } from './webCover';
 
 /**
  * TV theme packs (.nassautheme): token-only themes for the TV (10-foot) UI.
@@ -789,6 +790,13 @@ async function readPackImage(
   }
   const type = sniffImageType(buffer);
   if (!type) return { error: `Theme ${label} image is not a JPEG, PNG, or WebP image.` };
+  // Structural check beyond magic bytes (L-7/PoC 13): the header
+  // dimensions must parse and fit the image caps, so truncated or
+  // CRC-corrupt images are rejected instead of stored broken.
+  const dims = parseImageDimensions(buffer);
+  if (!dims || dims.type !== type || !dimensionsWithinCaps(dims)) {
+    return { error: `Theme ${label} image is corrupt or its dimensions are too large.` };
+  }
   return { buffer, type, dataUrl: `data:${IMAGE_MIME[type]};base64,${buffer.toString('base64')}` };
 }
 
@@ -1131,6 +1139,8 @@ function readStoredImage(dir: string, fileName: string | undefined): string | un
     if (!buffer) return undefined;
     const type = sniffImageType(buffer);
     if (!type) return undefined;
+    const dims = parseImageDimensions(buffer);
+    if (!dims || dims.type !== type || !dimensionsWithinCaps(dims)) return undefined;
     return `data:${IMAGE_MIME[type]};base64,${buffer.toString('base64')}`;
   } catch {
     return undefined;
