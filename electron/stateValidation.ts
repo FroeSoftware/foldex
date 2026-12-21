@@ -1,5 +1,11 @@
 import * as path from 'node:path';
-import { cleanDisplayText, isPathWithinDir, parseHttpUrl, stripBidiControls } from './security';
+import {
+  cleanDisplayText,
+  isPathWithinDir,
+  parseHttpUrl,
+  stripBidiControls,
+  urlHostIsPrivateOrLocal,
+} from './security';
 import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 import { validateItemMetadata, validateProtonDbInfo } from './metadataParse';
 import { validateAchievementData } from './achievementsParse';
@@ -213,7 +219,13 @@ function validateItem(raw: unknown): Json | null {
   if (streamUrl) item.streamUrl = streamUrl;
   const logoUrl = str(raw.logoUrl, 8192);
   if (logoUrl && (parseHttpUrl(logoUrl) || logoUrl.startsWith('data:image/'))) {
-    item.logoUrl = logoUrl;
+    // Catalog channels never carry private-host logos (B9): the M3U
+    // parser drops them, and crafted state gets the same rule here.
+    const catalogPrivateLogo =
+      raw.channelOrigin !== 'user' &&
+      !logoUrl.startsWith('data:image/') &&
+      urlHostIsPrivateOrLocal(logoUrl);
+    if (!catalogPrivateLogo) item.logoUrl = logoUrl;
   }
   const countryCode = str(raw.countryCode, 8);
   if (countryCode) item.countryCode = countryCode.toUpperCase();

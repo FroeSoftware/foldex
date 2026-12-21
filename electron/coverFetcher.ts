@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { app, net } from 'electron';
 import {
+  createPinnedFetchWithFallback,
   ensurePrivateDir,
   fetchWithRedirectValidation,
   MAX_IMAGE_RESPONSE_BYTES,
@@ -40,10 +41,21 @@ const netFetch = (
   init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
 ) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
 
+/**
+ * DNS-pinned fetch (audit B2): connects to a validated address so the
+ * connect-time resolution cannot diverge from the checked one.
+ * Transport failures fall back to net.fetch; private-host rejections
+ * never do.
+ */
+const pinnedFetch = createPinnedFetchWithFallback(
+  (hostname) => (hostResolver ? hostResolver(hostname) : Promise.resolve([])),
+  netFetch
+);
+
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': userAgent() },
@@ -78,7 +90,7 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
     }
 
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       imageUrl,
       {
         headers: { 'User-Agent': userAgent() },
@@ -143,7 +155,7 @@ export async function fetchPageHtml(
 ): Promise<{ html: string; finalUrl: string } | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': userAgent(), Accept: 'text/html,application/xhtml+xml' },
@@ -181,7 +193,7 @@ export async function downloadImageBytes(imageUrl: string): Promise<Buffer | nul
       return null;
     }
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       imageUrl,
       {
         headers: { 'User-Agent': userAgent() },

@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import {
   cleanDisplayText,
+  createPinnedFetch,
   fetchWithRedirectValidation,
   formatArgvForDialog,
   isAllowedMediaPath,
@@ -41,6 +42,7 @@ import {
   isSafeLogoUrl,
   isStreamUrlAllowed,
   sanitizeLogoUrl,
+  sanitizeLogoUrlForOrigin,
 } from '../src/utils/urlSafety.ts';
 import { parseM3u } from '../src/utils/m3u.ts';
 import { MAX_PROBES_PER_HOST } from '../src/utils/iptvEngine.ts';
@@ -638,6 +640,71 @@ await check('zip entry-count cap rejects directory floods', () => {
   eocd.writeUInt32LE(offset, 16);
   fs.writeFileSync(zipPath, Buffer.concat([...chunks, cd, eocd]));
   assert.throws(() => listZipEntries(zipPath), /too many files/);
+});
+
+await check('pinned fetch connects to the validated address only (B2)', async () => {
+  const http = await import('node:http');
+  let seenHost = '';
+  const server = http.createServer((req, res) => {
+    seenHost = req.headers.host ?? '';
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('pinned-ok');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    // Resolver maps the name to loopback: default validator must refuse.
+    const strict = createPinnedFetch(async () => ['127.0.0.1']);
+    await assert.rejects(
+      () => strict(`http://rebind.example:${port}/x`),
+      /private or local/
+    );
+    // Mixed answers (one public, one LAN) refuse too.
+    const mixed = createPinnedFetch(async () => ['93.184.216.34', '10.0.0.9']);
+    await assert.rejects(
+      () => mixed(`http://rebind.example:${port}/x`),
+      /private or local/
+    );
+    // Mechanics: with a permissive validator the connection lands on
+    // the pinned address while Host keeps the original hostname.
+    const permissive = createPinnedFetch(async () => ['127.0.0.1'], () => false);
+    const res = await permissive(`http://pinned.example:${port}/x`);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'pinned-ok');
+    assert.equal(seenHost, `pinned.example:${port}`);
+    // IP-literal private hosts refuse without any resolution.
+    await assert.rejects(
+      () => strict(`http://[::ffff:7f00:1]:${port}/x`),
+      /private or local/
+    );
+  } finally {
+    server.close();
+  }
+});
+
+await check('catalog logos cannot point at private hosts (B9)', () => {
+  assert.equal(sanitizeLogoUrlForOrigin('http://10.0.0.9/logo.png', false), undefined);
+  assert.equal(sanitizeLogoUrlForOrigin('http://10.0.0.9/logo.png', true), 'http://10.0.0.9/logo.png');
+  assert.equal(sanitizeLogoUrlForOrigin('http://[::ffff:7f00:1]/logo.png', false), undefined);
+  assert.equal(sanitizeLogoUrlForOrigin('https://img.example/logo.png', false), 'https://img.example/logo.png');
+  const validated = validateState({
+    tabs: [{ id: 't1', name: 'TV', kind: 'iptv' }],
+    items: [
+      {
+        id: 'c1', tabId: 't1', title: 'Cat', sourceType: 'channel',
+        streamUrl: 'https://streams.example/x.m3u8', logoUrl: 'http://192.168.1.9/l.png',
+        channelOrigin: 'catalog',
+      },
+      {
+        id: 'c2', tabId: 't1', title: 'User', sourceType: 'channel',
+        streamUrl: 'http://192.168.1.9/x.m3u8', logoUrl: 'http://192.168.1.9/l.png',
+        channelOrigin: 'user',
+      },
+    ],
+  });
+  const byId = Object.fromEntries(validated.items.map((i) => [i.id, i]));
+  assert.equal(byId.c1.logoUrl, undefined);
+  assert.equal(byId.c2.logoUrl, 'http://192.168.1.9/l.png');
 });
 
 await check('renderer stream policy mirror', () => {

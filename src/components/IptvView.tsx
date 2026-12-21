@@ -22,7 +22,7 @@ import {
 } from '../utils/m3u';
 import { attachStream } from '../utils/iptvEngine';
 import { SnapshotEntry, useChannelSnapshots } from '../hooks/useChannelSnapshots';
-import { sanitizeLogoUrl } from '../utils/urlSafety';
+import { sanitizeLogoUrlForOrigin } from '../utils/urlSafety';
 import { useT } from '../i18n';
 
 interface IptvViewProps {
@@ -703,7 +703,10 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
     .join(' • ');
   // Defense in depth for state files written before logo validation:
   // only http(s)/data:image logos ever render.
-  const safeLogoUrl = sanitizeLogoUrl(channel.logoUrl);
+  const safeLogoUrl = sanitizeLogoUrlForOrigin(
+    channel.logoUrl,
+    channel.channelOrigin === 'user'
+  );
 
   return (
     <div

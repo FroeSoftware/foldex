@@ -202,6 +202,23 @@ export function sanitizeLogoUrl(rawUrl: string | undefined): string | undefined 
   return isSafeLogoUrl(url) ? url : undefined;
 }
 
+/**
+ * Render-time logo policy (audit B9): a catalog channel's logo must
+ * not point at a private/LAN host even if crafted state says so —
+ * the M3U parser drops those at parse time, and render re-checks so
+ * state written by anything else gets the same rule. User channels
+ * may use LAN logos (their tuner serves them).
+ */
+export function sanitizeLogoUrlForOrigin(
+  rawUrl: string | undefined,
+  allowPrivateHosts: boolean
+): string | undefined {
+  const url = sanitizeLogoUrl(rawUrl);
+  if (!url) return undefined;
+  if (!allowPrivateHosts && urlHostIsPrivateOrLocal(url)) return undefined;
+  return url;
+}
+
 const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
 /** Strip bidi/format controls that can spoof names in lists and dialogs. */

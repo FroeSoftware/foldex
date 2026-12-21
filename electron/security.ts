@@ -1,5 +1,8 @@
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import * as path from 'node:path';
+import { Readable } from 'node:stream';
 
 /**
  * Security helpers for the main process: media-protocol allowlisting,
@@ -454,6 +457,119 @@ type FetchLike = (
 ) => Promise<Response>;
 
 /**
+ * A fetch that pins DNS (audit B2): resolve the hostname, validate
+ * every returned address, then connect directly to a validated
+ * address (original hostname preserved in Host + TLS SNI) — the
+ * connect-time resolution cannot diverge from the checked one,
+ * closing the check-then-connect TOCTOU that Chromium's
+ * re-resolution leaves open. Redirects are not followed (the
+ * redirect-validating wrapper re-pins per hop). Used for main-process
+ * fetches of attacker-influenced hosts; renderer/media loads cannot
+ * pin and remain best-effort via the session guard.
+ */
+export function createPinnedFetch(
+  resolveHost: HostResolver,
+  isBlockedAddress: (addr: string) => boolean = isLanOrLoopbackAddress
+): FetchLike {
+  return async (rawUrl, init = {}) => {
+    const parsed = parseHttpUrl(rawUrl);
+    if (!parsed) throw new Error('Only http(s) URLs can be fetched.');
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+    const isLiteral = parseIpv4(hostname) !== null || hostname.includes(':');
+    let pinned: { address: string; family: number } | null = null;
+    if (!isLiteral) {
+      const addresses = await resolveHost(hostname);
+      if (addresses.length === 0) throw new Error('That hostname could not be resolved.');
+      if (addresses.some((addr) => isBlockedAddress(addr))) {
+        throw new Error('That hostname resolves to a private or local network address.');
+      }
+      const first = addresses[0];
+      pinned = { address: first, family: first.includes(':') ? 6 : 4 };
+    } else if (isBlockedAddress(hostname)) {
+      throw new Error('That address points at a private or local network host.');
+    }
+    const isHttps = parsed.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    // Connect straight to the validated address; the original
+    // hostname rides in the Host header and TLS SNI/certificate
+    // validation, so the connection cannot be rebound between the
+    // check and the connect.
+    const connectHost = pinned ? pinned.address : hostname;
+    const headers: Record<string, string> = { ...(init.headers ?? {}) };
+    if (pinned && !Object.keys(headers).some((k) => k.toLowerCase() === 'host')) {
+      headers.Host = parsed.host;
+    }
+    return new Promise<Response>((resolve, reject) => {
+      const req = transport.request(
+        {
+          protocol: parsed.protocol,
+          hostname: connectHost,
+          port: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: init.method ?? 'GET',
+          headers,
+          servername: isHttps ? hostname : undefined,
+          rejectUnauthorized: true,
+        },
+        (res) => {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) {
+              for (const v of value) headers.append(key, v);
+            } else if (typeof value === 'string') {
+              headers.set(key, value);
+            }
+          }
+          resolve(
+            new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
+              status: res.statusCode ?? 502,
+              headers,
+            })
+          );
+        }
+      );
+      req.on('error', reject);
+      if (init.signal) {
+        if (init.signal.aborted) {
+          req.destroy(new Error('Aborted'));
+          return;
+        }
+        init.signal.addEventListener('abort', () => req.destroy(new Error('Aborted')), {
+          once: true,
+        });
+      }
+      req.end();
+    });
+  };
+}
+
+/**
+ * Pinned fetch with a transport fallback: validation rejections
+ * (private/resolved-private hosts) never fall back — they are the
+ * security decision. Pure transport failures (proxy-only networks
+ * where Node's direct connection cannot work, resolver outages) fall
+ * back to the supplied fetch (Electron net.fetch), whose hops the
+ * redirect wrapper still validates; the residual TOCTOU then matches
+ * the pre-pinning posture instead of breaking fetches outright.
+ */
+export function createPinnedFetchWithFallback(
+  resolveHost: HostResolver,
+  fallback: FetchLike
+): FetchLike {
+  const pinned = createPinnedFetch(resolveHost);
+  return async (url, init) => {
+    try {
+      return await pinned(url, init);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/private or local/.test(message)) throw error;
+      if (init?.signal?.aborted) throw error;
+      return fallback(url, init);
+    }
+  };
+}
+
+/**
  * Fetch following redirects manually, validating every hop. Electron's
  * net.fetch historically followed redirects into file:// and LAN targets
  * (CVE-2026-70605); validating per hop closes that class regardless of
@@ -470,7 +586,16 @@ export async function fetchWithRedirectValidation(
   let current = (await validateFetchHop(rawUrl, policy, resolveHost)).toString();
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const res = await fetchFn(current, { ...init, redirect: 'manual' });
-    if (!REDIRECT_STATUSES.has(res.status)) return res;
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      // Pinned-fetch Responses carry no URL; expose the final hop so
+      // callers resolving relative candidates keep working.
+      try {
+        Object.defineProperty(res, 'url', { value: current });
+      } catch {
+        /* platform Response may seal it; callers fall back */
+      }
+      return res;
+    }
     const location = res.headers.get('location');
     try {
       await res.body?.cancel();

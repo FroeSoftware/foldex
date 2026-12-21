@@ -53,6 +53,7 @@ import {
   canonicalPath,
   chmodPrivateFile,
   cleanDisplayText,
+  createPinnedFetchWithFallback,
   formatArgvForDialog,
   ensurePrivateDir,
   fetchWithRedirectValidation,
@@ -300,7 +301,16 @@ async function fetchTextViaMain(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchWithRedirectValidation(
-      (u, init) => net.fetch(u, { ...init, credentials: 'omit' } as Parameters<typeof net.fetch>[1]),
+      // DNS-pinned transport for public-host fetches (audit B2): the
+      // connect uses a validated address, so Chromium's re-resolution
+      // cannot diverge. LAN-allowed fetches (user playlists) keep
+      // net.fetch — pinning would reject their private hosts.
+      allowPrivateHosts
+        ? (u, init) => net.fetch(u, { ...init, credentials: 'omit' } as Parameters<typeof net.fetch>[1])
+        : createPinnedFetchWithFallback(
+            resolveHostAddresses,
+            (u, init) => net.fetch(u, { ...init, credentials: 'omit' } as Parameters<typeof net.fetch>[1])
+          ),
       url,
       { signal: controller.signal },
       { allowPrivateHosts, checkDns },
@@ -324,18 +334,24 @@ const resolveHostAddresses: HostResolver = async (hostname) => {
 };
 
 /**
- * Hosts belonging to user-added channels/playlists. Catalog traffic
- * must stay on public hosts; these hosts may be on the LAN.
+ * Origins (scheme://host:port) belonging to user-added
+ * channels/playlists. Catalog traffic must stay on public hosts;
+ * these origins may be on the LAN. Keyed by origin, not hostname
+ * (audit B9): trusting one port of a LAN host must not allowlist
+ * every service on it.
  */
-const userStreamHosts = new Set<string>();
+const userStreamOrigins = new Set<string>();
 
 function registerUserStreamHost(rawUrl: unknown): void {
   const parsed = parseHttpUrl(rawUrl);
-  if (parsed) userStreamHosts.add(parsed.hostname.toLowerCase());
+  if (parsed) userStreamOrigins.add(parsed.origin);
 }
 
 const dnsVerdictCache = new Map<string, { at: number; resolvesPrivate: boolean }>();
-const DNS_CACHE_MS = 5 * 60 * 1000;
+// Short verdict lifetime (audit B2): a 5-minute cache widens the
+// rebinding window for renderer traffic; 30s bounds it while still
+// absorbing segment-request bursts.
+const DNS_CACHE_MS = 30 * 1000;
 
 async function hostResolvesPrivate(hostname: string): Promise<boolean> {
   const cached = dnsVerdictCache.get(hostname);
@@ -382,7 +398,7 @@ function registerNetworkGuards(): void {
             }
           }
           const hostname = parsed.hostname.toLowerCase();
-          if (userStreamHosts.has(hostname)) {
+          if (userStreamOrigins.has(parsed.origin)) {
             callback({ cancel: false });
             return;
           }
@@ -1460,7 +1476,7 @@ function stateItems(state: StateRecord | null): StateRecord[] {
 }
 
 function rebuildUserStreamHosts(state: StateRecord | null): void {
-  userStreamHosts.clear();
+  userStreamOrigins.clear();
   for (const item of stateItems(state)) {
     if (item.sourceType !== 'channel' || item.channelOrigin !== 'user') continue;
     registerUserStreamHost(item.streamUrl);

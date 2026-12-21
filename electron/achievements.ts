@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { app, net } from 'electron';
 import {
+  createPinnedFetchWithFallback,
   ensurePrivateDir,
   fetchWithRedirectValidation,
   MAX_JSON_RESPONSE_BYTES,
@@ -56,6 +57,12 @@ const netFetch = (
   init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
 ) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
 
+/** DNS-pinned fetch (audit B2); see coverFetcher for the fallback rules. */
+const pinnedFetch = createPinnedFetchWithFallback(
+  (hostname) => (hostResolver ? hostResolver(hostname) : Promise.resolve([])),
+  netFetch
+);
+
 /* Serialized request queue: one provider request at a time. */
 let queueTail: Promise<unknown> = Promise.resolve();
 function serialized<T>(job: () => Promise<T>): Promise<T> {
@@ -66,7 +73,7 @@ function serialized<T>(job: () => Promise<T>): Promise<T> {
 
 async function fetchJsonOnce(url: string): Promise<{ status: number; body: unknown | null }> {
   const res = await fetchWithRedirectValidation(
-    netFetch,
+    pinnedFetch,
     url,
     {
       headers: { 'User-Agent': `Nassau/${app.getVersion()} (+https://github.com/FroeSoftware/nassau)` },

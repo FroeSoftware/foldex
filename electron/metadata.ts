@@ -1,6 +1,7 @@
 import { app, net } from 'electron';
 import * as path from 'node:path';
 import {
+  createPinnedFetchWithFallback,
   fetchWithRedirectValidation,
   MAX_IMAGE_RESPONSE_BYTES,
   MAX_JSON_RESPONSE_BYTES,
@@ -47,10 +48,16 @@ const netFetch = (
   init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
 ) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
 
+/** DNS-pinned fetch (audit B2); see coverFetcher for the fallback rules. */
+const pinnedFetch = createPinnedFetchWithFallback(
+  (hostname) => (hostResolver ? hostResolver(hostname) : Promise.resolve([])),
+  netFetch
+);
+
 async function fetchJson(url: string): Promise<unknown | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': `Nassau/${app.getVersion()} (+https://github.com/FroeSoftware/nassau)` },
@@ -78,7 +85,7 @@ async function cacheArtImage(url: string | undefined, appId: string, kind: 'fana
   if (!url) return undefined;
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': `Nassau/${app.getVersion()} (+https://github.com/FroeSoftware/nassau)` },

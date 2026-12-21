@@ -76,7 +76,7 @@ import { WebView } from '../WebView';
 import { ConnectedGamepadInfo, GAMEPAD_LEGEND } from '../../utils/gamepad';
 import { channelMatchesTvLanguage } from '../../utils/m3u';
 import { attachStream } from '../../utils/iptvEngine';
-import { sanitizeLogoUrl } from '../../utils/urlSafety';
+import { sanitizeLogoUrlForOrigin } from '../../utils/urlSafety';
 import { SnapshotEntry, useChannelSnapshots } from '../../hooks/useChannelSnapshots';
 import { TvDetail } from './TvDetail';
 import {
@@ -2990,7 +2990,7 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
   const t = useT();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [previewLive, setPreviewLive] = useState(false);
-  const logoUrl = sanitizeLogoUrl(item.logoUrl);
+  const logoUrl = sanitizeLogoUrlForOrigin(item.logoUrl, item.channelOrigin === 'user');
   const showSnapshot = Boolean(snapshot?.dataUrl);
   const previewActive = previewing && Boolean(item.streamUrl);
 
