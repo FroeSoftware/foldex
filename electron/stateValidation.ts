@@ -73,6 +73,19 @@ function boolOrUndefined(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+/**
+ * Desktop color settings are #rrggbb hex, same shape theme tokens
+ * require (audit A15). Anything else falls back to the default, so
+ * a crafted state cannot smuggle arbitrary CSS values into style
+ * bindings. The accent additionally allows the 'chroma' sentinel
+ * (animated accent), handled at its call site.
+ */
+function hexColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value
+    : fallback;
+}
+
 function absPath(value: unknown): string | undefined {
   const s = str(value, 4096);
   if (!s) return undefined;
@@ -347,11 +360,11 @@ function validateDisplay(raw: unknown): Json {
   const out: Json = {
     baseMode: d.baseMode === 'light' ? 'light' : 'dark',
     visualStyle: d.visualStyle === 'chroma' ? 'chroma' : 'ubuntu-default',
-    accentColor: str(d.accentColor, 32) ?? '#e95420',
+    accentColor: d.accentColor === 'chroma' ? 'chroma' : hexColor(d.accentColor, '#e95420'),
     backgroundType: ['none', 'solid', 'image', 'live'].includes(d.backgroundType as string)
       ? d.backgroundType
       : 'none',
-    backgroundColor: str(d.backgroundColor, 32) ?? '#1a1a1a',
+    backgroundColor: hexColor(d.backgroundColor, '#1a1a1a'),
     backgroundPath:
       typeof d.backgroundPath === 'string' &&
       IMAGE_EXTS.has(path.extname(d.backgroundPath).toLowerCase())
@@ -467,7 +480,7 @@ function validateTrim(raw: unknown): Json {
   ];
   return {
     colorOption: options.includes(t.colorOption as string) ? t.colorOption : 'chroma',
-    customColor: str(t.customColor, 32) ?? '#e95420',
+    customColor: hexColor(t.customColor, '#e95420'),
     windowShadow: t.windowShadow !== false,
     sidebarSpacer: t.sidebarSpacer !== false,
     buttonTrim: t.buttonTrim !== false,

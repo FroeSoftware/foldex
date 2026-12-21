@@ -745,4 +745,35 @@ check('persisted achievement icons are local paths only', () => {
   assert.equal(clean.rows[1].iconUrl, '/home/user/.config/nassau/cover-cache/def456.png');
 });
 
+/* --- A15: desktop color hex validation --- */
+
+check('state validation hex-validates desktop colors', () => {
+  const good = validateState({
+    ...baseState({}),
+    display: { accentColor: 'chroma', backgroundColor: '#102420' },
+    trim: { customColor: '#38BDF8' },
+  });
+  assert.equal(good.display.accentColor, 'chroma');
+  assert.equal(good.display.backgroundColor, '#102420');
+  assert.equal(good.trim.customColor, '#38BDF8');
+  const out = validateState({
+    ...baseState({}),
+    display: {
+      accentColor: 'red; background: url(https://evil.example/x)',
+      backgroundColor: 'rgb(1,2,3)',
+    },
+    trim: { customColor: '#fff' },
+  });
+  assert.equal(out.display.accentColor, '#e95420');
+  assert.equal(out.display.backgroundColor, '#1a1a1a');
+  assert.equal(out.trim.customColor, '#e95420');
+  const hex = validateState({
+    ...baseState({}),
+    display: { accentColor: '#8b5cf6' },
+    trim: { customColor: '#38bdf8' },
+  });
+  assert.equal(hex.display.accentColor, '#8b5cf6');
+  assert.equal(hex.trim.customColor, '#38bdf8');
+});
+
 console.log(`\n${passed} detail checks passed`);
