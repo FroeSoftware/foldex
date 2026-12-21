@@ -113,6 +113,107 @@ export function selectSteamGameGroups(
   return [...byPgid.entries()].map(([pgid, pids]) => ({ pgid, pids }));
 }
 
+/** True when a cmdline carries the exact file path as an argument. */
+export function cmdlineHasFileArg(cmdline: string, filePath: string): boolean {
+  if (!filePath) return false;
+  let idx = cmdline.indexOf(filePath);
+  while (idx >= 0) {
+    const before = idx === 0 ? ' ' : cmdline[idx - 1];
+    const afterIdx = idx + filePath.length;
+    const after = afterIdx >= cmdline.length ? ' ' : cmdline[afterIdx];
+    if (before === ' ' && after === ' ') return true;
+    idx = cmdline.indexOf(filePath, idx + 1);
+  }
+  return false;
+}
+
+/**
+ * Pick the processes playing a media file Nassau launched: a
+ * cmdline carrying the exact launched path. Pid-level, not
+ * group-level: players started through the system handler
+ * (gio/xdg-open) share Nassau's own process group, so signaling
+ * the group would kill Nassau itself. Nassau's own pid is never
+ * selected; its cmdline never carries a media path anyway.
+ */
+export function selectMediaProcesses(
+  entries: ProcEntry[],
+  filePath: string,
+  ownPid: number
+): number[] {
+  const pids: number[] = [];
+  for (const entry of entries) {
+    if (entry.pid === ownPid || entry.pid <= 1) continue;
+    if (!cmdlineHasFileArg(entry.cmdline, filePath)) continue;
+    pids.push(entry.pid);
+  }
+  return pids;
+}
+
+/** Scan /proc for the processes playing a launched media file. */
+export function findMediaProcesses(
+  filePath: string,
+  ownPid: number,
+  procRoot = '/proc'
+): number[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(procRoot);
+  } catch {
+    return [];
+  }
+  const entries: ProcEntry[] = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    const entry = readProcEntry(Number(name), procRoot);
+    if (entry) entries.push(entry);
+  }
+  return selectMediaProcesses(entries, filePath, ownPid);
+}
+
+/**
+ * Find a live representative of a process group whose cmdline
+ * still carries the launched program. Launchers that fork (the
+ * direct child exits, the real emulator continues in the same
+ * group) leave the tracked pid dead; the group representative
+ * lets Back-close adopt the group instead of losing the game.
+ */
+export function findGroupRepresentative(
+  pgid: number,
+  needles: string[],
+  procRoot = '/proc'
+): ProcEntry | null {
+  if (pgid <= 1) return null;
+  let names: string[];
+  try {
+    names = fs.readdirSync(procRoot);
+  } catch {
+    return null;
+  }
+  /* A group member represents the launch when its cmdline carries
+     one of the launch needles: the program (basename match), the
+     target file path (exact substring — covers re-exec shapes
+     like Flatpak/bwrap where argv[0] changes), or a Flatpak app
+     id token. With no needles, any member qualifies. */
+  const matches = (entry: ProcEntry): boolean => {
+    if (needles.length === 0) return true;
+    const tokens = entry.cmdline.split(/\s+/);
+    return needles.some((needle) => {
+      if (!needle) return false;
+      if (needle.includes('/') && entry.cmdline.includes(needle)) return true;
+      const base = path.basename(needle);
+      return tokens.some((part) => part === needle || path.basename(part) === base);
+    });
+  };
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    const entry = readProcEntry(Number(name), procRoot);
+    if (!entry || entry.pgrp !== pgid) continue;
+    if (!matches(entry)) continue;
+    return entry;
+  }
+  return null;
+}
+
 /** Scan /proc for the process groups of a Steam game. */
 export function findSteamGameGroups(
   appId: string,

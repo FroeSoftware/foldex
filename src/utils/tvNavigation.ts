@@ -56,10 +56,31 @@ export interface TvOptionsData {
 export const TV_GRID_BATCH = 48;
 export const TV_GRID_GROW_MARGIN = 18;
 
+/**
+ * Rendered-card batch per card-size preset: bigger cards show fewer
+ * per screen, so a smaller batch still covers ~2 screens while
+ * keeping section-entry DOM (and logo decodes) bounded; compact
+ * cards pack more per screen and get a larger batch.
+ */
+export function gridBatchForSize(size: 'compact' | 'standard' | 'large'): number {
+  switch (size) {
+    case 'compact':
+      return 72;
+    case 'large':
+      return 32;
+    default:
+      return TV_GRID_BATCH;
+  }
+}
+
 /** Next rendered-count limit after one growth step. */
-export function grownGridLimit(current: number, total: number): number {
+export function grownGridLimit(
+  current: number,
+  total: number,
+  batch: number = TV_GRID_BATCH
+): number {
   if (current >= total) return current;
-  return Math.min(total, current + TV_GRID_BATCH);
+  return Math.min(total, current + batch);
 }
 
 /** True when focus at `index` is close enough to the rendered end to grow. */

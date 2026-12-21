@@ -15,6 +15,7 @@ const player = (overrides = {}) => ({
   canPlay: true,
   canPause: true,
   canSetFullscreen: false,
+  canQuit: true,
   fullscreen: false,
   ...overrides,
 });

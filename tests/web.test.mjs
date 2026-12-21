@@ -3,6 +3,12 @@ import assert from 'node:assert';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from '../electron/downloads.ts';
 import { validateState } from '../electron/stateValidation.ts';
+import {
+  orphanPartitions,
+  partitionDirName,
+  removedBookmarkPartitions,
+  wipeWebPartitions,
+} from '../electron/webSessionCleanup.ts';
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed += 1; console.log(`ok - ${name}`); };
@@ -152,6 +158,111 @@ check('chromeUserAgent is a version-true desktop Chrome UA with no app token', (
   // Malformed or missing runtime versions fall back, never inject.
   assert.ok(chromeUserAgent(undefined).includes('Chrome/140.0.0.0'));
   assert.ok(chromeUserAgent('156; evil').includes('Chrome/140.0.0.0'));
+});
+
+check('removedBookmarkPartitions diffs bookmark ids to partitions', () => {
+  assert.deepEqual(removedBookmarkPartitions(['a', 'b'], ['a', 'b']), []);
+  assert.deepEqual(removedBookmarkPartitions(['a', 'b'], ['a']), [
+    partitionForBookmark('b'),
+  ]);
+  // Section delete removes every bookmark in it at once.
+  assert.deepEqual(removedBookmarkPartitions(['a', 'b', 'c'], ['c']), [
+    partitionForBookmark('a'),
+    partitionForBookmark('b'),
+  ]);
+  assert.deepEqual(removedBookmarkPartitions([], ['a']), []);
+});
+
+check('orphanPartitions selects only unbacked nassau-web dirs', () => {
+  const live = partitionDirName(partitionForBookmark('keep-me'));
+  const orphan = partitionDirName(partitionForBookmark('gone'));
+  const dirs = [live, orphan, 'some-other-app', 'nassau-web-nothex', ''];
+  assert.deepEqual(orphanPartitions(dirs, ['keep-me']), [`persist:${orphan}`]);
+  assert.deepEqual(orphanPartitions(dirs, ['keep-me', 'gone']), []);
+  assert.deepEqual(orphanPartitions([], ['keep-me']), []);
+});
+
+check('state validation keeps valid channel languages, drops junk', () => {
+  const item = (languages) => ({
+    id: 'ch1', tabId: 'games', subsectionId: null, title: 'Chan',
+    sourceType: 'channel', order: 0, createdAt: 1,
+    streamUrl: 'https://streams.example/a.m3u8', languages,
+  });
+  const good = validateState(baseState({ items: [item(['en', 'es', 'en'])] }));
+  assert.deepEqual(good.items[0].languages, ['en', 'es']);
+  const junk = validateState(
+    baseState({ items: [item(['ENGLISH', 'e', 42, '../x', 'fr', 'de', 'it', 'nl', 'ru'])] })
+  );
+  assert.deepEqual(junk.items[0].languages, ['fr', 'de', 'it', 'nl']);
+  const none = validateState(baseState({ items: [item('en')] }));
+  assert.equal(none.items[0].languages, undefined);
+});
+
+const checkAsync = async (name, fn) => {
+  await fn();
+  passed += 1;
+  console.log(`ok - ${name}`);
+};
+
+await checkAsync('wipeWebPartitions destroys the live view before clearing', async () => {
+  const events = [];
+  const sessions = new Map();
+  const deps = {
+    fromPartition: (partition) => {
+      if (!sessions.has(partition)) {
+        sessions.set(partition, {
+          clearStorageData: async (...args) => {
+            events.push(`storage:${partition}:${args.length}`);
+          },
+          clearCache: async () => events.push(`cache:${partition}`),
+          clearAuthCache: async () => events.push(`auth:${partition}`),
+        });
+      }
+      return sessions.get(partition);
+    },
+    destroyViewForPartitions: (partitions) =>
+      events.push(`destroy:${partitions.join(',')}`),
+    logError: () => events.push('log'),
+  };
+  const p1 = partitionForBookmark('a');
+  const p2 = partitionForBookmark('b');
+  assert.equal(await wipeWebPartitions([p1, p2], deps), true);
+  // Destroy runs first (a live renderer can re-flush storage), and
+  // clearStorageData is called with NO storages filter (arg count 0).
+  assert.deepEqual(events, [
+    `destroy:${p1},${p2}`,
+    `storage:${p1}:0`,
+    `cache:${p1}`,
+    `auth:${p1}`,
+    `storage:${p2}:0`,
+    `cache:${p2}`,
+    `auth:${p2}`,
+  ]);
+});
+
+await checkAsync('wipeWebPartitions keeps going after one partition fails', async () => {
+  const cleared = [];
+  const logged = [];
+  const deps = {
+    fromPartition: (partition) => ({
+      clearStorageData: async () => {
+        if (partition.endsWith('bad')) throw new Error('disk gone');
+        cleared.push(partition);
+      },
+      clearCache: async () => {},
+      clearAuthCache: async () => {},
+    }),
+    destroyViewForPartitions: () => {},
+    logError: (message) => logged.push(message),
+  };
+  const ok = await wipeWebPartitions(
+    ['persist:nassau-web-bad', partitionForBookmark('good')],
+    deps
+  );
+  assert.equal(ok, false);
+  assert.deepEqual(cleared, [partitionForBookmark('good')]);
+  assert.equal(logged.length, 1);
+  assert.equal(await wipeWebPartitions([], deps), true);
 });
 
 console.log(`web: ${passed} checks passed`);

@@ -170,7 +170,17 @@ export type TvScreen =
   | { kind: 'section'; tabId: string; subsectionId: string | null }
   | { kind: 'search' }
   | { kind: 'settings' }
-  | { kind: 'web'; tabId: string; bookmarkId: string };
+  /** Theme editor; Back discards the draft and returns to settings. */
+  | { kind: 'theme-editor' }
+  | { kind: 'web'; tabId: string; bookmarkId: string }
+  /** Round-3 detail page; `returnTo` is the browse screen Back restores. */
+  | {
+      kind: 'detail';
+      itemId?: string;
+      bookmarkId?: string;
+      returnTo: Exclude<TvScreen, { kind: 'detail' }>;
+      returnFocusId?: string;
+    };
 
 export interface TvNavState {
   screen: TvScreen;
@@ -182,6 +192,8 @@ export type TvBackAction =
   | 'close-connect'
   | 'close-options'
   | 'close-web'
+  | 'close-detail'
+  | 'close-theme-editor'
   | 'up-subsection'
   | 'go-home'
   | 'stay';
@@ -194,6 +206,10 @@ export function tvBackAction(
   if (nav.connectOpen) return 'close-connect';
   if (nav.optionsOpen) return 'close-options';
   switch (nav.screen.kind) {
+    case 'detail':
+      return 'close-detail';
+    case 'theme-editor':
+      return 'close-theme-editor';
     case 'web':
       return 'close-web';
     case 'search':

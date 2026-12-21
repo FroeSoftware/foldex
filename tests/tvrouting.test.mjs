@@ -38,15 +38,17 @@ check('remote off: no system control in either mode', () => {
   for (const tvMode of [true, false]) {
     const r = decideTvRouting({ ...base, remoteEnabled: false, tvMode });
     assert.equal(r.systemInput, false);
+    assert.equal(r.pointerInput, false);
     assert.equal(r.systemVolume, false);
     assert.equal(r.mprisRouting, false);
   }
 });
 
-check('TV mode, game front: quiet, everything off', () => {
+check('TV mode, game front: quiet — keys/volume off, pointer stays live', () => {
   const r = decideTvRouting({ ...base, gameActive: true, nassauFocused: false });
   assert.equal(r.quiet, true);
   assert.equal(r.systemInput, false);
+  assert.equal(r.pointerInput, true);
   assert.equal(r.systemVolume, false);
   assert.equal(r.mprisRouting, false);
 });
@@ -62,13 +64,16 @@ check('desktop mode, game front: quiet too (handoff in both modes)', () => {
   assert.equal(r.systemInput, false);
 });
 
-check('game + background music (no launch-matched player): still quiet', () => {
+check('game + background music (no launch-matched player): still quiet except pointer', () => {
   // Background Spotify Playing never reaches routing as mprisPlaying:
   // selectMprisTarget only returns launch-matched players, so main
-  // passes mprisPlaying=false here. The handoff must hold.
+  // passes mprisPlaying=false here. The handoff must hold for keys,
+  // volume, and playback routing; only the pointer stays live.
   const r = decideTvRouting({ ...base, gameActive: true, mprisPlaying: false, nassauFocused: false });
   assert.equal(r.quiet, true);
   assert.equal(r.systemInput, false);
+  assert.equal(r.pointerInput, true);
+  assert.equal(r.systemVolume, false);
   assert.equal(r.mprisRouting, false);
 });
 
@@ -102,7 +107,7 @@ check('desktop mode with MPRIS playing: volume/MPRIS live', () => {
   assert.equal(r.mprisRouting, true);
 });
 
-check('quiet: Home and Back live, everything else dropped', () => {
+check('quiet: Home, Back, and pointer live; keys/volume/playback dropped', () => {
   assert.equal(commandLiveDuringQuiet({ type: 'home' }), true);
   assert.equal(commandLiveDuringQuiet({ type: 'nav', key: 'back' }), true);
   assert.equal(commandLiveDuringQuiet({ type: 'nav', key: 'up' }), false);
@@ -111,9 +116,12 @@ check('quiet: Home and Back live, everything else dropped', () => {
   assert.equal(commandLiveDuringQuiet({ type: 'volume' }), false);
   assert.equal(commandLiveDuringQuiet({ type: 'mute' }), false);
   assert.equal(commandLiveDuringQuiet({ type: 'fullscreen' }), false);
-  assert.equal(commandLiveDuringQuiet({ type: 'pointer-move' }), false);
-  assert.equal(commandLiveDuringQuiet({ type: 'pointer-click' }), false);
+  assert.equal(commandLiveDuringQuiet({ type: 'pointer-show' }), true);
+  assert.equal(commandLiveDuringQuiet({ type: 'pointer-move' }), true);
+  assert.equal(commandLiveDuringQuiet({ type: 'pointer-click' }), true);
+  assert.equal(commandLiveDuringQuiet({ type: 'pointer-scroll' }), true);
   assert.equal(commandLiveDuringQuiet({ type: 'text' }), false);
+  assert.equal(commandLiveDuringQuiet({ type: 'key' }), false);
   assert.equal(commandLiveDuringQuiet({ type: 'options' }), false);
   assert.equal(commandLiveDuringQuiet({ type: 'section' }), false);
 });

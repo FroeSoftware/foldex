@@ -278,4 +278,147 @@ check('all 12 locales carry identical key sets', () => {
   console.log(`  locale keys: ${enKeys.length} x 12 (${tvKeys.length} tv.* keys)`);
 });
 
+
+/* --- Round 2 layout geometry ---
+ * Rect layouts mirror the round-2 theme flows at 1920x1080:
+ * top rail (horizontal bar under the topbar), hero home (display
+ * panel above the rows — not a focus stop), unified-grid home,
+ * and list sections (full-width rows). Each must stay fully
+ * D-pad reachable with no traps. */
+
+function topRailRects(count) {
+  // Horizontal bar: buttons ~190 wide starting x=44, y≈96.
+  return Array.from({ length: count }, (_, i) => rect(44 + i * 202, 96, 190, 58));
+}
+
+function topRailHomeLayout() {
+  const rects = [...topRailRects(8)];
+  for (let row = 0; row < 4; row += 1) {
+    for (let col = 0; col < 6; col += 1) {
+      rects.push(rect(61 + col * 254, 240 + row * 430, 232, 380));
+    }
+  }
+  return rects;
+}
+
+function heroHomeLayout() {
+  const rects = [...railRects(8)];
+  // Hero panel occupies y 150..534 but is display-only; rows start lower.
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 5; col += 1) {
+      // large cards 300 wide, 16/9 art
+      rects.push(rect(219 + col * 336, 640 + row * 360, 300, 300));
+    }
+  }
+  return rects;
+}
+
+function gridHomeLayout() {
+  const rects = [...railRects(8)];
+  // Unified grid: compact cards 168 wide wrapping, subheads are not focusable.
+  for (let row = 0; row < 4; row += 1) {
+    for (let col = 0; col < 8; col += 1) {
+      rects.push(rect(219 + col * 184, 220 + row * 300, 168, 270));
+    }
+  }
+  return rects;
+}
+
+function listSectionLayout() {
+  const rects = [...railRects(8)];
+  rects.push(rect(219, 190, 160, 48)); // breadcrumb root
+  for (let i = 0; i < 10; i += 1) {
+    rects.push(rect(219, 290 + i * 132, 1120, 116)); // list rows
+  }
+  rects.push(rect(219, 290 + 10 * 132, 1120, 104)); // add row
+  return rects;
+}
+
+check('round-2 top-rail home is fully D-pad reachable', () => {
+  const rects = topRailHomeLayout();
+  assertFullyReachable('top-rail home', rects, 8); // start on first card
+  // Up from the first card row reaches the top rail...
+  const up = nextFocusIndex(rects, 8, 'up');
+  assert.ok(up >= 0 && up < 8, `up from first card -> ${up}`);
+  // ...Left/Right traverse the rail itself...
+  assert.equal(nextFocusIndex(rects, 0, 'right'), 1);
+  assert.equal(nextFocusIndex(rects, 7, 'left'), 6);
+  // ...and Down from the rail returns to content (no trap).
+  const down = nextFocusIndex(rects, 3, 'down');
+  assert.ok(down >= 8, `down from rail -> ${down}`);
+});
+
+check('round-2 hero home (large cards) is fully D-pad reachable', () => {
+  assertFullyReachable('hero home', heroHomeLayout(), 8);
+});
+
+check('round-2 unified-grid home is fully D-pad reachable', () => {
+  assertFullyReachable('grid home', gridHomeLayout(), 8);
+});
+
+check('round-2 list section is fully D-pad reachable', () => {
+  const rects = listSectionLayout();
+  assertFullyReachable('list section', rects, 9);
+  // Vertical chain: Down walks every row to the add row.
+  let at = 9;
+  for (let i = 0; i < 10; i += 1) at = nextFocusIndex(rects, at, 'down');
+  assert.equal(at, rects.length - 1);
+  // Left from a list row reaches the rail; Right returns to a row
+  // (the geometric picker lands on the vertically nearest row,
+  // which may be the neighbor of the row you left).
+  const toRail = nextFocusIndex(rects, 12, 'left');
+  assert.ok(toRail >= 0 && toRail < 8, `left from list row -> ${toRail}`);
+  const back = nextFocusIndex(rects, toRail, 'right');
+  assert.ok(back >= 9 && back < rects.length, `right from rail -> ${back}`);
+});
+
+check('round-2 top-rail section grid is fully D-pad reachable', () => {
+  const rects = [...topRailRects(8)];
+  rects.push(rect(61, 190, 160, 48)); // breadcrumb
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 5; col += 1) {
+      rects.push(rect(61 + col * 254, 290 + row * 430, 232, 380));
+    }
+  }
+  assertFullyReachable('top-rail section', rects, 9);
+});
+
+
+check('round-2 tile-lobby home is fully D-pad reachable', () => {
+  const rects = [...railRects(8)];
+  // 2 rows x 3 big tiles (430 wide, 300 tall)
+  for (let row = 0; row < 2; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      rects.push(rect(236 + col * 456, 220 + row * 326, 430, 300));
+    }
+  }
+  assertFullyReachable('tile lobby', rects, 8);
+  // Down/up between tile rows, Left reaches the rail.
+  assert.equal(nextFocusIndex(rects, 8, 'down'), 11);
+  assert.equal(nextFocusIndex(rects, 11, 'up'), 8);
+  const toRail = nextFocusIndex(rects, 8, 'left');
+  assert.ok(toRail >= 0 && toRail < 8, `left from tile -> ${toRail}`);
+});
+
+check('round-2 wheel rows stay reachable with transformed rects', () => {
+  const rects = [...topRailRects(8)];
+  // Wheel row: center card enlarged (scale 1.22), neighbors receded.
+  // Rects are the post-transform boxes the geometric picker sees.
+  const widths = [185, 214, 283, 214, 185, 185];
+  let x = 61;
+  widths.forEach((w) => {
+    rects.push(rect(x, 300 - (w - 185) / 4, w, 380 * (w / 232)));
+    x += w + 30;
+  });
+  for (let col = 0; col < 5; col += 1) {
+    rects.push(rect(61 + col * 254, 760, 232, 380));
+  }
+  assertFullyReachable('wheel home', rects, 10); // start on enlarged center
+  // Horizontal traversal crosses the enlarged card without trapping.
+  assert.equal(nextFocusIndex(rects, 10, 'right'), 11);
+  assert.equal(nextFocusIndex(rects, 10, 'left'), 9);
+  const up = nextFocusIndex(rects, 10, 'up');
+  assert.ok(up >= 0 && up < 8, `up from wheel center -> ${up}`);
+});
+
 console.log(`\n${passed} TV-mode checks passed.`);

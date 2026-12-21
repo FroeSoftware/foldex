@@ -8,6 +8,8 @@ import {
   countryGroupRank,
   nameFromStreamUrl,
   defaultCountryForLanguage,
+  channelMatchesTvLanguage,
+  parseTvgLanguages,
   ALL_COUNTRIES,
 } from '../src/utils/m3u.ts';
 
@@ -157,6 +159,82 @@ check('favorites stay first after a search-style filter', () => {
   const filtered = list.filter((c) => c.title.toLowerCase().includes('news'));
   const groups = groupChannelsByCountry(filtered);
   assert.deepEqual(groups[0].channels.map((c) => c.title), ['News Fav', 'News One']);
+});
+
+check('parseTvgLanguages normalizes names, codes, and lists', () => {
+  assert.deepEqual(parseTvgLanguages('English'), ['en']);
+  assert.deepEqual(parseTvgLanguages('eng'), ['en']);
+  assert.deepEqual(parseTvgLanguages('en'), ['en']);
+  assert.deepEqual(parseTvgLanguages('Spanish;English'), ['es', 'en']);
+  assert.deepEqual(parseTvgLanguages('fra'), ['fr']);
+  assert.deepEqual(parseTvgLanguages('Hindi'), undefined);
+  assert.deepEqual(parseTvgLanguages('hin'), ['hi']);
+  assert.equal(parseTvgLanguages(''), undefined);
+  assert.equal(parseTvgLanguages(undefined), undefined);
+  assert.equal(parseTvgLanguages('Klingon'), undefined);
+});
+
+check('parseM3u carries tvg-language onto channels', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXTINF:-1 tvg-id="A.us" tvg-language="English",Chan A',
+    'https://streams.example/a.m3u8',
+    '#EXTINF:-1 tvg-id="B.es" tvg-language="spa",Chan B',
+    'https://streams.example/b.m3u8',
+    '#EXTINF:-1 tvg-id="C.de",Chan C',
+    'https://streams.example/c.m3u8',
+  ].join('\n');
+  const channels = parseM3u(text);
+  assert.deepEqual(channels[0].languages, ['en']);
+  assert.deepEqual(channels[1].languages, ['es']);
+  assert.equal(channels[2].languages, undefined);
+});
+
+check('channelMatchesTvLanguage: favorites always show', () => {
+  const fav = { streamUrl: 'https://x/es.m3u8', countryCode: 'ES', favorite: true };
+  assert.equal(channelMatchesTvLanguage(fav, 'en', new Set()), true);
+  assert.equal(channelMatchesTvLanguage(fav, 'en', null), true);
+});
+
+check('channelMatchesTvLanguage: tvg-language data wins', () => {
+  const ch = { streamUrl: 'https://x/a.m3u8', countryCode: 'DE', languages: ['en'] };
+  assert.equal(channelMatchesTvLanguage(ch, 'en', null), true);
+  assert.equal(channelMatchesTvLanguage(ch, 'de', null), false);
+  const multi = { streamUrl: 'https://x/b.m3u8', languages: ['es', 'en'] };
+  assert.equal(channelMatchesTvLanguage(multi, 'en', null), true);
+});
+
+check('channelMatchesTvLanguage: index membership decides catalog channels', () => {
+  const index = new Set(['https://x/eng.m3u8', 'https://x/brit.m3u8']);
+  const us = { streamUrl: 'https://x/eng.m3u8', countryCode: 'US', channelOrigin: 'catalog' };
+  const gb = { streamUrl: 'https://x/brit.m3u8', countryCode: 'GB', channelOrigin: 'catalog' };
+  // A US Spanish channel absent from the English index stays out,
+  // even though its country is in the English fallback list.
+  const usSpanish = { streamUrl: 'https://x/esp.m3u8', countryCode: 'US', channelOrigin: 'catalog' };
+  assert.equal(channelMatchesTvLanguage(us, 'en', index), true);
+  assert.equal(channelMatchesTvLanguage(gb, 'en', index), true);
+  assert.equal(channelMatchesTvLanguage(usSpanish, 'en', index), false);
+});
+
+check('channelMatchesTvLanguage: country fallback without an index', () => {
+  const us = { streamUrl: 'https://x/a.m3u8', countryCode: 'US', channelOrigin: 'catalog' };
+  const gb = { streamUrl: 'https://x/b.m3u8', countryCode: 'GB', channelOrigin: 'catalog' };
+  const de = { streamUrl: 'https://x/c.m3u8', countryCode: 'DE', channelOrigin: 'catalog' };
+  const mx = { streamUrl: 'https://x/d.m3u8', countryCode: 'MX', channelOrigin: 'catalog' };
+  assert.equal(channelMatchesTvLanguage(us, 'en', null), true);
+  assert.equal(channelMatchesTvLanguage(gb, 'en', null), true);
+  assert.equal(channelMatchesTvLanguage(de, 'en', null), false);
+  assert.equal(channelMatchesTvLanguage(mx, 'es', null), true);
+  assert.equal(channelMatchesTvLanguage(mx, 'en', null), false);
+});
+
+check('channelMatchesTvLanguage: user channels fall back to country', () => {
+  const index = new Set(['https://x/eng.m3u8']);
+  const userUs = { streamUrl: 'https://lan/tuner.m3u8', countryCode: 'US', channelOrigin: 'user' };
+  const userDe = { streamUrl: 'https://lan/tuner2.m3u8', countryCode: 'DE', channelOrigin: 'user' };
+  assert.equal(channelMatchesTvLanguage(userUs, 'en', index), true);
+  assert.equal(channelMatchesTvLanguage(userDe, 'en', index), false);
+  assert.equal(channelMatchesTvLanguage(userDe, 'de', index), true);
 });
 
 console.log(`\n${passed} checks passed`);

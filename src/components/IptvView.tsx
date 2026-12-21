@@ -20,7 +20,8 @@ import {
   groupChannelsByCountry,
   snapshotKeyForUrl,
 } from '../utils/m3u';
-import { attachStream, captureSnapshot } from '../utils/iptvEngine';
+import { attachStream } from '../utils/iptvEngine';
+import { SnapshotEntry, useChannelSnapshots } from '../hooks/useChannelSnapshots';
 import { sanitizeLogoUrl } from '../utils/urlSafety';
 import { useT } from '../i18n';
 
@@ -54,14 +55,6 @@ interface IptvViewProps {
  * whole catalog at app open.
  */
 const BATCH_SIZE = 20;
-/** Snapshot captures are once-per-app-open: at most this many tries per channel per session. */
-const SNAPSHOT_MAX_ATTEMPTS = 2;
-const SNAPSHOT_RETRY_BACKOFF_MS = 60_000;
-
-interface SnapshotEntry {
-  dataUrl: string;
-  savedAt: number;
-}
 
 export const IptvView: React.FC<IptvViewProps> = ({
   tab,
@@ -101,19 +94,11 @@ export const IptvView: React.FC<IptvViewProps> = ({
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
-  const [snapshots, setSnapshots] = useState<Record<string, SnapshotEntry>>({});
   const [visibleIds, setVisibleIds] = useState<Set<string>>(new Set());
   const addMenuRef = useRef<HTMLDivElement>(null);
   const countryMenuRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const previewTimerRef = useRef<number | null>(null);
-  const snapshotBusyRef = useRef(false);
-  const snapshotsRef = useRef(snapshots);
-  snapshotsRef.current = snapshots;
-  const healthRef = useRef(health);
-  healthRef.current = health;
-  /** Per-session snapshot attempts: snapshots capture once per app open, never on a timer. */
-  const snapshotAttemptsRef = useRef<Record<string, { count: number; last: number }>>({});
   /** True once the user picks a country by hand; a language change clears it. */
   const manualCountryRef = useRef(false);
   const [renderedGroupCount, setRenderedGroupCount] = useState(1);
@@ -288,100 +273,25 @@ export const IptvView: React.FC<IptvViewProps> = ({
     onVisibleChannelsChange(urls);
   }, [visibleIds, channels, onVisibleChannelsChange]);
 
-  /* --- Load stored snapshots for visible cards --- */
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      for (const id of visibleIds) {
-        if (cancelled) return;
-        const ch = channels.find((c) => c.id === id);
-        if (!ch?.streamUrl) continue;
-        const key = snapshotKeyForUrl(ch.streamUrl);
-        if (snapshotsRef.current[key]) continue;
-        const res = await window.nassau?.getSnapshot(key);
-        if (!cancelled && res?.ok && res.dataUrl) {
-          setSnapshots((prev) =>
-            prev[key] ? prev : { ...prev, [key]: { dataUrl: res.dataUrl as string, savedAt: res.savedAt ?? 0 } }
-          );
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [visibleIds, channels]);
-
-  /* --- Snapshot capture: once per app open, never on a timer ---
-     Stored snapshots from earlier sessions show immediately; each visible
-     channel is refreshed a single time this session as it comes into view.
-     A failed capture may retry once after a backoff (still bounded).
-     Scope: candidates come only from the filtered list on screen (the
-     selected country / search), and only once the country selection has
-     settled on the startup default or a manual pick — so at app open,
-     captures cover just the first batch of the default country and grow
-     batch by batch as the user scrolls. Other countries capture nothing
-     until the user actually views them. */
-  useEffect(() => {
-    if (!snapshotsEnabled) return;
-    const selectionSettled =
-      manualCountryRef.current ||
-      countrySelection ===
-        defaultCountryForLanguage(language, countryCodesRef.current);
-    if (!selectionSettled) return;
-    let cancelled = false;
-    const abort = new AbortController();
-    const processQueue = async () => {
-      if (snapshotBusyRef.current) return;
-      snapshotBusyRef.current = true;
-      try {
-        while (!cancelled) {
-          const now = Date.now();
-          const candidate = visibleChannels.find((ch) => {
-            if (!ch.streamUrl || !visibleIds.has(ch.id)) return false;
-            if (healthRef.current[ch.streamUrl]?.ok === false) return false;
-            const key = snapshotKeyForUrl(ch.streamUrl);
-            const attempt = snapshotAttemptsRef.current[key];
-            if (!attempt) return true;
-            return (
-              attempt.count < SNAPSHOT_MAX_ATTEMPTS &&
-              now - attempt.last > SNAPSHOT_RETRY_BACKOFF_MS
-            );
-          });
-          if (!candidate?.streamUrl) break;
-          const url = candidate.streamUrl;
-          const key = snapshotKeyForUrl(url);
-          const dataUrl = await captureSnapshot(url, 12000, {
-            allowPrivateHosts: candidate.channelOrigin === 'user',
-            signal: abort.signal,
-          });
-          if (cancelled) break;
-          if (dataUrl) {
-            // Done for this session — no periodic re-capture.
-            snapshotAttemptsRef.current[key] = { count: SNAPSHOT_MAX_ATTEMPTS, last: Date.now() };
-            const res = await window.nassau?.saveSnapshot(key, dataUrl);
-            setSnapshots((prev) => ({
-              ...prev,
-              [key]: { dataUrl, savedAt: res?.savedAt ?? Date.now() },
-            }));
-            onPlaybackResult(url, true);
-          } else {
-            const prev = snapshotAttemptsRef.current[key];
-            snapshotAttemptsRef.current[key] = {
-              count: (prev?.count ?? 0) + 1,
-              last: Date.now(),
-            };
-          }
-        }
-      } finally {
-        snapshotBusyRef.current = false;
-      }
-    };
-    void processQueue();
-    return () => {
-      cancelled = true;
-      abort.abort();
-    };
-  }, [visibleChannels, visibleIds, snapshotsEnabled, onPlaybackResult, countrySelection, language]);
+  /* --- Snapshots: stored frames + once-per-app-open capture ---
+     Candidates are the visible batch only, and capture waits for
+     the country selection to settle on the startup default or a
+     manual pick — so at app open, captures cover just the first
+     batch of the default country and grow batch by batch as the
+     user scrolls. Other countries capture nothing until viewed. */
+  const snapshotCandidates = useMemo(
+    () => visibleChannels.filter((ch) => visibleIds.has(ch.id)),
+    [visibleChannels, visibleIds]
+  );
+  const selectionSettled =
+    manualCountryRef.current ||
+    countrySelection ===
+      defaultCountryForLanguage(language, countryCodesRef.current);
+  const snapshots = useChannelSnapshots(snapshotCandidates, {
+    captureEnabled: snapshotsEnabled && selectionSettled,
+    health,
+    onPlaybackResult,
+  });
 
   const previewCapTimerRef = useRef<number | null>(null);
 

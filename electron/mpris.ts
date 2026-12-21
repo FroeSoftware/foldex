@@ -26,6 +26,8 @@ export interface MprisPlayerInfo {
   canPause: boolean;
   canSetFullscreen: boolean;
   fullscreen: boolean;
+  /** Root CanQuit: the player accepts org.mpris.MediaPlayer2.Quit. */
+  canQuit: boolean;
   /** Player Identity property (e.g. "VLC media player"), when reported. */
   identity?: string;
 }
@@ -43,6 +45,9 @@ const ROOT_IFACE = 'org.mpris.MediaPlayer2';
 const MPRIS_XML = `<node>
   <interface name="org.mpris.MediaPlayer2.Player">
     <method name="PlayPause"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Quit"/>
   </interface>
 </node>`;
 
@@ -134,6 +139,7 @@ async function readPlayer(busName: string): Promise<MprisPlayerInfo | null> {
       canPause: player.CanPause === true,
       canSetFullscreen: root.CanSetFullscreen === true,
       fullscreen: root.Fullscreen === true,
+      canQuit: root.CanQuit === true,
       identity: strProp(root.Identity),
     };
   } catch {
@@ -167,6 +173,21 @@ export async function mprisPlayPause(busName: string): Promise<boolean> {
       PlayPause: () => Promise<void>;
     };
     await withTimeout(iface.PlayPause(), 2000, 'MPRIS PlayPause');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ask the player to quit (remote Back/Home close the media window). */
+export async function mprisQuit(busName: string): Promise<boolean> {
+  try {
+    const bus = await getSessionBus();
+    const obj = await bus.getProxyObject(busName, MPRIS_PATH, MPRIS_XML);
+    const iface = obj.getInterface(ROOT_IFACE) as unknown as {
+      Quit: () => Promise<void>;
+    };
+    await withTimeout(iface.Quit(), 2000, 'MPRIS Quit');
     return true;
   } catch {
     return false;

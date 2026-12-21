@@ -119,6 +119,46 @@ export interface SubsectionItem {
   createdAt: number;
 }
 
+/** Round-3 detail pages: user-set completion state (5b). */
+export type ProgressState = 'not-started' | 'in-progress' | 'completed';
+
+export const PROGRESS_STATES: ProgressState[] = ['not-started', 'in-progress', 'completed'];
+
+/** Cached store metadata for a detail page (Steam store API / seeded retro). */
+export interface ItemMetadata {
+  /** Short 2–3 line summary (3b), already truncated at cache time. */
+  summary?: string;
+  genres?: string[];
+  developers?: string[];
+  /** Store rating text, e.g. "Very Positive" or "82%". */
+  rating?: string;
+  releaseYear?: number;
+  runtimeMinutes?: number;
+  /** Wide fanart / header art URL (https only, validated in main). */
+  fanartUrl?: string;
+  /** Clear-logo art URL when the source provides one. */
+  logoUrl?: string;
+  /** Where the cache entry came from. */
+  source: 'steam' | 'seeded';
+  fetchedAt: number;
+}
+
+/** ProtonDB summary cache (ODbL; credit line rendered with the chip). */
+export interface ProtonDbInfo {
+  appId: string;
+  /** platinum | gold | silver | bronze | borked | pending */
+  tier: string;
+  trendingTier?: string;
+  fetchedAt: number;
+}
+
+/** One finished play session, the monthly-recap data shape. */
+export interface PlaySessionRecord {
+  itemId: string;
+  startedAt: number;
+  seconds: number;
+}
+
 export interface LibraryEntry {
   id: string;
   tabId: string;
@@ -135,6 +175,29 @@ export interface LibraryEntry {
   order: number;
   createdAt: number;
   lastOpenedAt?: number;
+  /* --- Round-3 detail-page fields --- */
+  /** User-set progress (5b). Undefined means not-started. */
+  progress?: ProgressState;
+  /** Accumulated tracked play time in seconds. */
+  playtimeSeconds?: number;
+  /** Last tracked play session end (ms epoch). */
+  lastPlayedAt?: number;
+  metadata?: ItemMetadata;
+  protondb?: ProtonDbInfo;
+  /** Local PDF manual for the in-app reader (absolute .pdf path). */
+  manualPath?: string;
+  /** Local controls-card image (absolute image path). */
+  controlsImagePath?: string;
+  /** Arcade set-health line from DAT verification (seeded in mockup). */
+  setHealth?: string;
+  /** Missing BIOS file name the emulator needs (never auto-fetched). */
+  missingBios?: string;
+  /** Emulator catalog id that is not installed yet (install card). */
+  missingEmulatorId?: string;
+  /** Cached achievements payload (bounded/validated in main). */
+  achievementCache?: AchievementData;
+  /** RetroAchievements game id once a ROM hash matched. */
+  raGameId?: number;
   /* --- IPTV channel fields (sourceType 'channel') --- */
   streamUrl?: string;
   logoUrl?: string;
@@ -142,6 +205,8 @@ export interface LibraryEntry {
   countryCode?: string;
   countryName?: string;
   category?: string;
+  /** ISO 639-1 stream language codes (from tvg-language), when known. */
+  languages?: string[];
   /**
    * Where a channel came from. 'catalog' channels (built-in defaults)
    * are restricted to public hosts at every network hop; 'user'
@@ -232,6 +297,159 @@ export interface DisplaySettings {
    * server only when this is set.
    */
   tvRemoteAutoStarted?: boolean;
+  /**
+   * Active TV theme pack id (built-in or user-imported). Undefined
+   * means the Default theme; unknown ids resolve to Default.
+   */
+  tvThemeId?: string;
+  /**
+   * Screensaver idle delay in minutes (TV mode). 0/undefined = off;
+   * the Showcase theme's attract also honors this when set.
+   */
+  screensaverDelayMin?: number;
+}
+
+/**
+ * Round-3 achievement-provider settings (renderer view). API keys
+ * never reach the renderer: main holds them (safeStorage-encrypted
+ * at rest, like IPTV credential URLs) and reports only whether a
+ * key is set. Keys are written through the set-detail-key IPC.
+ */
+export interface DetailSettings {
+  raUsername?: string;
+  /** SteamID64 for GetPlayerAchievements (manual override). */
+  steamId?: string;
+  raKeySet?: boolean;
+  steamKeySet?: boolean;
+}
+
+export type AchievementStatus =
+  | 'ok'
+  | 'no-key'
+  | 'no-username'
+  | 'no-steamid'
+  | 'private'
+  | 'no-achievements'
+  | 'not-matched'
+  | 'unsupported-hash'
+  | 'error';
+
+export interface AchievementRow {
+  id: string;
+  title: string;
+  desc: string;
+  iconUrl?: string;
+  unlocked: boolean;
+  unlockedAt?: string;
+  points?: number;
+  globalPercent?: number;
+}
+
+export interface AchievementData {
+  provider: 'ra' | 'steam';
+  status: AchievementStatus;
+  source: 'live' | 'fixture';
+  gameTitle?: string;
+  total: number;
+  unlocked: number;
+  rows: AchievementRow[];
+  leaderboards: { title: string; rows: { rank: number; name: string; score: string }[] }[];
+  fetchedAt: number;
+  raGameId?: number;
+}
+
+/* --- TV theme packs (mirror of electron/themePacks.ts) --- */
+
+export interface TvThemeTokens {
+  colors: {
+    bg: string;
+    surface: string;
+    card: string;
+    text: string;
+    muted: string;
+    accent: string;
+    focus: string;
+  };
+  card: {
+    radiusPx: number;
+    gapScale: number;
+    shadow: 'none' | 'soft' | 'glow';
+    artAspect: '3/4' | '16/9' | '1/1';
+    size: 'compact' | 'standard' | 'large';
+  };
+  type: {
+    font: 'default' | 'serif' | 'mono' | 'condensed' | 'rounded';
+    scale: number;
+  };
+  background: {
+    kind: 'solid' | 'gradient' | 'image';
+    color?: string;
+    gradient?: { from: string; to: string; angle: number };
+    imageAsset?: string;
+    dim: number;
+  };
+  rail: {
+    mode: 'labels' | 'icons';
+    widthPx: number;
+    position: 'left' | 'top';
+  };
+  focus: {
+    widthPx: number;
+    glow: number;
+    scale: number;
+  };
+  home: {
+    layout: 'rows' | 'grid' | 'hero' | 'tiles' | 'wheel';
+  };
+  section: {
+    view: 'grid' | 'list';
+  };
+  backdrop: 'none' | 'focused';
+  attract: 'none' | 'showcase';
+  /** Theme editor chroma (accent + focus ring); absent = static. */
+  chroma?: {
+    mode: 'static' | 'variant' | 'animated';
+    variant?: ChromaVariant;
+    /** 0 = off, 1 = slow, 2 = medium, 3 = fast. */
+    speed?: number;
+  };
+}
+
+export type ChromaVariant =
+  | 'spectrum'
+  | 'violet'
+  | 'cyan'
+  | 'emerald'
+  | 'rose'
+  | 'amber'
+  | 'sunset';
+
+export interface TvThemeInfo {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  builtin: boolean;
+  tokens: TvThemeTokens;
+  previewAsset?: string;
+  backgroundDataUrl?: string;
+  previewDataUrl?: string;
+}
+
+export interface ThemeImportResult {
+  ok: boolean;
+  themeId?: string;
+  name?: string;
+  reason?: string;
+  canceled?: boolean;
+}
+
+export interface ThemeScanEntryResult {
+  file: string;
+  ok: boolean;
+  themeId?: string;
+  name?: string;
+  reason?: string;
 }
 
 export type TrimColorOption =
@@ -300,6 +518,10 @@ export interface NassauState {
    * sessions skip the consent dialog.
    */
   tvRemoteSystem?: { portalRestoreToken?: string; portalRestoreTokenEnc?: string };
+  /** Finished play sessions (capped), feeding playtime + monthly recap. */
+  playLog?: PlaySessionRecord[];
+  /** Achievement-provider settings (round-3 mock storage). */
+  detailSettings?: DetailSettings;
 }
 
 /** One paired phone for the TV Remote. Only the token hash persists. */
@@ -381,6 +603,8 @@ export interface IptvChannelInfo {
   countryCode?: string;
   countryName?: string;
   category?: string;
+  /** ISO 639-1 stream language codes (from tvg-language), when present. */
+  languages?: string[];
 }
 
 /** Persisted stream-health record, keyed by stream URL. */
@@ -573,6 +797,12 @@ declare global {
       }>;
       /** Fetch any M3U playlist URL's text via the main process. */
       fetchPlaylist: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>;
+      /** Fetch the iptv-org language playlist for a UI language (cached by main). */
+      fetchIptvLanguagePlaylist: (language: string) => Promise<{
+        ok: boolean;
+        text?: string;
+        error?: string;
+      }>;
       /** Persist a channel snapshot frame (JPEG data URL) under a stable key. */
       saveSnapshot: (key: string, dataUrl: string) => Promise<{ ok: boolean; savedAt?: number }>;
       /** Load a previously saved snapshot frame as a data URL. */
@@ -677,6 +907,42 @@ declare global {
       getTvSystemStatus: () => Promise<TvSystemStatus>;
       /** Gamepad: send one mapped controller command through main. */
       gamepadCommand: (command: TvRemoteCommand) => Promise<{ ok: boolean }>;
+      /** TV themes: list built-in + imported theme packs. */
+      themesList: () => Promise<TvThemeInfo[]>;
+      /** TV themes: import one pack (dialog, or explicit path for harness use). */
+      themesImportFile: (path?: string) => Promise<ThemeImportResult>;
+      /** TV themes: import every pack in a folder (dialog, or explicit dir). */
+      themesScanFolder: (dir?: string) => Promise<ThemeScanEntryResult[]>;
+      /** TV themes: remove a user-imported pack. */
+      themesRemove: (id: string) => Promise<ThemeImportResult>;
+      /** TV themes: save an editor-authored theme (always a new theme). */
+      themesSaveCustom: (name: string, tokens: TvThemeTokens) => Promise<ThemeImportResult>;
+      /** TV themes: open the installed-themes folder in the file manager. */
+      themesOpenFolder: () => Promise<{ ok: boolean; reason?: string }>;
+      /** Detail pages: fetch Steam metadata + ProtonDB for an item (consent-gated in main). */
+      fetchMetadata: (itemId: string) => Promise<{
+        ok: boolean;
+        reason?: string;
+        metadata?: ItemMetadata;
+        protondb?: ProtonDbInfo;
+      }>;
+      /** Detail pages: open the item's PDF manual in the reader window. */
+      openManual: (itemId: string) => Promise<{ ok: boolean }>;
+      /** Detail pages: page-flip / close the manual reader. */
+      manualKey: (key: 'PageDown' | 'PageUp' | 'close') => Promise<{ ok: boolean }>;
+      /** Detail pages: fires when the manual reader closes. */
+      onManualClosed: (cb: () => void) => () => void;
+      /** Playtime: fires when a tracked game session ends. */
+      onPlaySessionEnded: (
+        cb: (session: { itemId: string; startedAt: number; seconds: number }) => void
+      ) => () => void;
+      /** Achievements: fetch (or read cache) for one item; keys stay in main. */
+      getAchievements: (itemId: string) => Promise<{ ok: boolean; data?: AchievementData }>;
+      /** Achievements: write/clear a provider API key (write-only from renderer). */
+      setDetailKey: (
+        provider: 'ra' | 'steam',
+        value: string
+      ) => Promise<{ ok: boolean; raKeySet: boolean; steamKeySet: boolean }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {

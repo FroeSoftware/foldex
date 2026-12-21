@@ -59,6 +59,7 @@ import { sanitizeLogoUrl } from './utils/urlSafety';
 import { DropPosition, moveTabBy, moveTabRelative } from './utils/tabOrder';
 import { isOverlayOpen } from './utils/overlay';
 import { runHealthChecks } from './utils/iptvEngine';
+import { accumulatePlaytime, appendPlaySession } from './utils/detail';
 import { useGamepadCommands } from './hooks/useGamepad';
 
 function reorderByIds<T extends { id: string; order: number }>(
@@ -1587,7 +1588,33 @@ export const App: React.FC = () => {
   /* Playback outcomes from the standalone player window feed the health filter. */
   useEffect(() => {
     const off = window.nassau?.onPlaybackResult((url, ok) => recordHealth(url, ok));
-    return () => off?.();
+    /* Playtime: main reports each tracked game session's end;
+       accumulate per-item totals + the capped session log. */
+    const offSession = window.nassau?.onPlaySessionEnded((session) => {
+      if (!session || typeof session.itemId !== 'string') return;
+      const seconds = Math.max(0, Math.floor(session.seconds) || 0);
+      if (seconds < 5) return;
+      setState((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === session.itemId
+            ? {
+                ...i,
+                ...accumulatePlaytime(i, seconds, session.startedAt + seconds * 1000),
+              }
+            : i
+        ),
+        playLog: appendPlaySession(prev.playLog, {
+          itemId: session.itemId,
+          startedAt: session.startedAt,
+          seconds,
+        }),
+      }));
+    });
+    return () => {
+      off?.();
+      offSession?.();
+    };
   }, [recordHealth]);
 
   /* Closing the IPTV player resumes menu music that pause-on-launch
@@ -1641,19 +1668,28 @@ export const App: React.FC = () => {
     setIptvHealthProgress(null);
   }, []);
 
+  const tvMode = state.display.tvMode === true;
+
   // Health-check unchecked/stale channels whenever an IPTV tab is open —
   // but only with the user's consent and the automatic-checks toggle on.
   // The first time checks would run, ask first: probing contacts every
-  // channel's server, which can see the user's IP address.
+  // channel's server, which can see the user's IP address. TV mode
+  // probes its rendered channels the same way (visible-only there).
   useEffect(() => {
-    if (!loaded || !isIptvTab) return;
+    if (!loaded || (!isIptvTab && !tvMode)) return;
     if (healthMode === 'off') return;
     const staleMs = 7 * 24 * 60 * 60 * 1000;
     const now = Date.now();
     const visibleSet = new Set(visibleChannelUrls);
-    const entries = tabChannels
-      .filter((c) => c.streamUrl)
-      .filter((c) => healthMode === 'all' || visibleSet.has(c.streamUrl as string))
+    const source = tvMode
+      ? state.items.filter((c) => c.streamUrl)
+      : tabChannels.filter((c) => c.streamUrl);
+    const entries = source
+      .filter((c) =>
+        tvMode
+          ? visibleSet.has(c.streamUrl as string)
+          : healthMode === 'all' || visibleSet.has(c.streamUrl as string)
+      )
       .filter((c) => {
         const rec = healthRef.current[c.streamUrl as string];
         return !rec || now - rec.checkedAt > staleMs;
@@ -1680,12 +1716,39 @@ export const App: React.FC = () => {
   }, [
     loaded,
     isIptvTab,
+    tvMode,
     activeTab.id,
     tabChannels.length,
     state.iptvHealthConsent,
     healthMode,
     visibleChannelUrls,
   ]);
+
+  // TV-mode IPTV language index: stream URLs in the UI language,
+  // from iptv-org's per-language playlist. Null until loaded (or
+  // when unavailable) — the TV filter then uses its country
+  // fallback. Refetched when the UI language changes.
+  const [tvLanguageIndex, setTvLanguageIndex] = useState<{
+    language: string;
+    urls: ReadonlySet<string>;
+  } | null>(null);
+  useEffect(() => {
+    if (!tvMode) return;
+    let cancelled = false;
+    (async () => {
+      const res = await window.nassau?.fetchIptvLanguagePlaylist(language);
+      if (cancelled || !res?.ok || !res.text) return;
+      const urls = new Set(
+        parseM3u(res.text).map((ch) => ch.streamUrl)
+      );
+      setTvLanguageIndex({ language, urls });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tvMode, language]);
+  const tvLanguageUrls =
+    tvLanguageIndex?.language === language ? tvLanguageIndex.urls : null;
 
   const handleHealthConsent = (granted: boolean) => {
     setHealthConsentOpen(false);
@@ -1759,6 +1822,7 @@ export const App: React.FC = () => {
         countryCode: ch.countryCode,
         countryName: ch.countryName,
         category: ch.category,
+        languages: ch.languages,
         channelOrigin: origin,
         order: baseOrder + idx,
         createdAt: now + idx,
@@ -1770,37 +1834,48 @@ export const App: React.FC = () => {
   );
 
   const handleAddDefaultChannels = useCallback(
-    async (force = false) => {
+    async (force = false, tabId = activeTab.id, silent = false) => {
       const catalog = await ensureCatalog(force);
       if (!catalog) {
-        showToast(t('iptv.catalogFailed'));
+        if (!silent) showToast(t('iptv.catalogFailed'));
         return;
       }
-      const added = addChannelsToTab(activeTab.id, catalog, 'catalog');
+      const added = addChannelsToTab(tabId, catalog, 'catalog');
       setState((prev) => ({
         ...prev,
         tabs: prev.tabs.map((tab) =>
-          tab.id === activeTab.id ? { ...tab, defaultsLoaded: true } : tab
+          tab.id === tabId ? { ...tab, defaultsLoaded: true } : tab
         ),
       }));
-      showToast(
-        added > 0
-          ? t('iptv.defaultsAdded', { count: added })
-          : t('iptv.defaultsUpToDate')
-      );
+      if (!silent) {
+        showToast(
+          added > 0
+            ? t('iptv.defaultsAdded', { count: added })
+            : t('iptv.defaultsUpToDate')
+        );
+      }
     },
     [ensureCatalog, addChannelsToTab, activeTab.id, t]
   );
 
   // First open of an IPTV tab loads the default catalog automatically.
+  // TV mode browses IPTV tabs without making one the desktop active
+  // tab, so in TV mode every IPTV tab missing its defaults loads
+  // them (silently — the toast layer sits under the TV shell).
   const defaultsAutoLoadedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!loaded || !isIptvTab) return;
-    if (activeTab.defaultsLoaded) return;
-    if (defaultsAutoLoadedRef.current.has(activeTab.id)) return;
-    defaultsAutoLoadedRef.current.add(activeTab.id);
-    void handleAddDefaultChannels(false);
-  }, [loaded, isIptvTab, activeTab.id, activeTab.defaultsLoaded, handleAddDefaultChannels]);
+    if (!loaded) return;
+    const candidates = tvMode
+      ? state.tabs.filter((tab) => tab.kind === 'iptv' && !tab.defaultsLoaded)
+      : isIptvTab && !activeTab.defaultsLoaded
+        ? [activeTab]
+        : [];
+    for (const tab of candidates) {
+      if (defaultsAutoLoadedRef.current.has(tab.id)) continue;
+      defaultsAutoLoadedRef.current.add(tab.id);
+      void handleAddDefaultChannels(false, tab.id, tvMode);
+    }
+  }, [loaded, tvMode, state.tabs, isIptvTab, activeTab, handleAddDefaultChannels]);
 
   const handleSaveChannel = (data: ChannelFormData) => {
     const countryCode = /^[A-Z]{2}$/.test(data.countryCode) ? data.countryCode : undefined;
@@ -2053,7 +2128,6 @@ export const App: React.FC = () => {
     }
   }, [activeWebBookmarkId, closeWebView]);
 
-  const tvMode = state.display.tvMode === true;
   const tvNavRef = useRef<((command: TvRemoteCommand) => void) | null>(null);
 
   /* TV mode takes the window fullscreen; leaving it restores the
@@ -2299,6 +2373,10 @@ export const App: React.FC = () => {
       {tvMode ? (
         <TvShell
           state={state}
+          iptvHealth={iptvHealth}
+          tvLanguageUrls={tvLanguageUrls}
+          onPlaybackResult={recordHealth}
+          onVisibleChannelsChange={setVisibleChannelUrls}
           gamepads={gamepads}
           tvRemoteStatus={tvRemoteStatus}
           activeWebBookmark={activeWebBookmark}
@@ -2313,6 +2391,12 @@ export const App: React.FC = () => {
               items: prev.items.map((i) =>
                 i.id === item.id ? { ...i, favorite: i.favorite !== true } : i
               ),
+            }))
+          }
+          onPatchItem={(itemId, patch) =>
+            setState((prev) => ({
+              ...prev,
+              items: prev.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)),
             }))
           }
           onDeleteChannel={handleDeleteChannel}
@@ -2632,6 +2716,13 @@ export const App: React.FC = () => {
         onTvRemoteRevoke={(deviceId) => {
           void window.nassau?.tvRemoteRevoke(deviceId).then((s) => s && setTvRemoteStatus(s));
         }}
+        detailSettings={state.detailSettings}
+        onUpdateDetailSettings={(patch) =>
+          setState((prev) => ({
+            ...prev,
+            detailSettings: { ...(prev.detailSettings ?? {}), ...patch },
+          }))
+        }
         onOpenRemotePopup={() => {
           setSettingsOpen(false);
           void openRemotePopup();
