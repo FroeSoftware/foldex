@@ -111,22 +111,35 @@ function crc32Update(crc: number, chunk: Buffer): number {
   return c >>> 0;
 }
 
+/* Native zlib.crc32 (Node 20.15+) when available: the byte-loop
+   table version is the fallback. Cache-hit verification CRCs whole
+   ROMs, so the native path keeps launches fast. */
+const nativeCrc32 = (
+  zlib as unknown as { crc32?: (data: Buffer, value?: number) => number }
+).crc32;
+
+/** Advance a final-form CRC32 by one chunk. */
+function crc32Chunk(crc: number, chunk: Buffer): number {
+  if (nativeCrc32) return nativeCrc32(chunk, crc) >>> 0;
+  return (crc32Update(crc ^ 0xffffffff, chunk) ^ 0xffffffff) >>> 0;
+}
+
 /** CRC32 of a whole buffer, in the same form the zip directory stores. */
 export function crc32OfBuffer(data: Buffer): number {
-  return (crc32Update(0xffffffff, data) ^ 0xffffffff) >>> 0;
+  return crc32Chunk(0, data);
 }
 
 /** Stream a file's CRC32 (for verifying an extracted cache hit). */
 async function crc32OfFile(filePath: string): Promise<number | null> {
-  let crc = 0xffffffff;
+  let crc = 0;
   try {
     for await (const chunk of fs.createReadStream(filePath)) {
-      crc = crc32Update(crc, chunk as Buffer);
+      crc = crc32Chunk(crc, chunk as Buffer);
     }
   } catch {
     return null;
   }
-  return (crc ^ 0xffffffff) >>> 0;
+  return crc;
 }
 
 /* --- Central directory parsing --- */
@@ -461,7 +474,7 @@ async function extractEntryToFile(
   // write (audit L-8).
   const tmpPath = `${destPath}.part-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   let written = 0;
-  let crc = 0xffffffff;
+  let crc = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       written += chunk.length;
@@ -469,7 +482,7 @@ async function extractEntryToFile(
         callback(new ZipError('The ROM inside this zip is too large to extract safely.'));
         return;
       }
-      crc = crc32Update(crc, chunk);
+      crc = crc32Chunk(crc, chunk);
       callback(null, chunk);
     },
   });
@@ -497,7 +510,7 @@ async function extractEntryToFile(
       : new ZipError('Could not unzip this file — the zip may be damaged.');
   }
 
-  if (written !== entry.uncompressedSize || (crc ^ 0xffffffff) >>> 0 !== entry.crc32) {
+  if (written !== entry.uncompressedSize || crc !== entry.crc32) {
     fs.rmSync(tmpPath, { force: true });
     throw new ZipError('Could not unzip this file — the zip may be damaged.');
   }

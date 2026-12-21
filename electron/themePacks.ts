@@ -971,7 +971,9 @@ export function themesFolderUsageBytes(
       continue;
     }
     for (const entry of entries) {
-      if (++seen > 20000 || total > cap) return total;
+      // A folder too large to walk counts as over quota, never under.
+      if (++seen > 20000) return cap + 1;
+      if (total > cap) return total;
       const full = path.join(dir, entry.name);
       try {
         const stat = fs.lstatSync(full);

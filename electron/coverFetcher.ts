@@ -94,13 +94,14 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
 
     // Cache hit: re-verify the stored bytes before trusting them —
     // a pre-fix or tampered cache file must not be served as a
-    // cover (audit B8). Headers live in the first bytes; a 256 KiB
-    // prefix covers every format's dimension fields.
+    // cover (audit B8). Headers live in the first bytes; a 1 MiB
+    // prefix covers every format's dimension fields (JPEG SOF can
+    // sit behind large APP/EXIF segments).
     for (const ext of ['.jpg', '.jpeg', '.png', '.webp', '.gif']) {
       const cached = path.join(cacheDir, `${hash}${ext}`);
       try {
         if (!fs.existsSync(cached) || fs.statSync(cached).size === 0) continue;
-        const head = readFilePrefixSync(cached, 256 * 1024);
+        const head = readFilePrefixSync(cached, 1024 * 1024);
         if (head && imageWithinDimensionCap(head)) return cached;
         fs.rmSync(cached, { force: true }); // poisoned/legacy entry: refetch
       } catch {

@@ -415,7 +415,9 @@ export function readFileWithinCapSync(filePath: string, maxBytes: number): Buffe
   } catch {
     return null;
   }
-  const buf = readFilePrefixSync(filePath, maxBytes);
+  // Read one byte past the cap so a file that grows between stat
+  // and read is still refused rather than silently truncated.
+  const buf = readFilePrefixSync(filePath, maxBytes + 1);
   if (!buf || buf.length > maxBytes) return null;
   return buf;
 }
