@@ -608,6 +608,7 @@ export const pt: Record<string, string> = {
   'tv.connectTitle': "Ligue o telemóvel",
   'remote.turnOff': "Desativar o controle",
   'tv.connectHint': "Digitalize o código QR, ou abra o endereço no telemóvel e escreva o código.",
+  'tv.connectWarning': "Um telemóvel ligado pode escrever e clicar em qualquer lugar deste computador. Ligue-o apenas numa rede doméstica de confiança. A ligação expira após 30 dias.",
   'tv.connectContinue': "Continuar",
   'tv.connectStarting': "A iniciar o controlo…",
   'tv.connectPaired': "Telemóvel ligado!",

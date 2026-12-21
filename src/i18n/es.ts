@@ -608,6 +608,7 @@ export const es: Record<string, string> = {
   'tv.connectTitle': "Conecta tu teléfono",
   'remote.turnOff': "Desactivar el mando",
   'tv.connectHint': "Escanea el código QR, o abre la dirección en tu teléfono y escribe el código.",
+  'tv.connectWarning': "Un teléfono vinculado puede escribir y hacer clic en cualquier parte de este ordenador. Vincúlalo solo en una red doméstica de confianza. La vinculación caduca a los 30 días.",
   'tv.connectContinue': "Continuar",
   'tv.connectStarting': "Iniciando el control…",
   'tv.connectPaired': "¡Teléfono conectado!",

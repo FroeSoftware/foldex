@@ -608,6 +608,7 @@ export const de: Record<string, string> = {
   'tv.connectTitle': "Handy verbinden",
   'remote.turnOff': "Fernbedienung ausschalten",
   'tv.connectHint': "Scanne den QR-Code oder öffne die Adresse auf deinem Handy und gib den Code ein.",
+  'tv.connectWarning': "Ein verbundenes Handy kann überall auf diesem Computer tippen und klicken. Verbinde es nur in einem vertrauenswürdigen Heimnetzwerk. Die Verbindung läuft nach 30 Tagen ab.",
   'tv.connectContinue': "Weiter",
   'tv.connectStarting': "Fernbedienung startet…",
   'tv.connectPaired': "Handy verbunden!",

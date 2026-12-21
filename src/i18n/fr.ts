@@ -608,6 +608,7 @@ export const fr: Record<string, string> = {
   'tv.connectTitle': "Connectez votre téléphone",
   'remote.turnOff': "Désactiver la télécommande",
   'tv.connectHint': "Scannez le code QR, ou ouvrez l’adresse sur votre téléphone et saisissez le code.",
+  'tv.connectWarning': "Un téléphone appairé peut taper et cliquer partout sur cet ordinateur. Appairez-le uniquement sur un réseau domestique de confiance. L’appairage expire après 30 jours.",
   'tv.connectContinue': "Continuer",
   'tv.connectStarting': "Démarrage de la télécommande…",
   'tv.connectPaired': "Téléphone connecté !",

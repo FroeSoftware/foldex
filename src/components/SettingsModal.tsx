@@ -1306,6 +1306,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 ? t('tv.connectExpired')
                                 : t('settings.tvRemotePairDesc')}
                           </div>
+                          <div className="pref-desc tvremote-warning">
+                            {t('tv.connectWarning')}
+                          </div>
                           <div className="tvremote-code" aria-label={t('settings.tvRemoteCodeLabel')}>
                             {tvRemoteStatus.pairingCode}
                           </div>

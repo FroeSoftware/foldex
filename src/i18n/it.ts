@@ -608,6 +608,7 @@ export const it: Record<string, string> = {
   'tv.connectTitle': "Collega il telefono",
   'remote.turnOff': "Disattiva telecomando",
   'tv.connectHint': "Scansiona il codice QR, oppure apri l’indirizzo sul telefono e digita il codice.",
+  'tv.connectWarning': "Un telefono collegato può scrivere e fare clic ovunque su questo computer. Collegalo solo su una rete domestica fidata. Il collegamento scade dopo 30 giorni.",
   'tv.connectContinue': "Continua",
   'tv.connectStarting': "Avvio del telecomando…",
   'tv.connectPaired': "Telefono connesso!",

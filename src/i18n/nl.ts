@@ -608,6 +608,7 @@ export const nl: Record<string, string> = {
   'tv.connectTitle': "Verbind je telefoon",
   'remote.turnOff': "Afstandsbediening uitschakelen",
   'tv.connectHint': "Scan de QR-code, of open het adres op je telefoon en typ de code.",
+  'tv.connectWarning': "Een verbonden telefoon kan overal op deze computer typen en klikken. Verbind hem alleen op een vertrouwd thuisnetwerk. De verbinding verloopt na 30 dagen.",
   'tv.connectContinue': "Doorgaan",
   'tv.connectStarting': "Afstandsbediening start…",
   'tv.connectPaired': "Telefoon verbonden!",

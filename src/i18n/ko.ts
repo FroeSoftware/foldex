@@ -608,6 +608,7 @@ export const ko: Record<string, string> = {
   'tv.connectTitle': "휴대폰 연결",
   'remote.turnOff': "리모컨 끄기",
   'tv.connectHint': "QR 코드를 스캔하거나 휴대폰에서 주소를 열고 코드를 입력하세요.",
+  'tv.connectWarning': "연결된 휴대폰은 이 컴퓨터 어디에서나 입력하고 클릭할 수 있습니다. 신뢰할 수 있는 가정용 네트워크에서만 연결하세요. 연결은 30일 후 만료됩니다.",
   'tv.connectContinue': "계속",
   'tv.connectStarting': "리모컨 시작 중…",
   'tv.connectPaired': "휴대폰이 연결되었습니다!",

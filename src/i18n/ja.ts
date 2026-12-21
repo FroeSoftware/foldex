@@ -608,6 +608,7 @@ export const ja: Record<string, string> = {
   'tv.connectTitle': "スマホを接続",
   'remote.turnOff': "リモコンをオフにする",
   'tv.connectHint': "QRコードをスキャンするか、スマホでアドレスを開いてコードを入力してください。",
+  'tv.connectWarning': "接続したスマートフォンは、このコンピューターのどこでも入力やクリックができます。信頼できる自宅のネットワークでのみ接続してください。接続は30日で期限切れになります。",
   'tv.connectContinue': "続ける",
   'tv.connectStarting': "リモートを起動中…",
   'tv.connectPaired': "スマホが接続されました！",

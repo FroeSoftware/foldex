@@ -633,6 +633,7 @@ export const en: Record<string, string> = {
   'tv.connectTitle': "Connect Your Phone",
   'remote.turnOff': "Turn off remote",
   'tv.connectHint': "Scan the QR code, or open the address on your phone and type the code.",
+  'tv.connectWarning': "A paired phone can type and click anywhere on this computer. Only pair on a trusted home network. Pairing expires after 30 days.",
   'tv.connectContinue': "Continue",
   'tv.connectStarting': "Starting the remote…",
   'tv.connectPaired': "Phone connected!",

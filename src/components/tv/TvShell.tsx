@@ -2252,6 +2252,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
               <div className="tv-pair-info">
                 <div className="tv-pair-title">{t('settings.tvRemotePairTitle')}</div>
                 <div className="tv-pair-desc">{t('settings.tvRemotePairDesc')}</div>
+                <div className="tv-pair-warning">{t('tv.connectWarning')}</div>
                 <div className="tv-pair-code">{status.pairingCode}</div>
                 <div className="tv-pair-url">{status.url}</div>
                 <button
@@ -2886,6 +2887,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
                       ? t('tv.connectAlreadyPaired')
                       : t('tv.connectHint')}
             </div>
+            <div className="tv-connect-warning">{t('tv.connectWarning')}</div>
             <div className="tv-connect-actions">
               <button
                 type="button"

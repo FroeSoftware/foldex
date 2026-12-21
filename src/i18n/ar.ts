@@ -608,6 +608,7 @@ export const ar: Record<string, string> = {
   'tv.connectTitle': "صل هاتفك",
   'remote.turnOff': "إيقاف الريموت",
   'tv.connectHint': "امسح رمز QR، أو افتح العنوان على هاتفك واكتب الرمز.",
+  'tv.connectWarning': "يمكن للهاتف المتصل الكتابة والنقر في أي مكان على هذا الكمبيوتر. اتصل فقط على شبكة منزلية موثوقة. ينتهي الاتصال بعد 30 يومًا.",
   'tv.connectContinue': "متابعة",
   'tv.connectStarting': "جارٍ بدء التحكم…",
   'tv.connectPaired': "اتصل الهاتف!",

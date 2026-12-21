@@ -608,6 +608,7 @@ export const zh: Record<string, string> = {
   'tv.connectTitle': "连接手机",
   'remote.turnOff': "关闭遥控器",
   'tv.connectHint': "扫描二维码，或在手机上打开该地址并输入代码。",
+  'tv.connectWarning': "已连接的手机可以在这台电脑的任何位置打字和点击。仅在受信任的家庭网络上连接。连接将在30天后过期。",
   'tv.connectContinue': "继续",
   'tv.connectStarting': "正在启动遥控器…",
   'tv.connectPaired': "手机已连接！",
