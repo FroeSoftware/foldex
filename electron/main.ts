@@ -505,35 +505,33 @@ const GENERIC_USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
 /**
- * Session-level network policy for both windows:
+ * The IPTV player window's own session partition (audit A16). No
+ * "persist:" prefix, so the session is in-memory only: nothing the
+ * player loads (stream cookies, cache, storage) touches disk or
+ * shares state with the main window, and the nassau-media://
+ * protocol handler — registered on the default session only — does
+ * not exist here, so untrusted stream content in the player cannot
+ * reach local media files even through a renderer bug.
+ */
+const PLAYER_PARTITION = 'nassau-player';
+
+/**
+ * Session-level network policy, applied identically to the default
+ * session (main window) and the player session:
  * - a generic browser user-agent (no Electron/OS fingerprint, L6);
  * - every http(s) request (streams, HLS segments, logos, probes) is
- *   checked per hop: private/LAN targets are blocked unless the host
- *   belongs to a user-added channel or playlist, and hostnames that
- *   resolve to private addresses are blocked (H1/M2);
+ *   checked per hop: private/LAN targets are blocked unless the
+ *   origin belongs to a user-added channel or playlist (so user LAN
+ *   streams still play in the player, catalog private hosts stay
+ *   blocked), and hostnames that resolve to private addresses are
+ *   blocked (H1/M2);
  * - Set-Cookie headers are stripped so stream servers can't plant
  *   persistent identifiers (L7);
  * - downloads are denied outright (audit A11): Nassau's own pages
  *   never legitimately download files — web-section downloads live
  *   in their per-bookmark partitions with their own handler.
  */
-function registerNetworkGuards(): void {
-  applyNetworkGuards(session.defaultSession);
-  // The isolated preview/capture view gets the same policy on its
-  // own session (audit A3): catalog streams stay off the LAN, user
-  // channel origins stay reachable, cookies never stick.
-  const previewSession = session.fromPartition('nassau-preview');
-  applyNetworkGuards(previewSession);
-  previewSession.setPermissionRequestHandler((_contents, _permission, callback) => {
-    callback(false);
-  });
-  previewSession.setPermissionCheckHandler(() => false);
-  previewSession.on('will-download', (event) => {
-    event.preventDefault();
-  });
-}
-
-function applyNetworkGuards(ses: Electron.Session): void {
+function applySessionGuards(ses: Electron.Session): void {
   ses.setUserAgent(GENERIC_USER_AGENT);
 
   ses.webRequest.onBeforeRequest(
@@ -596,6 +594,41 @@ function applyNetworkGuards(ses: Electron.Session): void {
   ses.on('will-download', (event) => {
     event.preventDefault();
   });
+}
+
+function registerNetworkGuards(): void {
+  const playerSession = session.fromPartition(PLAYER_PARTITION);
+  applySessionGuards(session.defaultSession);
+  applySessionGuards(playerSession);
+  // The isolated preview/capture view gets the same policy on its
+  // own session (audit A3): catalog streams stay off the LAN, user
+  // channel origins stay reachable, cookies never stick, and the
+  // nassau-media:// handler does not exist there either.
+  const previewSession = session.fromPartition('nassau-preview');
+  applySessionGuards(previewSession);
+  previewSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+  previewSession.setPermissionCheckHandler(() => false);
+  // Nassau needs no mic/camera/geolocation/notifications — deny all
+  // on the default session. The player session additionally allows
+  // fullscreen, but only for the player window's own contents (its
+  // whole job; the deny-all handler previously also blocked the
+  // player's HTML fullscreen with "Permissions check failed").
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  const isPlayerContents = (contents: Electron.WebContents | null): boolean =>
+    Boolean(
+      contents && playerWindow && !playerWindow.isDestroyed() && contents === playerWindow.webContents
+    );
+  playerSession.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(permission === 'fullscreen' && isPlayerContents(contents));
+  });
+  playerSession.setPermissionCheckHandler(
+    (contents, permission) => permission === 'fullscreen' && isPlayerContents(contents)
+  );
 }
 
 function registerMediaProtocol(): void {
@@ -674,6 +707,9 @@ function registerMediaProtocol(): void {
       return new Response('Internal media error', { status: 500 });
     }
   };
+  // protocol.handle registers on the default session only: the
+  // player partition and web-bookmark partitions have no
+  // nassau-media handler at all (audit A16).
   protocol.handle('nassau-media', handleMedia);
   protocol.handle('foldex-media', handleMedia);
 }
@@ -902,6 +938,9 @@ function openPlayerWindow(payload: PlayerPayload): void {
     icon: variantIconPath(currentIconVariant),
     backgroundColor: '#111111',
     webPreferences: {
+      // Own in-memory session (audit A16): no shared storage/cache
+      // with the main window and no nassau-media:// handler.
+      partition: PLAYER_PARTITION,
       // Minimal player bridge: payload in, playback results out, close.
       // The player never gets launch/save/pick APIs.
       preload: path.join(__dirname, 'playerPreload.js'),
@@ -5564,6 +5603,12 @@ function registerIpcHandlers(): void {
           await session.defaultSession.clearCache();
           await session.defaultSession.clearStorageData();
           await session.defaultSession.clearAuthCache();
+          // Player session is in-memory only, but clear it too so
+          // no stream cache survives the button press.
+          const playerSession = session.fromPartition(PLAYER_PARTITION);
+          await playerSession.clearCache();
+          await playerSession.clearStorageData();
+          await playerSession.clearAuthCache();
           const livePartitions = stateBookmarks(currentState())
             .map((b) => (typeof b.id === 'string' ? b.id : ''))
             .filter(Boolean)
@@ -5624,20 +5669,9 @@ async function waitForWidevineComponents(): Promise<void> {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   const widevineReady = waitForWidevineComponents();
-  // Nassau needs no mic/camera/geolocation/notifications — deny all,
-  // except fullscreen for the player window (its whole job). The
-  // deny-all handler previously also blocked the player's HTML
-  // fullscreen with "Permissions check failed".
-  const isPlayerContents = (contents: Electron.WebContents | null): boolean =>
-    Boolean(
-      contents && playerWindow && !playerWindow.isDestroyed() && contents === playerWindow.webContents
-    );
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    callback(permission === 'fullscreen' && isPlayerContents(webContents));
-  });
-  session.defaultSession.setPermissionCheckHandler(
-    (webContents, permission) => permission === 'fullscreen' && isPlayerContents(webContents)
-  );
+  // Session guards + permission handlers (default deny-all, player
+  // fullscreen-only) are registered in registerNetworkGuards below,
+  // before any window exists.
   migrateLegacyProfile();
   await initEncryption();
   // Apply the saved icon variant before the first window exists, so

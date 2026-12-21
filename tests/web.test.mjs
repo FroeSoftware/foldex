@@ -1,5 +1,7 @@
 // Logic tests for electron/webBookmarks.ts + web state validation — run via npm test.
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
 import {
   isExecutableDownload,
@@ -339,6 +341,22 @@ check('isExecutableDownload allows ordinary downloads', () => {
   ]) {
     assert.equal(isExecutableDownload(name), false, String(name));
   }
+});
+
+/* --- A16: player session isolation wiring --- */
+
+check('player window uses its own guarded in-memory partition', () => {
+  const main = fs.readFileSync(path.join(process.cwd(), 'electron/main.ts'), 'utf-8');
+  // Non-persistent partition (no persist: prefix) for the player.
+  assert.ok(main.includes("const PLAYER_PARTITION = 'nassau-player';"));
+  assert.ok(main.includes('partition: PLAYER_PARTITION,'));
+  // The same guard stack applies to both sessions.
+  assert.ok(main.includes('applySessionGuards(session.defaultSession);'));
+  assert.ok(main.includes('applySessionGuards(playerSession);'));
+  // nassau-media is registered on the default session only — never
+  // on the player session.
+  assert.ok(!main.includes('playerSession.protocol'));
+  assert.ok(!main.includes("fromPartition(PLAYER_PARTITION).protocol"));
 });
 
 console.log(`web: ${passed} checks passed`);
