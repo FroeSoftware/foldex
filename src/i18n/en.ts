@@ -606,6 +606,7 @@ export const en: Record<string, string> = {
   'detail.providersNote': 'Achievement keys (RetroAchievements, Steam) are set in desktop Settings.',
   'settings.detailProviders': 'Achievement providers',
   'settings.detailProvidersDesc': 'Keys for game-page achievements. Stored only on this computer.',
+  'settings.noKeyringNotice': 'No system keyring was found, so saved API keys and channel passwords are stored unencrypted in Nassau\'s private settings file on this computer.',
   'settings.raUsername': 'RetroAchievements username',
   'settings.raApiKey': 'RetroAchievements API key',
   'settings.steamApiKey': 'Steam Web API key',

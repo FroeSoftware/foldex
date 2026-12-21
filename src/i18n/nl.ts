@@ -581,6 +581,7 @@ export const nl: Record<string, string> = {
   'detail.providersNote': 'Prestatiesleutels (RetroAchievements, Steam) staan in desktop-Instellingen.',
   'settings.detailProviders': 'Prestatieproviders',
   'settings.detailProvidersDesc': 'Sleutels voor prestaties op gamepagina’s. Alleen op deze computer bewaard.',
+  "settings.noKeyringNotice": "Er is geen systeem-sleutelhanger gevonden, dus opgeslagen API-sleutels en kanaalwachtwoorden worden onversleuteld bewaard in Nassaus privé-instellingenbestand op deze computer.",
   'settings.raUsername': 'RetroAchievements-gebruikersnaam',
   'settings.raApiKey': 'RetroAchievements API-sleutel',
   'settings.steamApiKey': 'Steam Web API-sleutel',

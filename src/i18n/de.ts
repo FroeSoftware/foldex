@@ -581,6 +581,7 @@ export const de: Record<string, string> = {
   'detail.providersNote': 'Erfolgs-Schlüssel (RetroAchievements, Steam) stehen in den Desktop-Einstellungen.',
   'settings.detailProviders': 'Erfolgs-Anbieter',
   'settings.detailProvidersDesc': 'Schlüssel für Erfolge auf Spielseiten. Nur auf diesem Computer gespeichert.',
+  "settings.noKeyringNotice": "Es wurde kein System-Schlüsselbund gefunden. Gespeicherte API-Schlüssel und Kanalpasswörter werden daher unverschlüsselt in Nassaus privater Einstellungsdatei auf diesem Computer gespeichert.",
   'settings.raUsername': 'RetroAchievements-Benutzername',
   'settings.raApiKey': 'RetroAchievements-API-Schlüssel',
   'settings.steamApiKey': 'Steam-Web-API-Schlüssel',

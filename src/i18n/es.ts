@@ -581,6 +581,7 @@ export const es: Record<string, string> = {
   'detail.providersNote': 'Las claves de logros (RetroAchievements, Steam) se ponen en Ajustes del escritorio.',
   'settings.detailProviders': 'Proveedores de logros',
   'settings.detailProvidersDesc': 'Claves para los logros en la página del juego. Solo se guardan en este equipo.',
+  "settings.noKeyringNotice": "No se encontró un llavero del sistema, por lo que las claves API y contraseñas de canales guardadas se almacenan sin cifrar en el archivo de ajustes privado de Nassau en este equipo.",
   'settings.raUsername': 'Usuario de RetroAchievements',
   'settings.raApiKey': 'Clave API de RetroAchievements',
   'settings.steamApiKey': 'Clave Steam Web API',

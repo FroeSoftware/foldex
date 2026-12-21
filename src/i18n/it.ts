@@ -581,6 +581,7 @@ export const it: Record<string, string> = {
   'detail.providersNote': 'Le chiavi obiettivi (RetroAchievements, Steam) sono nelle Impostazioni desktop.',
   'settings.detailProviders': 'Fornitori di obiettivi',
   'settings.detailProvidersDesc': 'Chiavi per gli obiettivi nelle pagine gioco. Salvate solo su questo computer.',
+  "settings.noKeyringNotice": "Non è stato trovato alcun portachiavi di sistema, quindi le chiavi API e le password dei canali salvate sono memorizzate senza crittografia nel file di impostazioni privato di Nassau su questo computer.",
   'settings.raUsername': 'Utente RetroAchievements',
   'settings.raApiKey': 'Chiave API RetroAchievements',
   'settings.steamApiKey': 'Chiave Steam Web API',

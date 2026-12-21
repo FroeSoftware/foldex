@@ -4527,6 +4527,13 @@ function registerIpcHandlers(): void {
     }
   );
 
+  // Audit B17: the no-keyring plaintext fallback must not be silent.
+  // Settings asks once on open and shows a one-line notice when
+  // secrets are stored unencrypted (0600 file) instead.
+  handleMain('nassau:get-encryption-status', { encryptionAvailable: false }, async () => ({
+    encryptionAvailable: encryptionAvailable(),
+  }));
+
   handleMain('nassau:get-achievements', { ok: false }, async (_event, itemId?: unknown) => {
     if (typeof itemId !== 'string' || !itemId) return { ok: false };
     const state = currentState();

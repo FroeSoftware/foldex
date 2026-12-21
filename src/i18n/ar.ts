@@ -581,6 +581,7 @@ export const ar: Record<string, string> = {
   'detail.providersNote': 'مفاتيح الإنجازات (RetroAchievements، Steam) في إعدادات سطح المكتب.',
   'settings.detailProviders': 'مزودو الإنجازات',
   'settings.detailProvidersDesc': 'مفاتيح إنجازات صفحات الألعاب. تُحفظ على هذا الجهاز فقط.',
+  "settings.noKeyringNotice": "لم يتم العثور على سلسلة مفاتيح للنظام، لذلك تُحفظ مفاتيح API وكلمات مرور القنوات المحفوظة دون تشفير في ملف إعدادات Nassau الخاص على هذا الكمبيوتر.",
   'settings.raUsername': 'اسم RetroAchievements',
   'settings.raApiKey': 'مفتاح RetroAchievements API',
   'settings.steamApiKey': 'مفتاح Steam Web API',

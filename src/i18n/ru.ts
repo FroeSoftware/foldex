@@ -581,6 +581,7 @@ export const ru: Record<string, string> = {
   'detail.providersNote': 'Ключи достижений (RetroAchievements, Steam) — в настройках рабочего стола.',
   'settings.detailProviders': 'Провайдеры достижений',
   'settings.detailProvidersDesc': 'Ключи достижений на страницах игр. Хранятся только на этом компьютере.',
+  "settings.noKeyringNotice": "Системная связка ключей не найдена, поэтому сохранённые ключи API и пароли каналов хранятся без шифрования в частном файле настроек Nassau на этом компьютере.",
   'settings.raUsername': 'Имя RetroAchievements',
   'settings.raApiKey': 'API-ключ RetroAchievements',
   'settings.steamApiKey': 'Ключ Steam Web API',

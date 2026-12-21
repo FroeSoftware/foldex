@@ -164,4 +164,5 @@ contextBridge.exposeInMainWorld('nassau', {
   getAchievements: (itemId: string) => ipcRenderer.invoke('nassau:get-achievements', itemId),
   setDetailKey: (provider: string, value: string) =>
     ipcRenderer.invoke('nassau:set-detail-key', provider, value),
+  getEncryptionStatus: () => ipcRenderer.invoke('nassau:get-encryption-status'),
 });

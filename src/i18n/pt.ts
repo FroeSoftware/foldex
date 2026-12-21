@@ -581,6 +581,7 @@ export const pt: Record<string, string> = {
   'detail.providersNote': 'As chaves de conquistas (RetroAchievements, Steam) ficam nas Definições do ambiente de trabalho.',
   'settings.detailProviders': 'Fornecedores de conquistas',
   'settings.detailProvidersDesc': 'Chaves para conquistas nas páginas de jogo. Guardadas só neste computador.',
+  "settings.noKeyringNotice": "Não foi encontrado nenhum porta-chaves do sistema, por isso as chaves API e palavras-passe de canais guardadas ficam armazenadas sem encriptação no ficheiro de definições privado do Nassau neste computador.",
   'settings.raUsername': 'Utilizador RetroAchievements',
   'settings.raApiKey': 'Chave API RetroAchievements',
   'settings.steamApiKey': 'Chave Steam Web API',

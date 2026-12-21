@@ -581,6 +581,7 @@ export const zh: Record<string, string> = {
   'detail.providersNote': '成就密钥（RetroAchievements、Steam）在桌面设置中填写。',
   'settings.detailProviders': '成就提供者',
   'settings.detailProvidersDesc': '游戏页面成就所用密钥。仅保存在此计算机上。',
+  "settings.noKeyringNotice": "未找到系统密钥环，因此保存的 API 密钥和频道密码将以未加密形式存储在此电脑上 Nassau 的私有设置文件中。",
   'settings.raUsername': 'RetroAchievements 用户名',
   'settings.raApiKey': 'RetroAchievements API 密钥',
   'settings.steamApiKey': 'Steam Web API 密钥',

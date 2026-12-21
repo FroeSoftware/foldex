@@ -581,6 +581,7 @@ export const fr: Record<string, string> = {
   'detail.providersNote': 'Les clés de succès (RetroAchievements, Steam) se règlent dans les Réglages du bureau.',
   'settings.detailProviders': 'Fournisseurs de succès',
   'settings.detailProvidersDesc': 'Clés pour les succès des pages de jeu. Stockées uniquement sur cet ordinateur.',
+  "settings.noKeyringNotice": "Aucun trousseau système n'a été trouvé : les clés API et mots de passe de chaînes enregistrés sont donc stockés sans chiffrement dans le fichier de réglages privé de Nassau sur cet ordinateur.",
   'settings.raUsername': 'Nom RetroAchievements',
   'settings.raApiKey': 'Clé API RetroAchievements',
   'settings.steamApiKey': 'Clé Steam Web API',

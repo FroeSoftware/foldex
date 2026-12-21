@@ -581,6 +581,7 @@ export const ja: Record<string, string> = {
   'detail.providersNote': '実績キー（RetroAchievements、Steam）はデスクトップ設定で入力します。',
   'settings.detailProviders': '実績プロバイダー',
   'settings.detailProvidersDesc': 'ゲームページの実績用キー。このコンピュータにのみ保存されます。',
+  "settings.noKeyringNotice": "システムのキーリングが見つからないため、保存された API キーとチャンネルのパスワードは、このコンピューター上の Nassau のプライベート設定ファイルに暗号化されずに保存されます。",
   'settings.raUsername': 'RetroAchievementsユーザー名',
   'settings.raApiKey': 'RetroAchievements APIキー',
   'settings.steamApiKey': 'Steam Web APIキー',

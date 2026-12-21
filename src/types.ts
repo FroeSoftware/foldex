@@ -979,6 +979,8 @@ declare global {
         provider: 'ra' | 'steam',
         value: string
       ) => Promise<{ ok: boolean; raKeySet: boolean; steamKeySet: boolean }>;
+      /** Whether a system keyring encrypts stored secrets (B17 notice). */
+      getEncryptionStatus: () => Promise<{ encryptionAvailable: boolean }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {

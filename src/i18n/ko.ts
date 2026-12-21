@@ -581,6 +581,7 @@ export const ko: Record<string, string> = {
   'detail.providersNote': '업적 키(RetroAchievements, Steam)는 데스크톱 설정에서 입력합니다.',
   'settings.detailProviders': '업적 제공자',
   'settings.detailProvidersDesc': '게임 페이지 업적용 키. 이 컴퓨터에만 저장됩니다.',
+  "settings.noKeyringNotice": "시스템 키링을 찾을 수 없어 저장된 API 키와 채널 비밀번호가 이 컴퓨터의 Nassau 개인 설정 파일에 암호화되지 않은 상태로 저장됩니다.",
   'settings.raUsername': 'RetroAchievements 사용자 이름',
   'settings.raApiKey': 'RetroAchievements API 키',
   'settings.steamApiKey': 'Steam Web API 키',
