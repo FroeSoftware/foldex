@@ -9,11 +9,14 @@ import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import {
   BUILTIN_THEMES,
   dedupeThemeId,
   importThemePack,
   listThemes,
+  MAX_THEME_SCAN_PACKS,
+  MAX_THEMES_TOTAL_BYTES,
   parseThemePack,
   removeTheme,
   resolveTheme,
@@ -21,6 +24,7 @@ import {
   scanThemeFolder,
   slugifyThemeId,
   sniffImageType,
+  themesFolderUsageBytes,
   validateThemeManifest,
 } from '../electron/themePacks.ts';
 import {
@@ -75,33 +79,35 @@ function buildZip(entries) {
   const locals = [];
   const centrals = [];
   let offset = 0;
-  for (const { name, data } of entries) {
+  for (const { name, data, crcOverride, deflate } of entries) {
     const nameBuf = Buffer.from(name, 'utf-8');
-    const crc = crc32(data);
+    const crc = crcOverride ?? crc32(data);
+    const stored = deflate ? zlib.deflateRawSync(data) : data;
+    const method = deflate ? 8 : 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x800, 6); // UTF-8 names
-    local.writeUInt16LE(0, 8); // stored
+    local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(stored.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
-    locals.push(local, nameBuf, data);
+    locals.push(local, nameBuf, stored);
 
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x800, 8);
-    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(stored.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(nameBuf.length, 28);
     central.writeUInt32LE(offset, 42);
     centrals.push(central, nameBuf);
-    offset += 30 + nameBuf.length + data.length;
+    offset += 30 + nameBuf.length + stored.length;
   }
   const cdSize = centrals.reduce((sum, b) => sum + b.length, 0);
   const eocd = Buffer.alloc(22);
@@ -430,6 +436,59 @@ await check('non-zip file is rejected', async () => {
   assert.equal(res.ok, false);
 });
 
+/* --- deep-audit 2026-12-21 L-3/L-6/L-7: pack hardening --- */
+
+await check('pack with directory entries is accepted, dirs skipped (L-7/PoC 10)', async () => {
+  const pack = writePack('dir-entry.nassautheme', [
+    { name: 'assets/', data: Buffer.alloc(0) },
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest())) },
+  ]);
+  const res = await parseThemePack(pack);
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.theme.id, 'test-theme');
+});
+
+await check('CRC-corrupt pack entry is rejected (L-7/PoC 13)', async () => {
+  const manifest = validManifest();
+  manifest.tokens.background = { kind: 'image', imageAsset: 'bg.png', dim: 0 };
+  const pack = writePack('crc-corrupt.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+    { name: 'bg.png', data: PNG_BYTES, crcOverride: 0xdeadbeef },
+  ]);
+  const res = await parseThemePack(pack);
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /could not be read/);
+});
+
+await check('high-ratio theme entry is rejected like ROM bombs (L-7/PoC 05)', async () => {
+  const manifest = validManifest();
+  manifest.tokens.background = { kind: 'image', imageAsset: 'bg.png', dim: 0 };
+  const bomb = Buffer.concat([PNG_BYTES, Buffer.alloc(2 * 1024 * 1024, 0)]);
+  const pack = writePack('ratio.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+    { name: 'bg.png', data: bomb, deflate: true },
+  ]);
+  const res = await parseThemePack(pack);
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /expands implausibly/);
+});
+
+await check('dot-segment and backslash entry names are rejected (L-7)', async () => {
+  for (const [file, entryName] of [
+    ['dot-seg.nassautheme', 'a/./b.txt'],
+    // Backslashes normalize to '/' at listing time, so this is '../evil.txt'.
+    ['backslash.nassautheme', '..\\evil.txt'],
+  ]) {
+    const pack = writePack(file, [
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest())) },
+      { name: entryName, data: Buffer.from('x') },
+    ]);
+    const res = await parseThemePack(pack);
+    assert.equal(res.ok, false, entryName);
+    assert.match(res.reason, /unsafe/);
+  }
+});
+
 /* --- storage round-trip --- */
 
 const userData = path.join(tmp, 'userData');
@@ -480,6 +539,122 @@ await check('removeTheme removes user packs only', () => {
   assert.equal(removeTheme(userData, 'test-theme').ok, true);
   assert.ok(!listThemes(userData).some((t) => t.id === 'test-theme'));
   assert.equal(removeTheme(userData, 'test-theme').ok, false);
+});
+
+await check('overwrite removes stale background/preview of a changed kind (L-3)', async () => {
+  const dir = path.join(userData, 'themes', 'test-theme');
+  const withPng = validManifest();
+  withPng.tokens.background = { kind: 'image', imageAsset: 'bg.png', dim: 0 };
+  withPng.previewAsset = 'preview.png';
+  await importThemePack(userData, writePack('stale-1.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(withPng)) },
+    { name: 'bg.png', data: PNG_BYTES },
+    { name: 'preview.png', data: PNG_BYTES },
+  ]));
+  assert.ok(fs.existsSync(path.join(dir, 'background.png')));
+  assert.ok(fs.existsSync(path.join(dir, 'preview.png')));
+
+  const withJpeg = validManifest();
+  withJpeg.tokens.background = { kind: 'image', imageAsset: 'bg.jpg', dim: 0 };
+  await importThemePack(userData, writePack('stale-2.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(withJpeg)) },
+    { name: 'bg.jpg', data: JPEG_BYTES },
+  ]));
+  assert.ok(fs.existsSync(path.join(dir, 'background.jpg')));
+  assert.ok(!fs.existsSync(path.join(dir, 'background.png')), 'stale png removed');
+  assert.ok(!fs.existsSync(path.join(dir, 'preview.png')), 'stale preview removed');
+
+  await importThemePack(userData, writePack('stale-3.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest())) },
+  ]));
+  assert.ok(!fs.existsSync(path.join(dir, 'background.jpg')), 'image-less overwrite clears bg');
+  removeTheme(userData, 'test-theme');
+});
+
+await check('scan caps attempted packs at 64 and reports skips (L-3)', async () => {
+  const scanDir = path.join(tmp, 'scan-cap');
+  fs.mkdirSync(scanDir, { recursive: true });
+  for (let i = 0; i < MAX_THEME_SCAN_PACKS + 6; i++) {
+    const manifest = validManifest({ id: `cap-theme-${i}`, name: `Cap ${i}` });
+    fs.writeFileSync(
+      path.join(scanDir, `pack-${String(i).padStart(3, '0')}.nassautheme`),
+      buildZip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) }])
+    );
+  }
+  const capUserData = path.join(tmp, 'cap-userData');
+  const results = await scanThemeFolder(capUserData, scanDir);
+  const ok = results.filter((r) => r.ok);
+  const skipped = results.filter((r) => !r.ok && /scan limit/.test(r.reason ?? ''));
+  assert.equal(ok.length, MAX_THEME_SCAN_PACKS);
+  assert.equal(skipped.length, 6);
+});
+
+await check('themes-folder quota refuses imports past 256 MiB (L-3)', async () => {
+  const quotaUserData = path.join(tmp, 'quota-userData');
+  const fillerDir = path.join(quotaUserData, 'themes', 'filler-theme');
+  fs.mkdirSync(fillerDir, { recursive: true });
+  // Sparse file: stat size counts toward usage without writing 256 MiB.
+  const fd = fs.openSync(path.join(fillerDir, 'background.png'), 'w');
+  fs.ftruncateSync(fd, MAX_THEMES_TOTAL_BYTES);
+  fs.closeSync(fd);
+  assert.ok(themesFolderUsageBytes(quotaUserData) >= MAX_THEMES_TOTAL_BYTES);
+
+  const pack = writePack('quota.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest())) },
+  ]);
+  const refused = await importThemePack(quotaUserData, pack);
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /full/);
+
+  // Overwriting the filler theme itself frees its bytes: allowed.
+  const fillerManifest = validManifest({ id: 'filler-theme', name: 'Filler' });
+  const overwrite = await importThemePack(quotaUserData, writePack('quota-2.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(fillerManifest)) },
+  ]));
+  assert.equal(overwrite.ok, true, overwrite.reason);
+  assert.ok(!fs.existsSync(path.join(fillerDir, 'background.png')));
+});
+
+await check('symlinked theme dir is rejected for write and remove (L-6)', async () => {
+  const outside = path.join(tmp, 'outside-theme');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep');
+  const linkUserData = path.join(tmp, 'link-userData');
+  fs.mkdirSync(path.join(linkUserData, 'themes'), { recursive: true });
+  fs.symlinkSync(outside, path.join(linkUserData, 'themes', 'test-theme'));
+
+  const pack = writePack('link.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest())) },
+  ]);
+  const imported = await importThemePack(linkUserData, pack);
+  assert.equal(imported.ok, false);
+  assert.ok(!fs.existsSync(path.join(outside, 'manifest.json')), 'no write through link');
+
+  const removed = removeTheme(linkUserData, 'test-theme');
+  assert.equal(removed.ok, false);
+  assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf-8'), 'keep');
+
+  // A planted symlink also reserves the id for custom saves.
+  assert.equal(dedupeThemeId(linkUserData, 'test-theme'), 'test-theme-2');
+});
+
+await check('symlinked stored image/manifest are never read (L-6)', async () => {
+  const manifest = validManifest();
+  manifest.tokens.background = { kind: 'image', imageAsset: 'bg.png', dim: 0 };
+  const pack = writePack('link-image.nassautheme', [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+    { name: 'bg.png', data: PNG_BYTES },
+  ]);
+  await importThemePack(userData, pack);
+  const dir = path.join(userData, 'themes', 'test-theme');
+  const outsidePng = path.join(tmp, 'outside.png');
+  fs.writeFileSync(outsidePng, PNG_BYTES);
+  fs.rmSync(path.join(dir, 'background.png'));
+  fs.symlinkSync(outsidePng, path.join(dir, 'background.png'));
+  const stored = listThemes(userData).find((t) => t.id === 'test-theme');
+  assert.ok(stored, 'theme still listed');
+  assert.equal(stored.backgroundDataUrl, undefined, 'symlinked bg not served');
+  removeTheme(userData, 'test-theme');
 });
 
 /* --- state validation for display.tvThemeId --- */
