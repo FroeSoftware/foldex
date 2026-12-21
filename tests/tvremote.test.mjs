@@ -12,6 +12,7 @@ import {
   hashToken,
   isAllowedHostHeader,
   isAllowedOriginHeader,
+  isGamepadCommand,
   parseRemoteCommand,
   sanitizeDeviceName,
 } from '../electron/tvRemote.ts';
@@ -39,10 +40,12 @@ check('pairing by QR token works; wrong credentials are rejected', () => {
   assert.equal(pm.pair('10.0.0.2', { code: '0000' }, 'Phone').ok, false);
   assert.equal(pm.pair('10.0.0.2', { qrToken: 'deadbeef' }, 'Phone').ok, false);
   assert.equal(pm.pair('10.0.0.2', { qrToken }, 'Phone').ok, true);
-  // One popup opening pairs one device: the same QR token is spent.
+  // Pairing auto-closes on success (A5): credentials stop existing.
+  assert.equal(pm.isPairingOpen, false);
+  assert.equal(pm.currentPairing(), null);
   const spent = pm.pair('10.0.0.3', { qrToken }, 'Phone');
   assert.equal(spent.ok, false);
-  assert.equal(spent.errorCode, 'used');
+  assert.equal(spent.errorCode, 'not-open');
 });
 
 check('pairing is rejected while the connect popup is closed', () => {
@@ -160,6 +163,31 @@ check('parseRemoteCommand accepts the command set and clamps values', () => {
   assert.equal(text.text.length, 500);
   const move = parseRemoteCommand({ type: 'pointer-move', dx: 99999, dy: -99999 });
   assert.deepEqual(move, { type: 'pointer-move', dx: 2000, dy: -2000 });
+});
+
+check('gamepad IPC command set excludes text/pointer/key (A5)', () => {
+  for (const raw of [
+    { type: 'nav', key: 'select' },
+    { type: 'home' },
+    { type: 'options' },
+    { type: 'section', delta: 1 },
+    { type: 'playpause' },
+    { type: 'volume', delta: 0.1 },
+    { type: 'mute' },
+    { type: 'fullscreen' },
+  ]) {
+    assert.equal(isGamepadCommand(parseRemoteCommand(raw)), true, raw.type);
+  }
+  for (const raw of [
+    { type: 'text', text: 'hello' },
+    { type: 'key', key: 'enter' },
+    { type: 'pointer-move', dx: 1, dy: 1 },
+    { type: 'pointer-click' },
+    { type: 'pointer-scroll', dy: 1 },
+    { type: 'pointer-show' },
+  ]) {
+    assert.equal(isGamepadCommand(parseRemoteCommand(raw)), false, raw.type);
+  }
 });
 
 check('pointer-click button: absent defaults left, right kept, invalid rejected', () => {

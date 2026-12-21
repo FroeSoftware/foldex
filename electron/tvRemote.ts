@@ -411,9 +411,12 @@ export class PairingManager {
       }
       this.devices.push(device);
     }
-    // One popup opening pairs one device. Consume the credentials;
-    // reopening the popup or pressing New code creates the next pair.
+    // One popup opening pairs one device. Consume the credentials
+    // and close pairing outright (audit A5): the code/QR stop
+    // existing the moment a device pairs, instead of lingering
+    // until the popup happens to close.
     this.pending = null;
+    this.pairingOpen = false;
     this.pairingConsumed = true;
     this.failedAttempts = 0;
     return { ok: true, token, deviceId: device.id };
@@ -449,6 +452,28 @@ export class PairingManager {
     const before = this.devices.length;
     this.devices = this.devices.filter((d) => d.id !== deviceId);
     return this.devices.length !== before;
+  }
+}
+
+/**
+ * Commands a gamepad may legitimately send through the renderer
+ * bridge (audit A5). Text entry and pointer control drive the real
+ * desktop cursor/keyboard and are phone-only: a compromised
+ * renderer must not reach system input through the gamepad IPC.
+ */
+export function isGamepadCommand(command: RemoteCommand): boolean {
+  switch (command.type) {
+    case 'nav':
+    case 'home':
+    case 'options':
+    case 'section':
+    case 'playpause':
+    case 'volume':
+    case 'mute':
+    case 'fullscreen':
+      return true;
+    default:
+      return false;
   }
 }
 

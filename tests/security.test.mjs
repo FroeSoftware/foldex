@@ -47,6 +47,7 @@ import {
   sanitizeLogoUrl,
   sanitizeLogoUrlForOrigin,
 } from '../src/utils/urlSafety.ts';
+import { findUnprovenancedChanges } from '../electron/stateProvenance.ts';
 import { parseM3u } from '../src/utils/m3u.ts';
 import { MAX_PROBES_PER_HOST } from '../src/utils/iptvEngine.ts';
 
@@ -330,6 +331,36 @@ await check('redirect wrapper blocks file:// and private hops for catalog policy
     toLan, 'https://a.example/x', {}, { allowPrivateHosts: true }
   );
   assert.equal(ok.status, 200);
+});
+
+await check('playlist private allowance is origin-scoped (A4)', async () => {
+  const policy = {
+    allowPrivateHosts: true,
+    allowedPrivateOrigins: new Set(['http://192.168.1.50:8080']),
+  };
+  const sameOrigin = redirectFetch({
+    'http://192.168.1.50:8080/list.m3u': 'http://192.168.1.50:8080/final.m3u',
+  });
+  const ok = await fetchWithRedirectValidation(
+    sameOrigin, 'http://192.168.1.50:8080/list.m3u', {}, policy
+  );
+  assert.equal(ok.status, 200);
+  const sideways = redirectFetch({
+    'http://192.168.1.50:8080/list.m3u': 'http://192.168.1.1/admin',
+  });
+  await assert.rejects(
+    () => fetchWithRedirectValidation(sideways, 'http://192.168.1.50:8080/list.m3u', {}, policy),
+    /private/
+  );
+  const publicToLan = redirectFetch({ 'https://a.example/x': 'http://127.0.0.1:8123/' });
+  await assert.rejects(
+    () =>
+      fetchWithRedirectValidation(publicToLan, 'https://a.example/x', {}, {
+        allowPrivateHosts: true,
+        allowedPrivateOrigins: new Set(),
+      }),
+    /private/
+  );
 });
 
 await check('redirect wrapper blocks DNS rebinding and enforces https', async () => {
@@ -797,6 +828,63 @@ await check('crafted cover paths must carry an image extension (F5)', () => {
   const byId = Object.fromEntries(validated.items.map((i) => [i.id, i]));
   assert.equal(byId.i1.coverImage, undefined);
   assert.equal(byId.i2.coverImage, '/home/user/cover.jpg');
+});
+
+await check('state-save provenance diff catches planted paths/LAN (A1)', () => {
+  const hooks = {
+    isPathProvenanced: (p) => p === '/games/known.iso' || p.startsWith('/cache/'),
+    isStreamProvenanced: (u) => u === 'http://192.168.1.50:8080/fetched.m3u8',
+    isPrivateUrl: (u) => /192\.168\.|127\.0\.0\.1/.test(u),
+  };
+  const prev = {
+    items: [
+      { id: 'a', title: 'Known', targetPath: '/games/known.iso' },
+      { id: 'c1', title: 'Old LAN', sourceType: 'channel', channelOrigin: 'user', streamUrl: 'http://192.168.1.9/old.m3u8' },
+    ],
+    audio: { playlistFolder: '/home/u/Music', tracks: [{ id: 't1', path: '/home/u/Music/a.mp3' }] },
+    display: { backgroundPath: '/cache/bg.jpg' },
+    webBookmarks: [{ id: 'b1', title: 'Site', url: 'https://example.com/' }],
+  };
+  const next = JSON.parse(JSON.stringify(prev));
+  // Planted: arbitrary photo as cover, LAN channel, new music folder,
+  // LAN bookmark, private http item target.
+  next.items.push(
+    { id: 'x', title: 'Plant', coverImage: '/home/u/Pictures/private.jpg', targetPath: 'http://192.168.1.1/admin' },
+    { id: 'x2', title: 'Plant LAN', sourceType: 'channel', channelOrigin: 'user', streamUrl: 'http://127.0.0.1:8123/evil' },
+    { id: 'x3', title: 'Fetched LAN', sourceType: 'channel', channelOrigin: 'user', streamUrl: 'http://192.168.1.50:8080/fetched.m3u8' }
+  );
+  next.audio.playlistFolder = '/home/u/Documents';
+  next.webBookmarks.push({ id: 'b2', title: 'Router', url: 'http://192.168.1.1/' });
+  const changes = findUnprovenancedChanges(prev, next, hooks);
+  const values = changes.map((c) => c.value).sort();
+  assert.deepEqual(values, [
+    '/home/u/Documents',
+    '/home/u/Pictures/private.jpg',
+    'http://127.0.0.1:8123/evil',
+    'http://192.168.1.1/',
+    'http://192.168.1.1/admin',
+  ]);
+  // Decline path: every change reverts, fetched/known stay.
+  for (const change of changes) change.revert();
+  const plant = next.items.find((i) => i.id === 'x');
+  assert.equal(plant.coverImage, undefined);
+  assert.equal(plant.targetPath, undefined);
+  assert.equal(next.items.find((i) => i.id === 'x2').channelOrigin, 'catalog');
+  assert.equal(next.items.find((i) => i.id === 'x3').channelOrigin, 'user');
+  assert.equal(next.audio.playlistFolder, '/home/u/Music');
+  assert.equal(next.webBookmarks.length, 1);
+  // No-op save reports nothing.
+  assert.deepEqual(findUnprovenancedChanges(prev, JSON.parse(JSON.stringify(prev)), hooks), []);
+});
+
+await check('packaged CSP has no script unsafe-inline (A7)', () => {
+  for (const page of ['index.html', 'player.html']) {
+    const html = fs.readFileSync(path.join(process.cwd(), page), 'utf-8');
+    const csp = /Content-Security-Policy"\s+content="([^"]+)"/.exec(html)?.[1] ?? '';
+    const scriptSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src'));
+    assert.equal(scriptSrc, "script-src 'self'", `${page} script-src must stay strict`);
+    assert.ok(csp.includes("object-src 'none'"), `${page} keeps object-src none`);
+  }
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

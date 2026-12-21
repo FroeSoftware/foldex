@@ -345,6 +345,13 @@ export function chmodPrivateFile(filePath: string): void {
 interface RedirectFetchPolicy {
   /** Allow private/loopback/link-local hosts (user-added LAN sources). */
   allowPrivateHosts: boolean;
+  /**
+   * When set, private hosts are allowed only at these exact origins
+   * (scheme://host:port) — a user-confirmed LAN playlist may redirect
+   * within its own origin, never sideways to another LAN service
+   * (audit A4). Public hops still get the DNS-rebinding check.
+   */
+  allowedPrivateOrigins?: ReadonlySet<string>;
   /** Require https at the initial URL and every redirect hop. */
   requireHttps?: boolean;
   maxRedirects?: number;
@@ -427,7 +434,11 @@ async function validateFetchHop(
   if (policy.requireHttps && parsed.protocol !== 'https:') {
     throw new Error('Only https URLs can be fetched here.');
   }
-  if (!policy.allowPrivateHosts) {
+  const privateAllowed =
+    policy.allowPrivateHosts &&
+    (policy.allowedPrivateOrigins === undefined ||
+      policy.allowedPrivateOrigins.has(parsed.origin));
+  if (!privateAllowed) {
     if (isPrivateOrLocalHost(parsed.hostname)) {
       throw new Error('That address points at a private or local network host.');
     }

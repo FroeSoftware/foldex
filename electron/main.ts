@@ -75,6 +75,7 @@ import {
   type HostResolver,
 } from './security';
 import { validateHealthMap, validateState } from './stateValidation';
+import { findUnprovenancedChanges } from './stateProvenance';
 import { scanPlaylistFolder } from './playlistScan';
 import {
   BUILTIN_THEMES,
@@ -101,6 +102,7 @@ import {
 } from './webSessionCleanup';
 import { sanitizeDownloadFilename, uniqueDownloadPath } from './downloads';
 import {
+  isGamepadCommand,
   lanAddress,
   parseRemoteCommand,
   TvRemoteServer,
@@ -214,18 +216,87 @@ function getExtractedRomsDir(): string {
 /* --- nassau-media:// allowlist --- */
 
 /**
- * Local files the renderer may load over nassau-media://: Nassau's cache
- * dirs, plus individual paths registered here. Registration happens only
- * main-side: files the user picked in a dialog, paths returned by
- * resolvers/scans/cover fetches, and paths found in the saved state file
- * loaded from disk. Renderer-supplied state saves do NOT register new
- * paths, so a compromised renderer can't allowlist arbitrary files.
+ * Local files the renderer may load over nassau-media://: Nassau's
+ * cache dirs, plus individual paths registered here. Registration
+ * happens only main-side (audit A1/A2): files the user picked in a
+ * dialog, paths returned by resolvers/scans/cover fetches, paths
+ * the user approved in a native confirm dialog, and — once, as a
+ * migration seed — paths in the state file present at first boot
+ * of this build. The registry persists in media-registry.json
+ * (0600) so provenance survives restarts without trusting state:
+ * renderer-supplied state saves never register new paths, and
+ * load-state no longer re-reads disk, so the save→load allowlist
+ * chain is closed.
  */
 const registeredMediaPaths = new Set<string>();
+const MEDIA_REGISTRY_MAX_PATHS = 20_000;
+const MEDIA_REGISTRY_MAX_BYTES = 8 * 1024 * 1024;
+let mediaRegistryLoaded = false;
+let mediaRegistryDirty = false;
+let mediaRegistryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function mediaRegistryPath(): string {
+  return path.join(app.getPath('userData'), 'media-registry.json');
+}
+
+/** Load the persisted provenance registry. Returns true if it existed. */
+function loadMediaRegistry(): boolean {
+  try {
+    const file = mediaRegistryPath();
+    if (!fs.existsSync(file)) return false;
+    if (fs.statSync(file).size > MEDIA_REGISTRY_MAX_BYTES) return true;
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    const paths =
+      parsed && typeof parsed === 'object' && Array.isArray((parsed as StateRecord).paths)
+        ? ((parsed as StateRecord).paths as unknown[])
+        : [];
+    for (const entry of paths.slice(0, MEDIA_REGISTRY_MAX_PATHS)) {
+      if (typeof entry === 'string' && path.isAbsolute(entry)) {
+        registeredMediaPaths.add(canonicalPath(entry));
+      }
+    }
+    chmodPrivateFile(file);
+    return true;
+  } catch {
+    // A corrupt registry fails closed: paths re-register through
+    // dialogs/scans/approvals; state alone never re-seeds it.
+    return true;
+  }
+}
+
+function flushMediaRegistry(): void {
+  if (!mediaRegistryDirty) return;
+  mediaRegistryDirty = false;
+  if (mediaRegistryTimer) {
+    clearTimeout(mediaRegistryTimer);
+    mediaRegistryTimer = null;
+  }
+  try {
+    ensurePrivateDir(app.getPath('userData'));
+    const paths = [...registeredMediaPaths].slice(-MEDIA_REGISTRY_MAX_PATHS);
+    writePrivateFileSync(
+      mediaRegistryPath(),
+      JSON.stringify({ version: 1, paths }, null, 2)
+    );
+  } catch {
+    /* provenance persistence is best-effort; in-memory set still gates */
+  }
+}
+
+function scheduleMediaRegistryFlush(): void {
+  mediaRegistryDirty = true;
+  if (mediaRegistryTimer) return;
+  mediaRegistryTimer = setTimeout(flushMediaRegistry, 250);
+  mediaRegistryTimer.unref?.();
+}
 
 function registerMediaPath(candidate: unknown): void {
   if (typeof candidate !== 'string' || !path.isAbsolute(candidate)) return;
-  registeredMediaPaths.add(canonicalPath(candidate));
+  const canonical = canonicalPath(candidate);
+  if (!registeredMediaPaths.has(canonical)) {
+    registeredMediaPaths.add(canonical);
+    scheduleMediaRegistryFlush();
+  }
 }
 
 const MEDIA_PATH_KEYS = new Set([
@@ -235,6 +306,8 @@ const MEDIA_PATH_KEYS = new Set([
   'backgroundPath',
   'extractedPath',
   'path',
+  'manualPath',
+  'playlistFolder',
   'controlsImagePath',
   'fanartUrl',
   'logoUrl',
@@ -253,9 +326,43 @@ function registerMediaPathsFromValue(value: unknown, depth = 0): void {
   }
 }
 
+/** Collect media paths found under known keys (registry pruning). */
+function collectMediaPathsFromValue(value: unknown, into = new Set<string>(), depth = 0): Set<string> {
+  if (depth > 8 || value === null || typeof value !== 'object') return into;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectMediaPathsFromValue(entry, into, depth + 1);
+    return into;
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (MEDIA_PATH_KEYS.has(key) && typeof entry === 'string' && path.isAbsolute(entry)) {
+      into.add(canonicalPath(entry));
+    }
+    collectMediaPathsFromValue(entry, into, depth + 1);
+  }
+  return into;
+}
+
 function allowedMediaDirs(): string[] {
   return [getCoverCacheDir(), getIptvSnapshotsDir(), getExtractedRomsDir()];
 }
+
+/**
+ * True when main has already vouched for a local path: registered
+ * provenance, or inside Nassau's own cache dirs.
+ */
+function isPathProvenanced(filePath: string): boolean {
+  if (!path.isAbsolute(filePath)) return false;
+  const canonical = canonicalPath(filePath);
+  if (registeredMediaPaths.has(canonical)) return true;
+  return allowedMediaDirs().some((dir) => isPathWithinDir(canonical, canonicalPath(dir)));
+}
+
+/** Stream URLs returned by a main-side playlist fetch this session. */
+const fetchedPlaylistStreamUrls = new Set<string>();
+/** Provenance-change ids the user already declined this session. */
+const declinedProvenanceIds = new Set<string>();
+let provenancePromptCount = 0;
+const PROVENANCE_PROMPT_BUDGET = 10;
 
 /* --- IPTV storage --- */
 
@@ -298,7 +405,8 @@ async function fetchTextViaMain(
   timeoutMs = 30000,
   maxBytes = MAX_TEXT_RESPONSE_BYTES,
   allowPrivateHosts = false,
-  checkDns = true
+  checkDns = true,
+  allowedPrivateOrigins?: ReadonlySet<string>
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -316,7 +424,7 @@ async function fetchTextViaMain(
           ),
       url,
       { signal: controller.signal },
-      { allowPrivateHosts, checkDns },
+      { allowPrivateHosts, checkDns, allowedPrivateOrigins },
       resolveHostAddresses
     );
     if (!res.ok) {
@@ -648,10 +756,13 @@ function isAppPageUrl(url: string, page: 'index.html' | 'player.html'): boolean 
   try {
     const parsed = new URL(url);
     if (parsed.protocol === 'file:') {
-      return parsed.pathname.endsWith(`/${page}`) || parsed.pathname.endsWith(page);
+      // Exact bundled page only — not any local file with the same name.
+      const distHtml = path.join(__dirname, '..', 'dist', page);
+      return decodeURIComponent(parsed.pathname) === distHtml;
     }
+    if (app.isPackaged) return false;
     const devUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173';
-    return parsed.origin === new URL(devUrl).origin && parsed.pathname.endsWith(page);
+    return parsed.origin === new URL(devUrl).origin && parsed.pathname === `/${page}`;
   } catch {
     return false;
   }
@@ -671,9 +782,10 @@ async function openExternalConfirmed(url: string): Promise<boolean> {
   const parsed = parseHttpUrl(url);
   if (!parsed) return false;
   if (urlHostIsPrivateOrLocal(url)) {
-    const approved = await confirmLaunch(
+    const approved = await confirmNative(
       'Open a local network address?',
-      `This link points at ${cleanDisplayText(parsed.host, 200)}, an address on your local network.\n\n${cleanDisplayText(url, 500)}\n\nOpen it in your browser?`
+      `This link points at ${cleanDisplayText(parsed.host, 200)}, an address on your local network.\n\n${cleanDisplayText(url, 500)}\n\nOpen it in your browser?`,
+      'Open'
     );
     if (!approved) return false;
   }
@@ -1229,12 +1341,18 @@ function friendlyCommandName(parts: string[]): string {
  */
 function isMainSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   const win = BrowserWindow.fromWebContents(event.sender);
-  return Boolean(win && mainWindow && win === mainWindow && !mainWindow.isDestroyed());
+  if (!win || !mainWindow || win !== mainWindow || mainWindow.isDestroyed()) return false;
+  // Main frame only, on the bundled page (audit A13): a subframe —
+  // should one ever exist — never inherits the bridge's authority.
+  const frame = event.senderFrame;
+  return Boolean(frame && frame === event.sender.mainFrame && isAppPageUrl(frame.url, 'index.html'));
 }
 
 function isPlayerSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   const win = BrowserWindow.fromWebContents(event.sender);
-  return Boolean(win && playerWindow && win === playerWindow && !playerWindow.isDestroyed());
+  if (!win || !playerWindow || win !== playerWindow || playerWindow.isDestroyed()) return false;
+  const frame = event.senderFrame;
+  return Boolean(frame && frame === event.sender.mainFrame && isAppPageUrl(frame.url, 'player.html'));
 }
 
 type IpcHandler = (
@@ -1245,15 +1363,54 @@ type IpcHandler = (
 function handleMain(channel: string, fallback: unknown, handler: IpcHandler): void {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isMainSender(event)) return fallback;
-    return handler(event, ...args);
+    try {
+      return await handler(event, ...args);
+    } catch (error) {
+      // Malformed IPC payloads fail clean with the channel fallback
+      // instead of an unhandled rejection (audit A12). Payloads are
+      // never logged — they can carry credentials.
+      console.error(`IPC ${channel} failed (${error instanceof Error ? error.name : 'error'})`);
+      return fallback;
+    }
   });
 }
 
 function handlePlayer(channel: string, fallback: unknown, handler: IpcHandler): void {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isPlayerSender(event)) return fallback;
-    return handler(event, ...args);
+    try {
+      return await handler(event, ...args);
+    } catch (error) {
+      console.error(`IPC ${channel} failed (${error instanceof Error ? error.name : 'error'})`);
+      return fallback;
+    }
   });
+}
+
+/**
+ * Native dialogs serialize through one mutex (audit A12): a renderer
+ * loop cannot stack modal dialogs, and a confirm dialog can never
+ * race a file picker into ambiguity about which the user answered.
+ */
+let dialogChain: Promise<unknown> = Promise.resolve();
+function withDialogLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = dialogChain.then(fn, fn);
+  dialogChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+/** Native file/folder picker, serialized through the dialog mutex. */
+function showOpenDialogLocked(
+  options: Electron.OpenDialogOptions
+): Promise<Electron.OpenDialogReturnValue> {
+  return withDialogLock(() =>
+    mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showOpenDialog(mainWindow, options)
+      : dialog.showOpenDialog(options)
+  );
 }
 
 /* --- Cache cleanup (orphaned snapshots/covers, extracted-ROM LRU cap) --- */
@@ -1592,7 +1749,7 @@ function persistAchievementCache(itemId: string, data: AchievementData): void {
   if (!item) return;
   item.achievementCache = data as unknown as StateRecord;
   if (data.raGameId) item.raGameId = data.raGameId;
-  saveStateToDisk(state);
+  void saveStateToDisk(state);
 }
 
 
@@ -1653,10 +1810,30 @@ function migrateLegacyProfile(): void {
   }
 }
 
+/**
+ * Boot-time state load — the only disk read of state. After boot,
+ * load-state serves the in-memory validated state, so a renderer
+ * save can never re-register paths by reloading (audit A1).
+ */
 function loadStateFromDisk(): StateRecord | null {
   const statePath = getStateFilePath();
+  // Provenance registry: seed once from the boot state on upgrade
+  // (existing libraries keep working), then trust only the registry.
+  let seedRegistry = false;
+  if (!mediaRegistryLoaded) {
+    mediaRegistryLoaded = true;
+    seedRegistry = !loadMediaRegistry();
+  }
   try {
-    if (!fs.existsSync(statePath)) return null;
+    if (!fs.existsSync(statePath)) {
+      if (seedRegistry) {
+        // Fresh profile: create the (empty) registry so later boots
+        // never seed from a renderer-written state file.
+        scheduleMediaRegistryFlush();
+        flushMediaRegistry();
+      }
+      return null;
+    }
     const parsed: unknown = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
     decryptStateSecrets(parsed);
     const validated = validateState(parsed, getCoverCacheDir());
@@ -1671,15 +1848,38 @@ function loadStateFromDisk(): StateRecord | null {
         /* best effort */
       }
       console.error('Nassau state failed validation; backed up and starting fresh.');
+      if (seedRegistry) {
+        scheduleMediaRegistryFlush();
+        flushMediaRegistry();
+      }
       return null;
     }
     chmodPrivateFile(statePath);
     extractDetailKeys(validated);
     lastValidatedState = validated;
     rebuildUserStreamHosts(validated);
-    // Paths in the validated on-disk state were written by Nassau
-    // itself (dialogs, resolvers, cover fetches) — register them.
-    registerMediaPathsFromValue(validated);
+    if (seedRegistry) {
+      // One-time migration seed: the library on disk at upgrade was
+      // built through dialogs/scans under the old model. From here
+      // on, only main-side registration adds provenance.
+      registerMediaPathsFromValue(validated);
+      flushMediaRegistry();
+    } else {
+      // Prune provenance for paths no longer in the library, so a
+      // deleted item's files stop being servable after restart.
+      const inState = collectMediaPathsFromValue(validated);
+      let pruned = false;
+      for (const registered of [...registeredMediaPaths]) {
+        if (!inState.has(registered)) {
+          registeredMediaPaths.delete(registered);
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        scheduleMediaRegistryFlush();
+        flushMediaRegistry();
+      }
+    }
     return validated;
   } catch (error) {
     console.error('Failed to load Nassau state:', error);
@@ -1687,10 +1887,88 @@ function loadStateFromDisk(): StateRecord | null {
   }
 }
 
-function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
+let saveStateChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Saves serialize: provenance diffing and native confirm dialogs
+ * must see a stable previous state, and concurrent renderer saves
+ * must not race the diff.
+ */
+function saveStateToDisk(
+  incoming: unknown
+): Promise<{ ok: boolean; error?: string }> {
+  const run = saveStateChain.then(() => saveStateToDiskInner(incoming));
+  saveStateChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function saveStateToDiskInner(
+  incoming: unknown
+): Promise<{ ok: boolean; error?: string }> {
+  // Payload size cap before validation work (audit A12): a real
+  // library state is a few MB; 32 MiB is generous headroom.
+  try {
+    const approxBytes = JSON.stringify(incoming)?.length ?? 0;
+    if (approxBytes > 32 * 1024 * 1024) {
+      return { ok: false, error: 'State is too large; keeping the last good save.' };
+    }
+  } catch {
+    return { ok: false, error: 'State failed validation; keeping the last good save.' };
+  }
   const validated = validateState(incoming, getCoverCacheDir());
   if (!validated) {
     return { ok: false, error: 'State failed validation; keeping the last good save.' };
+  }
+  // Provenance gate (audit A1): new/changed access-granting fields
+  // (local paths, private-host URLs) that main never vouched for
+  // need the user's native say-so, or they revert. Normal flows —
+  // dialog picks, scans, resolvers, playlist fetches, edits to
+  // existing items — never prompt.
+  {
+    const changes = findUnprovenancedChanges(lastValidatedState, validated, {
+      isPathProvenanced,
+      isStreamProvenanced: (url) => fetchedPlaylistStreamUrls.has(url),
+      isPrivateUrl: (url) => urlHostIsPrivateOrLocal(url),
+    });
+    const toAsk = [];
+    for (const change of changes) {
+      if (declinedProvenanceIds.has(change.id)) change.revert();
+      else toAsk.push(change);
+    }
+    if (toAsk.length > 0) {
+      let approved = false;
+      if (provenancePromptCount < PROVENANCE_PROMPT_BUDGET) {
+        provenancePromptCount += 1;
+        const lines = toAsk
+          .slice(0, 12)
+          .map((c) => `${c.label}: ${cleanDisplayText(c.value, 300)}`)
+          .join('\n');
+        const more =
+          toAsk.length > 12 ? `\n…and ${toAsk.length - 12} more` : '';
+        approved = await confirmNative(
+          'Allow access to new files or local addresses?',
+          `Nassau is being asked to add these to your library:\n\n${lines}${more}\n\nOnly allow this if you just added them yourself.`,
+          'Allow'
+        );
+      }
+      if (approved) {
+        for (const change of toAsk) {
+          for (const p of change.registerPaths) registerMediaPath(p);
+          if (change.kind === 'private-url') {
+            fetchedPlaylistStreamUrls.add(change.value);
+          }
+        }
+        flushMediaRegistry();
+      } else {
+        for (const change of toAsk) {
+          declinedProvenanceIds.add(change.id);
+          change.revert();
+        }
+      }
+    }
   }
   // Web-cover triggers ride the save path (bookmark add/edit are
   // renderer state changes): diff against the previous validated
@@ -1753,13 +2031,14 @@ function saveStateToDisk(incoming: unknown): { ok: boolean; error?: string } {
     validated.detailSettings = safe;
   }
   try {
-    // Note: saving state does not register new media paths. Paths enter
-    // the allowlist only via dialogs/resolvers/fetches (main-side) or
-    // the on-disk state at load time.
+    // Note: saving state does not register new media paths beyond
+    // the provenance gate above. Paths enter the allowlist only via
+    // dialogs/resolvers/fetches/approvals (main-side).
     writePrivateFileSync(
       getStateFilePath(),
       JSON.stringify(encryptStateSecrets(validated), null, 2)
     );
+    flushMediaRegistry();
     lastValidatedState = validated;
     rebuildUserStreamHosts(validated);
     // Keep the window/launcher icon in step with the saved choice
@@ -1862,7 +2141,7 @@ async function runWebCoverJob(job: { id: string; url: string }): Promise<void> {
       delete next.coverPath;
       return next;
     });
-    const saved = saveStateToDisk({ ...fresh, webBookmarks: updatedBookmarks });
+    const saved = await saveStateToDisk({ ...fresh, webBookmarks: updatedBookmarks });
     if (!saved.ok) return;
     if ('coverPath' in result) registerMediaPath(result.coverPath);
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2076,21 +2355,36 @@ function recordTrustedLaunch(argv: string[], label: string): void {
   saveTrustRegistry(registry);
 }
 
+/**
+ * Native confirm dialog — the trust boundary a compromised
+ * renderer cannot cross. Serialized through the dialog mutex,
+ * Cancel is the default, and callers pass pre-sanitized text.
+ */
+async function confirmNative(
+  message: string,
+  detail: string,
+  approveLabel = 'Allow'
+): Promise<boolean> {
+  return withDialogLock(async () => {
+    const options: Electron.MessageBoxOptions = {
+      type: 'question',
+      buttons: [approveLabel, 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Confirm',
+      message: cleanDisplayText(message, 300),
+      detail,
+    };
+    const result =
+      mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options);
+    return result.response === 0;
+  });
+}
+
 async function confirmLaunch(message: string, detail: string): Promise<boolean> {
-  const options: Electron.MessageBoxOptions = {
-    type: 'question',
-    buttons: ['Launch', 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
-    title: 'Confirm launch',
-    message,
-    detail,
-  };
-  const result =
-    mainWindow && !mainWindow.isDestroyed()
-      ? await dialog.showMessageBox(mainWindow, options)
-      : await dialog.showMessageBox(options);
-  return result.response === 0;
+  return confirmNative(message, detail, 'Launch');
 }
 
 /* --- Main-authoritative launching (H3) --- */
@@ -2941,7 +3235,7 @@ function persistTvRemoteSystem(): void {
   const state = currentState();
   if (!state) return;
   state.tvRemoteSystem = authoritativeTvRemoteSystem();
-  saveStateToDisk(state);
+  void saveStateToDisk(state);
 }
 
 /** Start the system-input session early (portal consent) whenever
@@ -3130,7 +3424,7 @@ function persistTvRemote(): void {
   const state = currentState();
   if (!state) return;
   state.tvRemote = authoritativeTvRemote();
-  saveStateToDisk(state);
+  void saveStateToDisk(state);
 }
 
 async function tvRemoteStatus(): Promise<TvRemoteStatusPayload> {
@@ -3591,9 +3885,54 @@ function dispatchRemoteCommand(command: RemoteCommand): void {
   }
 }
 
+/**
+ * Dialog-provenance gate for path-taking IPCs (audit A2): a path
+ * main already vouched for (dialog pick, scan, registry) proceeds
+ * silently; anything else — e.g. a path typed into the item editor,
+ * which a compromised renderer could also fabricate — needs the
+ * user's native say-so. Approval registers provenance.
+ */
+async function confirmPathProvenance(
+  action: string,
+  filePath: string
+): Promise<boolean> {
+  if (isPathProvenanced(filePath)) return true;
+  const id = `path:${filePath}`;
+  if (declinedProvenanceIds.has(id)) return false;
+  if (provenancePromptCount >= PROVENANCE_PROMPT_BUDGET) return false;
+  provenancePromptCount += 1;
+  const approved = await confirmNative(
+    `${action} this file?`,
+    `${cleanDisplayText(filePath, 500)}\n\nNassau will be able to read this file and show it in your library. Only allow this if you just chose it yourself.`,
+    'Allow'
+  );
+  if (approved) {
+    registerMediaPath(filePath);
+    flushMediaRegistry();
+  } else {
+    declinedProvenanceIds.add(id);
+  }
+  return approved;
+}
+
+/** Renderer-supplied emulator defaults: string→string, bounded. */
+function sanitizeDefaults(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 64)) {
+    if (typeof value === 'string' && key.length <= 64 && value.length <= 128) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 function registerIpcHandlers(): void {
   handleMain('nassau:load-state', null, async () => {
-    const state = loadStateFromDisk();
+    // Boot-only disk load (audit A1): after boot this serves the
+    // in-memory validated state. Re-reading disk here let a
+    // renderer save→load round-trip register planted media paths.
+    const state = lastValidatedState ?? loadStateFromDisk();
     if (!state) return state;
     // The portal restore token (even encrypted) never reaches the
     // renderer: main is its only consumer, and saves re-attach it
@@ -3637,10 +3976,15 @@ function registerIpcHandlers(): void {
     'nassau:themes-import-file',
     { ok: false, reason: 'Theme import is unavailable.' },
     async (_event, explicitPath?: unknown) => {
-      // An explicit absolute path is accepted for harness use; the
-      // sender check in handleMain still applies, and the pack is
-      // fully validated before anything is stored.
-      if (typeof explicitPath === 'string' && explicitPath.length <= 4096 && path.isAbsolute(explicitPath)) {
+      // Explicit paths are a dev/harness convenience only (audit
+      // A2): packaged builds always go through the native picker,
+      // so a compromised renderer cannot silently install themes.
+      if (
+        !app.isPackaged &&
+        typeof explicitPath === 'string' &&
+        explicitPath.length <= 4096 &&
+        path.isAbsolute(explicitPath)
+      ) {
         return importThemePack(app.getPath('userData'), explicitPath);
       }
       const dialogOptions: Electron.OpenDialogOptions = {
@@ -3648,10 +3992,7 @@ function registerIpcHandlers(): void {
         properties: ['openFile'],
         filters: [{ name: 'Nassau theme packs', extensions: ['nassautheme', 'zip'] }],
       };
-      const res =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
-          : await dialog.showOpenDialog(dialogOptions);
+      const res = await showOpenDialogLocked(dialogOptions);
       if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
       return importThemePack(app.getPath('userData'), res.filePaths[0]);
     }
@@ -3661,17 +4002,19 @@ function registerIpcHandlers(): void {
     'nassau:themes-scan-folder',
     [{ file: '', ok: false, reason: 'Theme scan is unavailable.' }],
     async (_event, explicitDir?: unknown) => {
-      if (typeof explicitDir === 'string' && explicitDir.length <= 4096 && path.isAbsolute(explicitDir)) {
+      if (
+        !app.isPackaged &&
+        typeof explicitDir === 'string' &&
+        explicitDir.length <= 4096 &&
+        path.isAbsolute(explicitDir)
+      ) {
         return scanThemeFolder(app.getPath('userData'), explicitDir);
       }
       const dialogOptions: Electron.OpenDialogOptions = {
         title: 'Scan Folder for TV Theme Packs',
         properties: ['openDirectory'],
       };
-      const res =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
-          : await dialog.showOpenDialog(dialogOptions);
+      const res = await showOpenDialogLocked(dialogOptions);
       if (res.canceled || res.filePaths.length === 0) return [];
       return scanThemeFolder(app.getPath('userData'), res.filePaths[0]);
     }
@@ -3759,7 +4102,7 @@ function registerIpcHandlers(): void {
       }
       detailKeys[provider] = clean.length >= 8 ? clean : null;
       const state = currentState();
-      if (state) saveStateToDisk(state);
+      if (state) void saveStateToDisk(state);
       return { ok: true, raKeySet: detailKeys.ra !== null, steamKeySet: detailKeys.steam !== null };
     }
   );
@@ -3866,6 +4209,11 @@ function registerIpcHandlers(): void {
   });
 
   handleMain('nassau:tv-remote-set-pairing-open', null, async (_event, open: unknown) => {
+    // Pairing only opens while the server is actually running
+    // (audit A5); closing always works.
+    if (open === true && !tvRemote.running) {
+      return tvRemoteStatus();
+    }
     tvRemote.pairing.setPairingOpen(open === true);
     const status = await tvRemoteStatus();
     broadcastTvRemoteStatus();
@@ -3873,7 +4221,11 @@ function registerIpcHandlers(): void {
   });
 
   handleMain('nassau:tv-remote-refresh-pairing', null, async () => {
-    if (tvRemote.running) tvRemote.pairing.refreshPairing();
+    // Refresh only inside an already-open pairing window: it must
+    // never mint a fresh code (or clear a lockout) on its own.
+    if (tvRemote.running && tvRemote.pairing.isPairingOpen) {
+      tvRemote.pairing.refreshPairing();
+    }
     const status = await tvRemoteStatus();
     broadcastTvRemoteStatus();
     return status;
@@ -3895,7 +4247,9 @@ function registerIpcHandlers(): void {
       return { ok: false };
     }
     const command = parseRemoteCommand(raw);
-    if (!command) return { ok: false };
+    // Nav-class only (audit A5): text/pointer system input is
+    // phone-only, never reachable through the renderer bridge.
+    if (!command || !isGamepadCommand(command)) return { ok: false };
     dispatchRemoteCommand(command);
     return { ok: true };
   });
@@ -3905,7 +4259,9 @@ function registerIpcHandlers(): void {
       return { ok: false };
     }
     const command = parseRemoteCommand(raw);
-    if (!command) return { ok: false };
+    // Nav-class only (audit A5): text/pointer system input is
+    // phone-only, never reachable through the renderer bridge.
+    if (!command || !isGamepadCommand(command)) return { ok: false };
     dispatchRemoteCommand(command);
     return { ok: true };
   });
@@ -4101,22 +4457,45 @@ function registerIpcHandlers(): void {
   handleMain(
     'nassau:pick-file',
     [],
-    async (
-      _event,
-      options: { title?: string; filters?: { name: string; extensions: string[] }[]; multi?: boolean }
-    ) => {
+    async (_event, rawOptions?: unknown) => {
+      // Options are renderer-supplied: sanitize title/filters so a
+      // crafted call cannot spoof dialog text or wedge the picker
+      // (audit A12).
+      const options =
+        rawOptions && typeof rawOptions === 'object'
+          ? (rawOptions as Record<string, unknown>)
+          : {};
+      const filters: Electron.FileFilter[] = [];
+      if (Array.isArray(options.filters)) {
+        for (const raw of options.filters.slice(0, 10)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const rec = raw as Record<string, unknown>;
+          const extensions = Array.isArray(rec.extensions)
+            ? rec.extensions
+                .filter(
+                  (e): e is string =>
+                    typeof e === 'string' && /^[a-zA-Z0-9*]{1,16}$/.test(e)
+                )
+                .slice(0, 32)
+            : [];
+          if (extensions.length === 0) continue;
+          filters.push({
+            name: cleanDisplayText(rec.name, 60) || 'Files',
+            extensions,
+          });
+        }
+      }
       const dialogOptions: Electron.OpenDialogOptions = {
-        title: options?.title ?? 'Select File',
-        properties: options?.multi ? ['openFile', 'multiSelections'] : ['openFile'],
-        filters: options?.filters ?? [{ name: 'All Files', extensions: ['*'] }],
+        title: cleanDisplayText(options.title, 120) || 'Select File',
+        properties:
+          options.multi === true ? ['openFile', 'multiSelections'] : ['openFile'],
+        filters: filters.length > 0 ? filters : [{ name: 'All Files', extensions: ['*'] }],
       };
-      const res =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
-          : await dialog.showOpenDialog(dialogOptions);
+      const res = await showOpenDialogLocked(dialogOptions);
       if (res.canceled) return [];
       // The user picked these files explicitly — allow media loads of them.
       for (const filePath of res.filePaths) registerMediaPath(filePath);
+      flushMediaRegistry();
       return res.filePaths;
     }
   );
@@ -4126,13 +4505,23 @@ function registerIpcHandlers(): void {
     null,
     async (
       _event,
-      filePath: string,
-      defaults?: Record<string, string>,
-      launchFullscreen?: boolean
+      filePath?: unknown,
+      defaults?: unknown,
+      launchFullscreen?: unknown
     ) => {
+      if (
+        typeof filePath !== 'string' ||
+        filePath.length > 4096 ||
+        !path.isAbsolute(filePath)
+      ) {
+        return null;
+      }
+      // Dialog provenance (audit A2): picked/scanned/registered
+      // paths proceed; a typed path needs native approval first.
+      if (!(await confirmPathProvenance('Identify', filePath))) return null;
       const result = await resolvePickedFile(
         filePath,
-        defaults ?? {},
+        sanitizeDefaults(defaults),
         { fullscreen: launchFullscreen === true },
         getExtractedRomsDir()
       );
@@ -4146,16 +4535,28 @@ function registerIpcHandlers(): void {
     { ok: false, message: 'Extraction is unavailable.' },
     async (
       _event,
-      zipPath: string,
-      entryName?: string,
-      defaults?: Record<string, string>,
-      launchFullscreen?: boolean
+      zipPath?: unknown,
+      entryName?: unknown,
+      defaults?: unknown,
+      launchFullscreen?: unknown
     ) => {
+      if (
+        typeof zipPath !== 'string' ||
+        zipPath.length > 4096 ||
+        !path.isAbsolute(zipPath)
+      ) {
+        return { ok: false, message: 'That is not a valid zip file path.' };
+      }
+      if (!(await confirmPathProvenance('Extract a game from', zipPath))) {
+        return { ok: false, message: 'Extraction cancelled.' };
+      }
       const result = await extractZipRomByName(
         getExtractedRomsDir(),
         zipPath,
-        entryName,
-        defaults ?? {},
+        typeof entryName === 'string' && entryName.length <= 1024
+          ? entryName
+          : undefined,
+        sanitizeDefaults(defaults),
         { fullscreen: launchFullscreen === true }
       );
       registerMediaPathsFromValue(result);
@@ -4166,23 +4567,22 @@ function registerIpcHandlers(): void {
   handleMain(
     'nassau:scan-folder',
     null,
-    async (_event, defaults?: Record<string, string>, launchFullscreen?: boolean) => {
+    async (_event, defaults?: unknown, launchFullscreen?: unknown) => {
       const folderOptions: Electron.OpenDialogOptions = {
         title: 'Select Folder to Scan',
         properties: ['openDirectory'],
       };
-      const res =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showOpenDialog(mainWindow, folderOptions)
-          : await dialog.showOpenDialog(folderOptions);
+      const res = await showOpenDialogLocked(folderOptions);
       if (res.canceled || res.filePaths.length === 0) return null;
+      registerMediaPath(res.filePaths[0]);
       const result = await scanFolder(
         res.filePaths[0],
-        defaults ?? {},
+        sanitizeDefaults(defaults),
         { fullscreen: launchFullscreen === true },
         getExtractedRomsDir()
       );
       registerMediaPathsFromValue(result);
+      flushMediaRegistry();
       return result;
     }
   );
@@ -4195,14 +4595,15 @@ function registerIpcHandlers(): void {
         title: 'Select Music Folder',
         properties: ['openDirectory'],
       };
-      const res =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showOpenDialog(mainWindow, folderOptions)
-          : await dialog.showOpenDialog(folderOptions);
+      const res = await showOpenDialogLocked(folderOptions);
       if (res.canceled || res.filePaths.length === 0) return null;
       const folder = res.filePaths[0];
+      // The picked folder itself is provenanced, so the save that
+      // records it as playlistFolder never prompts (audit A1).
+      registerMediaPath(folder);
       const tracks = scanPlaylistFolder(folder);
       registerMediaPathsFromValue(tracks);
+      flushMediaRegistry();
       return { folder, tracks };
     }
   );
@@ -4226,6 +4627,9 @@ function registerIpcHandlers(): void {
         ? audio.playlistFolder
         : null;
     if (!folder) return null;
+    // Provenance (audit A1): only a folder the user picked (or
+    // approved, or had at migration seed) may be rescanned.
+    if (!isPathProvenanced(folder)) return null;
     let isDir = false;
     try {
       isDir = fs.statSync(folder).isDirectory();
@@ -4389,26 +4793,54 @@ function registerIpcHandlers(): void {
 
   handleMain('nassau:fetch-playlist', { ok: false }, async (_event, rawUrl: unknown) => {
     // Playlists are fetched only when the user explicitly adds one, so
-    // LAN addresses (home tuners, local servers) stay allowed here.
-    if (!parseHttpUrl(rawUrl)) {
+    // LAN addresses (home tuners, local servers) stay allowed here —
+    // but a private/LAN target needs native confirmation first, so
+    // this IPC is not a silent LAN GET primitive (audit A4).
+    const parsed = parseHttpUrl(rawUrl);
+    if (!parsed) {
       return { ok: false, error: 'Enter a valid http(s) playlist URL.' };
     }
+    const playlistUrl = (rawUrl as string).trim();
+    const hostname = parsed.hostname.toLowerCase();
+    const literalPrivate = urlHostIsPrivateOrLocal(playlistUrl);
+    const resolvesPrivate =
+      !literalPrivate &&
+      !hostname.includes(':') &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(hostname) &&
+      (await hostResolvesPrivate(hostname));
+    const allowedPrivateOrigins = new Set<string>();
+    if (literalPrivate || resolvesPrivate) {
+      const approved = await confirmNative(
+        'Download a playlist from your local network?',
+        `This playlist address points at ${cleanDisplayText(parsed.host, 200)}, on your local network.\n\n${cleanDisplayText(playlistUrl, 500)}\n\nChannels in it may also point at local addresses. Only continue if you just added this playlist yourself.`,
+        'Download'
+      );
+      if (!approved) return { ok: false, error: 'Playlist download cancelled.' };
+      allowedPrivateOrigins.add(parsed.origin);
+    }
     try {
-      const playlistUrl = (rawUrl as string).trim();
       const text = await fetchTextViaMain(
         playlistUrl,
         60000,
         MAX_TEXT_RESPONSE_BYTES,
-        true
+        true,
+        true,
+        allowedPrivateOrigins
       );
       if (!text.includes('#EXTINF')) {
         return { ok: false, error: 'That URL did not return an M3U playlist.' };
       }
       // The user added this source themselves: its host may be on the LAN.
       registerUserStreamHost(playlistUrl);
+      // Stream URLs in the fetched playlist are provenanced, so the
+      // save that adds them as user channels never prompts (A1).
+      for (const match of text.matchAll(/https?:\/\/[^\s"']+/gi)) {
+        const candidate = match[0];
+        if (candidate.length <= 8192) fetchedPlaylistStreamUrls.add(candidate);
+      }
       return { ok: true, text };
     } catch (error) {
-      console.error('Playlist fetch failed:', error);
+      console.error('Playlist fetch failed:', error instanceof Error ? error.name : 'error');
       return { ok: false, error: 'Could not download that playlist.' };
     }
   });
@@ -4793,4 +5225,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
+});
+
+app.on('before-quit', () => {
+  flushMediaRegistry();
 });
