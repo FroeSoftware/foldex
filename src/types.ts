@@ -134,9 +134,9 @@ export interface ItemMetadata {
   rating?: string;
   releaseYear?: number;
   runtimeMinutes?: number;
-  /** Wide fanart / header art URL (https only, validated in main). */
+  /** Wide fanart / header art: local cached path only (B19). */
   fanartUrl?: string;
-  /** Clear-logo art URL when the source provides one. */
+  /** Clear-logo art: local cached path only (B19). */
   logoUrl?: string;
   /** Where the cache entry came from. */
   source: 'steam' | 'seeded';
@@ -338,6 +338,7 @@ export interface AchievementRow {
   id: string;
   title: string;
   desc: string;
+  /** Achievement icon: local cached path only (B19). */
   iconUrl?: string;
   unlocked: boolean;
   unlockedAt?: string;

@@ -56,9 +56,17 @@ export interface TvDetailProps {
   closeSignal: number;
 }
 
+/**
+ * Art references render only from local paths (via nassau-media) or
+ * inline data images (generated placeholders). Remote URLs from
+ * state are never loaded directly (audit B19): main caches metadata
+ * art and achievement icons to local files at fetch time.
+ */
 function artUrl(raw: string | undefined): string {
   if (!raw) return '';
-  return raw.startsWith('/') ? toMediaUrl(raw) : raw;
+  if (raw.startsWith('/')) return toMediaUrl(raw);
+  if (raw.startsWith('data:image/')) return raw;
+  return '';
 }
 
 export const TvDetail: React.FC<TvDetailProps> = (props) => {
@@ -295,8 +303,8 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
         )}
 
         <div className="tv-detail-info">
-          {meta?.logoUrl ? (
-            <img className="tv-detail-logo" src={artUrl(meta.logoUrl)} alt={item.title} />
+          {artUrl(meta?.logoUrl) ? (
+            <img className="tv-detail-logo" src={artUrl(meta?.logoUrl)} alt={item.title} />
           ) : (
             <h1 className="tv-detail-title">{item.title}</h1>
           )}
@@ -510,8 +518,8 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
               <div className="tv-ach-list">
                 {achData.rows.slice(0, 30).map((ach) => (
                   <div className={`tv-ach-row ${ach.unlocked ? 'is-unlocked' : ''}`} key={ach.id}>
-                    {ach.iconUrl ? (
-                      <img className="tv-ach-icon" src={ach.iconUrl} alt="" loading="lazy" />
+                    {artUrl(ach.iconUrl) ? (
+                      <img className="tv-ach-icon" src={artUrl(ach.iconUrl)} alt="" loading="lazy" />
                     ) : (
                       <Trophy size={22} />
                     )}

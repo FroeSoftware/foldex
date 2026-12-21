@@ -35,7 +35,12 @@ import {
   fetchSteamAchievements,
   setAchievementsHostResolver,
 } from './achievements';
-import { ACH_TTL, cacheFresh, type AchievementData } from './achievementsParse';
+import {
+  ACH_TTL,
+  cacheFresh,
+  isAllowedAchievementIconUrl,
+  type AchievementData,
+} from './achievementsParse';
 import {
   downloadImageBytes,
   fetchCoverArt,
@@ -49,6 +54,7 @@ import {
 import {
   coverAutoFetchAllowed,
   fetchWebCover,
+  sniffImageType,
   webCoverExtension,
   webCoverNeedsFetch,
 } from './webCover';
@@ -2130,6 +2136,83 @@ function extractDetailKeys(state: StateRecord): void {
   safe.raKeySet = detailKeys.ra !== null;
   safe.steamKeySet = detailKeys.steam !== null;
   state.detailSettings = safe;
+}
+
+/**
+ * Cache a remote https image (metadata art, achievement icon) in
+ * the cover cache and return its local path (audit B19): the
+ * renderer and persisted state only ever hold local paths, never
+ * remote image URLs. Bytes go through the same public-https,
+ * redirect-validated, size-capped fetch as covers and are stored
+ * only when the magic bytes sniff as a real image. Returns
+ * undefined on any failure — the art simply does not show.
+ */
+async function cacheRemoteArt(url: string): Promise<string | undefined> {
+  const parsed = parseHttpUrl(url);
+  if (!parsed || parsed.protocol !== 'https:') return undefined;
+  const key = `art:${url}`;
+  // storeCoverBytes names files sha1(key)[..16] + ext; an existing
+  // file under any image extension is a cache hit, no refetch.
+  const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
+  for (const ext of ['.jpg', '.png', '.webp', '.gif', '.ico']) {
+    const candidate = path.join(getCoverCacheDir(), `${hash}${ext}`);
+    try {
+      if (fs.statSync(candidate).size > 0) {
+        registerMediaPath(candidate);
+        return candidate;
+      }
+    } catch {
+      /* not cached under this extension */
+    }
+  }
+  const bytes = await downloadImageBytes(url);
+  if (!bytes || bytes.length < 32) return undefined;
+  const type = sniffImageType(bytes);
+  if (!type) return undefined;
+  const stored = storeCoverBytes(bytes, key, webCoverExtension(type));
+  registerMediaPath(stored);
+  return stored;
+}
+
+/**
+ * Replace every remote achievement icon with its cached local path
+ * (dropping icons that fail or come from non-provider hosts).
+ * Deduplicated by URL, bounded concurrency: a 500-row schema must
+ * not open 500 sockets, and repeat fetches hit the disk cache.
+ */
+async function cacheAchievementIcons(data: AchievementData): Promise<AchievementData> {
+  const remote = [
+    ...new Set(
+      data.rows
+        .map((row) => row.iconUrl)
+        .filter((url): url is string => typeof url === 'string' && url.startsWith('https://'))
+    ),
+  ];
+  if (remote.length === 0) return data;
+  const local = new Map<string, string | undefined>();
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < remote.length) {
+      const url = remote[next];
+      next += 1;
+      local.set(
+        url,
+        isAllowedAchievementIconUrl(url) ? await cacheRemoteArt(url) : undefined
+      );
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, remote.length) }, () => worker())
+  );
+  return {
+    ...data,
+    rows: data.rows.map((row) => {
+      if (!row.iconUrl || !row.iconUrl.startsWith('https://')) return row;
+      const cached = local.get(row.iconUrl);
+      const { iconUrl: _dropped, ...rest } = row;
+      return cached ? { ...rest, iconUrl: cached } : rest;
+    }),
+  };
 }
 
 /** Persist a fetched achievements payload (+ RA match) on its item. */
@@ -4496,11 +4579,28 @@ function registerIpcHandlers(): void {
         fetchProtonDbSummary(appId),
       ]);
       if (!metadata && !protondb) return { ok: false, reason: 'unreachable' };
+      // Audit B19: cache fanart/logo main-side (sniffed fetch) and
+      // hand the renderer local paths only — persisted metadata
+      // never carries a remote image URL. Art that fails to cache
+      // is dropped, not passed through as https.
+      let localMetadata: Record<string, unknown> | undefined;
+      if (metadata) {
+        const { fanartUrl, logoUrl, ...rest } = metadata;
+        const [fanart, logo] = await Promise.all([
+          fanartUrl ? cacheRemoteArt(fanartUrl) : Promise.resolve(undefined),
+          logoUrl ? cacheRemoteArt(logoUrl) : Promise.resolve(undefined),
+        ]);
+        localMetadata = {
+          ...rest,
+          ...(fanart ? { fanartUrl: fanart } : {}),
+          ...(logo ? { logoUrl: logo } : {}),
+          source: 'steam' as const,
+          fetchedAt: Date.now(),
+        };
+      }
       return {
         ok: true,
-        metadata: metadata
-          ? { ...metadata, source: 'steam' as const, fetchedAt: Date.now() }
-          : undefined,
+        metadata: localMetadata,
         protondb: protondb ? { ...protondb, fetchedAt: Date.now() } : undefined,
       };
     }
@@ -4554,17 +4654,19 @@ function registerIpcHandlers(): void {
 
     if (sourceType === 'steam') {
       if (!detailKeys.steam) {
-        return { ok: true, data: cached?.source === 'fixture' ? cached : empty('steam', 'no-key') };
+        return { ok: true, data: cached?.source === 'fixture' ? await cacheAchievementIcons(cached) : empty('steam', 'no-key') };
       }
       if (cached && cached.source === 'live' && cacheFresh(cached.fetchedAt, ACH_TTL.progressMs, Date.now())) {
-        return { ok: true, data: cached };
+        return { ok: true, data: await cacheAchievementIcons(cached) };
       }
       const ds = (state?.detailSettings ?? {}) as StateRecord;
       const steamId = typeof ds.steamId === 'string' ? ds.steamId : detectSteamId64();
       if (!steamId) return { ok: true, data: empty('steam', 'no-steamid') };
       const appId = steamAppIdForTarget(typeof item.targetPath === 'string' ? item.targetPath : '');
       if (!appId) return { ok: true, data: empty('steam', 'error') };
-      const data = await fetchSteamAchievements({ key: detailKeys.steam, steamId, appId });
+      const fetched = await fetchSteamAchievements({ key: detailKeys.steam, steamId, appId });
+      // B19: icons cached main-side; only local paths persist/render.
+      const data = await cacheAchievementIcons(fetched);
       if (data.status === 'ok' || data.status === 'no-achievements') {
         persistAchievementCache(itemId, data);
       }
@@ -4575,20 +4677,21 @@ function registerIpcHandlers(): void {
       const ds = (state?.detailSettings ?? {}) as StateRecord;
       const username = typeof ds.raUsername === 'string' ? ds.raUsername : '';
       if (!detailKeys.ra) {
-        return { ok: true, data: cached?.source === 'fixture' ? cached : empty('ra', 'no-key') };
+        return { ok: true, data: cached?.source === 'fixture' ? await cacheAchievementIcons(cached) : empty('ra', 'no-key') };
       }
       if (!username) return { ok: true, data: empty('ra', 'no-username') };
       if (cached && cached.source === 'live' && cacheFresh(cached.fetchedAt, ACH_TTL.progressMs, Date.now())) {
-        return { ok: true, data: cached };
+        return { ok: true, data: await cacheAchievementIcons(cached) };
       }
       const romPath = typeof item.targetPath === 'string' ? item.targetPath : '';
       if (!romPath || !path.isAbsolute(romPath)) return { ok: true, data: empty('ra', 'error') };
-      const data = await fetchRaAchievements({
+      const fetched = await fetchRaAchievements({
         username,
         key: detailKeys.ra,
         romPath,
         knownGameId: typeof item.raGameId === 'number' ? item.raGameId : undefined,
       });
+      const data = await cacheAchievementIcons(fetched);
       if (data.status === 'ok' || data.status === 'no-achievements') {
         persistAchievementCache(itemId, data);
       }

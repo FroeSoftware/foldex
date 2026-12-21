@@ -33,6 +33,7 @@ import {
   ACH_TTL,
   cacheFresh,
   findRaGameByHash,
+  isAllowedAchievementIconUrl,
   mergeSteamAchievements,
   parseRaGameList,
   parseRaLeaderboardEntries,
@@ -219,15 +220,16 @@ check('metadata cache validation bounds and drops junk', () => {
     rating: 'Very Positive',
     releaseYear: 2016,
     fanartUrl: 'https://example.com/a.jpg',
-    logoUrl: 'http://insecure.example.com/l.png',
+    logoUrl: '/home/user/.config/nassau/cover-cache/abc123.jpg',
     source: 'steam',
     fetchedAt: 123,
     evil: 'drop me',
   });
   assert.equal(ok.summary.length, 600);
   assert.deepEqual(ok.genres, ['RPG', 'Action']);
-  assert.equal(ok.fanartUrl, 'https://example.com/a.jpg');
-  assert.equal(ok.logoUrl, undefined);
+  // B19: persisted metadata art is local-only; https is dropped.
+  assert.equal(ok.fanartUrl, undefined);
+  assert.equal(ok.logoUrl, '/home/user/.config/nassau/cover-cache/abc123.jpg');
   assert.equal(ok.evil, undefined);
   assert.equal(validateItemMetadata('nope'), null);
 });
@@ -438,7 +440,7 @@ check('steam achievements merge schema, player progress, and global percentages'
             name: 'NEW_ACHIEVEMENT_1_0',
             displayName: 'Unbound',
             description: 'Complete "Unbound"',
-            icon: 'https://cdn.example.com/unbound.jpg',
+            icon: 'https://shared.fastly.steamstatic.com/unbound.jpg',
             icongray: 'https://cdn.example.com/unbound-gray.jpg',
             hidden: 0,
           },
@@ -670,6 +672,77 @@ check('manual cover fetch requires explicit force and a real title', () => {
   assert.equal(resolveCoverFetchRequest(noConsent, { force: true, title: 'x' }), null);
   assert.equal(resolveCoverFetchRequest(noConsent, { force: true }), null);
   assert.equal(resolveCoverFetchRequest(noConsent, { force: 'yes', title: 'Dune' }), null);
+});
+
+/* --- B19: achievement icons local-only + provider hosts --- */
+
+check('achievement icon URLs are restricted to provider CDNs', () => {
+  assert.equal(
+    isAllowedAchievementIconUrl('https://media.retroachievements.org/Badge/1.png'),
+    true
+  );
+  assert.equal(
+    isAllowedAchievementIconUrl('https://shared.fastly.steamstatic.com/a.jpg'),
+    true
+  );
+  assert.equal(isAllowedAchievementIconUrl('https://cdn.example.com/a.jpg'), false);
+  assert.equal(
+    isAllowedAchievementIconUrl('https://steamstatic.com.evil.example/a.jpg'),
+    false
+  );
+  assert.equal(
+    isAllowedAchievementIconUrl('http://media.retroachievements.org/Badge/1.png'),
+    false
+  );
+  assert.equal(isAllowedAchievementIconUrl('not a url'), false);
+  // Schema parse drops non-provider icons at fetch time.
+  const schema = parseSteamSchema({
+    game: {
+      availableGameStats: {
+        achievements: [
+          {
+            name: 'A',
+            displayName: 'A',
+            icon: 'https://shared.fastly.steamstatic.com/a.jpg',
+            icongray: 'https://cdn.example.com/a-gray.jpg',
+            hidden: 0,
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(schema[0].icon, 'https://shared.fastly.steamstatic.com/a.jpg');
+  assert.equal(schema[0].iconGray, undefined);
+});
+
+check('persisted achievement icons are local paths only', () => {
+  const clean = validateAchievementData({
+    provider: 'ra',
+    status: 'ok',
+    source: 'live',
+    total: 2,
+    unlocked: 1,
+    fetchedAt: 5,
+    rows: [
+      {
+        id: '1',
+        title: 'Remote',
+        desc: '',
+        iconUrl: 'https://media.retroachievements.org/Badge/1.png',
+        unlocked: true,
+      },
+      {
+        id: '2',
+        title: 'Cached',
+        desc: '',
+        iconUrl: '/home/user/.config/nassau/cover-cache/def456.png',
+        unlocked: false,
+      },
+    ],
+    leaderboards: [],
+  });
+  assert.equal(clean.rows[0].iconUrl, undefined);
+  assert.equal(clean.rows[1].iconUrl, '/home/user/.config/nassau/cover-cache/def456.png');
 });
 
 console.log(`\n${passed} detail checks passed`);

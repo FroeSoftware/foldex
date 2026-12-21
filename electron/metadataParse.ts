@@ -23,14 +23,14 @@ function httpsUrl(value: unknown): string | undefined {
 }
 
 /**
- * Art reference for cached metadata: an https URL from the store,
- * or an absolute local image path once main has cached the art in
- * the cover cache. Local paths only ever render when the
- * nassau-media allowlist serves them (registered main-side).
+ * Art reference for PERSISTED metadata: an absolute local image
+ * path only (audit B19). Main caches store art into the cover cache
+ * at fetch time and hands the renderer the local path; an https URL
+ * in state is dropped, so crafted state can never make the renderer
+ * load a remote image directly. Local paths only ever render when
+ * the nassau-media allowlist serves them (registered main-side).
  */
 function artRef(value: unknown): string | undefined {
-  const https = httpsUrl(value);
-  if (https) return https;
   if (
     typeof value === 'string' &&
     value.startsWith('/') &&
@@ -143,7 +143,7 @@ export function parseProtonDbSummary(payload: unknown, appId: string): ProtonDbS
 
 /**
  * Validate a metadata cache object coming back from the renderer
- * for storage in state. Bounded fields, https-only art URLs,
+ * for storage in state. Bounded fields, local-only art paths (B19),
  * unknown keys dropped — a crafted state cannot plant junk.
  */
 export function validateItemMetadata(raw: unknown): Record<string, unknown> | null {
