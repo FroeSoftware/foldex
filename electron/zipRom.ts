@@ -328,6 +328,10 @@ export async function readZipEntryPrefix(
   if (entry.method !== 0 && entry.method !== 8) {
     throw new ZipError(`Unsupported zip compression (method ${entry.method}).`);
   }
+  // Never inflate past the declared size (+1 to detect lies):
+  // a record declaring 1 MiB must not yield an 8 MiB sniff
+  // prefix (verification re-attack alias bomb).
+  maxBytes = Math.min(maxBytes, entry.uncompressedSize + 1);
   const source = entryDataStream(zipPath, entry);
   const chunks: Buffer[] = [];
   let total = 0;

@@ -2003,19 +2003,38 @@ function zipEntryBaseName(entryName: string): string {
   return entryName.split('/').pop() ?? entryName;
 }
 
+interface ZipEntryIndex {
+  byPath: Map<string, ZipEntryInfo>;
+  byBase: Map<string, ZipEntryInfo>;
+}
+
+/** Path/basename index so companion lookup is O(1), not a linear
+ * scan per reference (verification re-attack: 11k cue refs x 4096
+ * entries blocked the main thread for seconds). */
+function indexZipEntries(entries: ZipEntryInfo[]): ZipEntryIndex {
+  const byPath = new Map<string, ZipEntryInfo>();
+  const byBase = new Map<string, ZipEntryInfo>();
+  for (const entry of entries) {
+    const lower = entry.name.toLowerCase();
+    if (!byPath.has(lower)) byPath.set(lower, entry);
+    const base = zipEntryBaseName(lower);
+    if (!byBase.has(base)) byBase.set(base, entry);
+  }
+  return { byPath, byBase };
+}
+
 function findZipEntryByReference(
-  entries: ZipEntryInfo[],
+  index: ZipEntryIndex,
   fromEntryName: string,
   reference: string
 ): ZipEntryInfo | null {
   const refNormalized = reference.replace(/\\/g, '/');
   const fromDir = fromEntryName.split('/').slice(0, -1).join('/');
   const joined = fromDir ? `${fromDir}/${refNormalized}` : refNormalized;
-  const byPath = entries.find((e) => e.name.toLowerCase() === joined.toLowerCase());
-  if (byPath) return byPath;
-  const refBase = zipEntryBaseName(refNormalized).toLowerCase();
   return (
-    entries.find((e) => zipEntryBaseName(e.name).toLowerCase() === refBase) ?? null
+    index.byPath.get(joined.toLowerCase()) ??
+    index.byBase.get(zipEntryBaseName(refNormalized).toLowerCase()) ??
+    null
   );
 }
 
@@ -2127,16 +2146,18 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
   // local header) dedupe to a single sniff, and the sniffed
   // candidate count is capped: a crafted zip must not turn a
   // folder scan into thousands of inflate operations.
-  const seenOffsets = new Set<string>();
+  // Dedupe by local-header offset alone: varying the declared
+  // crc/size in alias records must not defeat it (re-attack).
+  const seenOffsets = new Set<number>();
   const romEntries = usable
     .filter((entry) => ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))
     .filter((entry) => {
-      const key = `${entry.localHeaderOffset}:${entry.crc32}:${entry.uncompressedSize}`;
-      if (seenOffsets.has(key)) return false;
-      seenOffsets.add(key);
+      if (seenOffsets.has(entry.localHeaderOffset)) return false;
+      seenOffsets.add(entry.localHeaderOffset);
       return true;
     })
     .slice(0, 512);
+  const entryIndex = indexZipEntries(usable);
 
   const consumed = new Set<string>();
   const companionsByEntry = new Map<string, ZipCompanion[]>();
@@ -2145,10 +2166,13 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
     const companions: ZipCompanion[] = [];
     try {
       const text = (await readZipEntryData(zipPath, cue, 256 * 1024)).toString('utf-8');
+      let examined = 0;
       for (const match of text.matchAll(/FILE\s+"([^"]+)"|FILE\s+(\S+)/gi)) {
+        if (companions.length >= 64 || examined >= 256) break;
+        examined += 1;
         const reference = match[1] ?? match[2];
-        const found = findZipEntryByReference(usable, cue.name, reference);
-        if (found && found.name !== cue.name && companions.length < 64) {
+        const found = findZipEntryByReference(entryIndex, cue.name, reference);
+        if (found && found.name !== cue.name) {
           companions.push({ entry: found, relativePath: reference });
           consumed.add(found.name);
         }
@@ -2169,12 +2193,14 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
     const companions: ZipCompanion[] = [];
     try {
       const text = (await readZipEntryData(zipPath, entry, 256 * 1024)).toString('utf-8');
+      let examined = 0;
       for (const line of text.split(/\r?\n/)) {
+        if (companions.length >= 64 || examined >= 1024) break;
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith('#')) continue;
-        const found = findZipEntryByReference(usable, entry.name, trimmed);
+        examined += 1;
+        const found = findZipEntryByReference(entryIndex, entry.name, trimmed);
         if (!found || found.name === entry.name) continue;
-        if (companions.length >= 64) break;
         companions.push({ entry: found, relativePath: trimmed });
         consumed.add(found.name);
         for (const nested of companionsByEntry.get(found.name) ?? []) {
@@ -2837,8 +2863,12 @@ export async function scanFolder(
   const {
     files: candidates,
     ps3Games,
-    truncated: scanTruncated,
+    truncated: collectTruncated,
   } = collectScanCandidates(rootPath);
+  let scanTruncated = collectTruncated;
+  // Whole-scan deadline (re-attack): the collect budget alone
+  // left the per-file peek loop unbounded across a folder.
+  const scanDeadline = Date.now() + 90_000;
 
   const consumed = new Set<string>();
   for (const file of candidates) {
@@ -2899,6 +2929,10 @@ export async function scanFolder(
   }
 
   for (const file of candidates) {
+    if (Date.now() > scanDeadline) {
+      scanTruncated = true;
+      break;
+    }
     // One hostile or unreadable file must not abort the whole scan (M5).
     try {
     if (consumed.has(path.resolve(file))) continue;

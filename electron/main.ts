@@ -2867,6 +2867,12 @@ function fingerprintFileToken(token: string): string {
     const bound = fingerprintFileToken(value);
     return bound === value ? token : `${token.slice(0, eq + 1)}${bound}`;
   }
+  // Joined short-flag form: -L/path/to/core.so
+  const joined = /^(-[A-Za-z])(\/.+)$/.exec(token);
+  if (joined) {
+    const bound = fingerprintFileToken(joined[2]);
+    return bound === joined[2] ? token : `${joined[1]}${bound}`;
+  }
   const candidate = path.isAbsolute(token) ? token : path.resolve(token);
   try {
     if (fs.statSync(candidate).isFile()) {
