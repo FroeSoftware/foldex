@@ -434,6 +434,18 @@ function getProtonPrefixesDir(): string {
   return path.join(app.getPath('userData'), 'proton-prefixes');
 }
 
+/**
+ * Proton prefix dir name for an item: sanitized id + short hash of
+ * the full id, so ids differing only in punctuation or past the
+ * truncation point never share a Wine prefix (audit B20). Launch
+ * and delete-cascade must derive the identical name.
+ */
+function protonPrefixName(rawId: string): string {
+  return `${rawId
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48)}-${crypto.createHash('sha256').update(rawId).digest('hex').slice(0, 12)}`;
+}
+
 function getIptvHealthPath(): string {
   return path.join(app.getPath('userData'), 'iptv-health.json');
 }
@@ -1231,11 +1243,18 @@ function hardenWebSession(partition: string): void {
   ses.on('will-download', (_event, item) => {
     const filename = sanitizeDownloadFilename(item.getFilename());
     const dir = downloadsDir();
-    const target = uniqueDownloadPath(
-      dir,
-      filename,
-      (candidate) => reservedDownloads.has(candidate) || fs.existsSync(candidate)
-    );
+    const target = uniqueDownloadPath(dir, filename, (candidate) => {
+      if (reservedDownloads.has(candidate)) return true;
+      try {
+        // lstat, not existsSync: a planted broken symlink counts
+        // as taken, so Chromium never writes through it to the
+        // link target (second-pass hunt L6).
+        fs.lstatSync(candidate);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     reservedDownloads.add(target);
     const save = () => {
       item.setSavePath(target);
@@ -2838,23 +2857,55 @@ function binaryFingerprint(filePath: string): string {
  * a RetroArch core path) must re-prompt when the script/core it
  * runs is replaced, exactly like a replaced binary (audit B3).
  */
-function trustKeyForArgv(argv: string[]): string {
-  const parts = argv.map((token, index) => {
-    if (index === 0) return binaryFingerprint(token);
-    if (path.isAbsolute(token)) {
-      try {
-        if (fs.statSync(token).isFile()) return `file:${binaryFingerprint(token)}`;
-      } catch {
-        /* not a file token; bind the literal string */
-      }
+function fingerprintFileToken(token: string): string {
+  // `--core=/path`, `-L/path`-style joined forms, and relative
+  // paths that name an existing file bind by content too
+  // (second-pass hunt L1), not just bare absolute tokens.
+  const eq = token.indexOf('=');
+  if (eq > 0 && token.startsWith('-')) {
+    const value = token.slice(eq + 1);
+    const bound = fingerprintFileToken(value);
+    return bound === value ? token : `${token.slice(0, eq + 1)}${bound}`;
+  }
+  const candidate = path.isAbsolute(token) ? token : path.resolve(token);
+  try {
+    if (fs.statSync(candidate).isFile()) {
+      return `file:${binaryFingerprint(candidate)}`;
     }
-    return token;
-  });
-  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  } catch {
+    /* not a file token; bind the literal string */
+  }
+  return token;
 }
 
-function isTrustedLaunch(argv: string[]): boolean {
-  return Boolean(loadTrustRegistry()[trustKeyForArgv(argv)]);
+function trustKeyForArgv(
+  argv: string[],
+  envTokens: string[] = [],
+  target?: string
+): string {
+  const parts = argv.map((token, index) =>
+    index === 0 ? binaryFingerprint(token) : fingerprintFileToken(token)
+  );
+  // Structured key: env assignments and the bound target can never
+  // collide with literal argv tokens (second-pass hunt L1/M3).
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        argv: parts,
+        env: envTokens,
+        target: target ? binaryFingerprint(target) : null,
+      })
+    )
+    .digest('hex');
+}
+
+function isTrustedLaunch(
+  argv: string[],
+  envTokens: string[] = [],
+  target?: string
+): boolean {
+  return Boolean(loadTrustRegistry()[trustKeyForArgv(argv, envTokens, target)]);
 }
 
 /**
@@ -2871,16 +2922,7 @@ function trustKeyForExe(
     binaryFingerprint(target),
     binaryFingerprint(runnerBin),
     runner,
-    ...extraArgs.map((token) => {
-      if (path.isAbsolute(token)) {
-        try {
-          if (fs.statSync(token).isFile()) return `file:${binaryFingerprint(token)}`;
-        } catch {
-          /* literal token */
-        }
-      }
-      return token;
-    }),
+    ...extraArgs.map((token) => fingerprintFileToken(token)),
   ];
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -2895,9 +2937,17 @@ function recordTrustedExeLaunch(key: string, label: string): void {
   saveTrustRegistry(registry);
 }
 
-function recordTrustedLaunch(argv: string[], label: string): void {
+function recordTrustedLaunch(
+  argv: string[],
+  label: string,
+  envTokens: string[] = [],
+  target?: string
+): void {
   const registry = loadTrustRegistry();
-  registry[trustKeyForArgv(argv)] = { label, approvedAt: Date.now() };
+  registry[trustKeyForArgv(argv, envTokens, target)] = {
+    label,
+    approvedAt: Date.now(),
+  };
   saveTrustRegistry(registry);
 }
 
@@ -3083,7 +3133,10 @@ async function launchEmulatorTarget(
     ...unwrapped.unset.map((name) => `--unset=${name}`),
     ...unwrapped.assignments.map((a) => `${a.name}=${a.value}`),
   ];
-  const trustArgv = [...argv, ...assignmentTokens];
+  // Custom commands bind the game file itself (second-pass hunt
+  // M3): approving `python3 emu.py` once must not authorize it
+  // against any later target. Detected emulators stay per-program.
+  const trustTarget = trust === 'custom' ? target : undefined;
   const spawnEnv = sanitizedSpawnEnv(
     Object.fromEntries(unwrapped.assignments.map((a) => [a.name, a.value]))
   );
@@ -3100,7 +3153,7 @@ async function launchEmulatorTarget(
   if (displayName === 'emulator') displayName = friendlyCommandName(argv);
   if (!commandPath || unwrapped.wrapped) commandPath = argv[0];
 
-  if (trust !== 'system' && !isTrustedLaunch(trustArgv)) {
+  if (trust !== 'system' && !isTrustedLaunch(argv, assignmentTokens, trustTarget)) {
     const where =
       trust === 'user'
         ? 'This emulator was found in a home folder, not installed system-wide.'
@@ -3114,7 +3167,7 @@ async function launchEmulatorTarget(
       `${where}\n\nProgram: ${cleanDisplayText(commandPath, 500)}\nCommand: ${formatArgvForDialog(argv)}${envLine}\nGame file: ${cleanDisplayText(target, 500)}\n\nNassau will remember this exact program. If the program file changes, Nassau will ask again.`
     );
     if (!approved) return { ok: false, message: 'Launch cancelled.' };
-    recordTrustedLaunch(trustArgv, `${displayName} (${commandPath})`);
+    recordTrustedLaunch(argv, `${displayName} (${commandPath})`, assignmentTokens, trustTarget);
   }
 
   /* MAME takes a set name, not a file path: `mame <set>` run from
@@ -3195,12 +3248,7 @@ async function launchExeTarget(item: StateRecord, target: string): Promise<Launc
     if (!statFile(protonScript)) {
       return { ok: false, message: 'The selected Proton install looks incomplete.' };
     }
-    // Sanitized id + short hash of the full id: ids differing only
-    // in punctuation or past 64 chars must not share a Wine prefix.
-    const rawId = String(item.id ?? 'default');
-    const safePrefixName = `${rawId
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 48)}-${crypto.createHash('sha256').update(rawId).digest('hex').slice(0, 12)}`;
+    const safePrefixName = protonPrefixName(String(item.id ?? 'default'));
     const prefixDir = ensurePrivateDir(
       path.join(getProtonPrefixesDir(), safePrefixName)
     );
@@ -5543,7 +5591,7 @@ function registerIpcHandlers(): void {
       const bytes = Buffer.from(base64, 'base64');
       // Verify the decoded bytes really are a JPEG before storing
       // them under a .jpg name (audit L-8/A9).
-      if (bytes.length === 0 || bytes.length > MAX_SNAPSHOT_BYTES || !hasJpegMagic(bytes)) {
+      if (bytes.length === 0 || bytes.length > MAX_SNAPSHOT_BYTES || !hasJpegMagic(bytes) || !imageWithinDimensionCap(bytes)) {
         return { ok: false };
       }
       const dir = ensurePrivateDir(getIptvSnapshotsDir());
@@ -5563,7 +5611,7 @@ function registerIpcHandlers(): void {
       // Size-capped read + JPEG magic re-check (L-8): an oversize
       // or non-JPEG file in the snapshot dir is never served.
       const buf = readFileWithinCapSync(filePath, MAX_SNAPSHOT_BYTES);
-      if (!buf || !hasJpegMagic(buf)) return { ok: false };
+      if (!buf || !hasJpegMagic(buf) || !imageWithinDimensionCap(buf)) return { ok: false };
       return {
         ok: true,
         dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
@@ -5719,12 +5767,18 @@ function registerIpcHandlers(): void {
         }
       }
       for (const itemId of strings(raw.protonItemIds)) {
-        const safe = itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-        if (!safe) continue;
-        fs.rmSync(path.join(getProtonPrefixesDir(), safe), {
-          recursive: true,
-          force: true,
-        });
+        if (!itemId) continue;
+        // Current hashed name plus the pre-B20 legacy name.
+        for (const safe of [
+          protonPrefixName(itemId),
+          itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+        ]) {
+          if (!safe) continue;
+          fs.rmSync(path.join(getProtonPrefixesDir(), safe), {
+            recursive: true,
+            force: true,
+          });
+        }
       }
       const healthUrls = strings(raw.healthUrls);
       if (healthUrls.length > 0) {

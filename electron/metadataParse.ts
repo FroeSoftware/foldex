@@ -45,7 +45,24 @@ function artRef(value: unknown): string | undefined {
 
 function cleanText(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const clean = value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  // Slice before cleaning and strip tags with a linear scan
+  // (second-pass hunt): the regex form is quadratic on a long
+  // run of '<' with no '>', reachable from crafted state.
+  const bounded = value.slice(0, max * 8 + 4096);
+  let stripped = '';
+  let i = 0;
+  while (i < bounded.length) {
+    const lt = bounded.indexOf('<', i);
+    if (lt === -1) {
+      stripped += bounded.slice(i);
+      break;
+    }
+    stripped += bounded.slice(i, lt) + ' ';
+    const gt = bounded.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    i = gt + 1;
+  }
+  const clean = stripped.replace(/\s+/g, ' ').trim();
   return clean ? clean.slice(0, max) : undefined;
 }
 
@@ -162,6 +179,7 @@ export function validateItemMetadata(raw: unknown): Record<string, unknown> | nu
   if (rating) out.rating = rating;
   if (Array.isArray(rec.genres)) {
     const genres = rec.genres
+      .slice(0, 64)
       .map((g) => cleanText(g, 60))
       .filter((g): g is string => Boolean(g))
       .slice(0, 8);
@@ -169,6 +187,7 @@ export function validateItemMetadata(raw: unknown): Record<string, unknown> | nu
   }
   if (Array.isArray(rec.developers)) {
     const devs = rec.developers
+      .slice(0, 64)
       .map((d) => cleanText(d, 80))
       .filter((d): d is string => Boolean(d))
       .slice(0, 4);

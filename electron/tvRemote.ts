@@ -192,7 +192,10 @@ export class PairingManager {
       }
       const issuedAt =
         positiveFinite(d.issuedAt) ?? positiveFinite(d.createdAt) ?? now;
-      const expiresAt = positiveFinite(d.expiresAt) ?? issuedAt + DEVICE_TOKEN_TTL_MS;
+      const expiresAt = Math.min(
+        positiveFinite(d.expiresAt) ?? issuedAt + DEVICE_TOKEN_TTL_MS,
+        issuedAt + DEVICE_TOKEN_TTL_MS
+      );
       if (expiresAt <= now) {
         changed = true;
         continue;

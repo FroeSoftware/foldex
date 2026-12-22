@@ -10,6 +10,7 @@ import {
   predictedExtractedPath,
   readZipEntryData,
   readZipEntryPrefix,
+  zipEntryRatioExceeded,
   ZipError,
   type ZipCompanion,
   type ZipEntryInfo,
@@ -2114,13 +2115,28 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
       !entry.encrypted &&
       (entry.method === 0 || entry.method === 8) &&
       entry.uncompressedSize <= 2 * 1024 * 1024 * 1024 &&
+      // Ratio rule in peek too (second-pass hunt): extraction and
+      // theme packs enforce it, but identification inflates an
+      // 8 MiB prefix per candidate during a plain scan.
+      !zipEntryRatioExceeded(entry) &&
       isSafeZipEntryName(entry.name) &&
       !entry.name.startsWith('__MACOSX/') &&
       !zipEntryBaseName(entry.name).startsWith('.')
   );
-  const romEntries = usable.filter((entry) =>
-    ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
-  );
+  // Alias entries (many central-directory records pointing at one
+  // local header) dedupe to a single sniff, and the sniffed
+  // candidate count is capped: a crafted zip must not turn a
+  // folder scan into thousands of inflate operations.
+  const seenOffsets = new Set<string>();
+  const romEntries = usable
+    .filter((entry) => ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))
+    .filter((entry) => {
+      const key = `${entry.localHeaderOffset}:${entry.crc32}:${entry.uncompressedSize}`;
+      if (seenOffsets.has(key)) return false;
+      seenOffsets.add(key);
+      return true;
+    })
+    .slice(0, 512);
 
   const consumed = new Set<string>();
   const companionsByEntry = new Map<string, ZipCompanion[]>();
@@ -2132,7 +2148,7 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
       for (const match of text.matchAll(/FILE\s+"([^"]+)"|FILE\s+(\S+)/gi)) {
         const reference = match[1] ?? match[2];
         const found = findZipEntryByReference(usable, cue.name, reference);
-        if (found && found.name !== cue.name) {
+        if (found && found.name !== cue.name && companions.length < 64) {
           companions.push({ entry: found, relativePath: reference });
           consumed.add(found.name);
         }
@@ -2158,6 +2174,7 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
         if (!trimmed || trimmed.startsWith('#')) continue;
         const found = findZipEntryByReference(usable, entry.name, trimmed);
         if (!found || found.name === entry.name) continue;
+        if (companions.length >= 64) break;
         companions.push({ entry: found, relativePath: trimmed });
         consumed.add(found.name);
         for (const nested of companionsByEntry.get(found.name) ?? []) {

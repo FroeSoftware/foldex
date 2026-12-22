@@ -1102,13 +1102,15 @@ export function saveCustomTheme(
     return { ok: false, reason: 'Custom themes cannot use an image background.' };
   }
   try {
+    const manifest = storedManifest(theme);
+    // Quota before creating the dir (second-pass hunt L7):
+    // repeated over-quota saves must not leave empty dirs behind.
+    if (!themesQuotaAllows(userDataDir, Buffer.byteLength(manifest), 0)) {
+      return { ok: false, reason: 'The themes folder is full (256 MB limit). Remove a theme first.' };
+    }
     const dir = safeThemeDirForWrite(userDataDir, theme.id);
     if (!dir || !safeStoredFileForWrite(dir, 'manifest.json')) {
       return { ok: false, reason: 'Theme could not be saved.' };
-    }
-    const manifest = storedManifest(theme);
-    if (!themesQuotaAllows(userDataDir, Buffer.byteLength(manifest), 0)) {
-      return { ok: false, reason: 'The themes folder is full (256 MB limit). Remove a theme first.' };
     }
     writePrivateFileSync(path.join(dir, 'manifest.json'), manifest);
   } catch {
@@ -1158,7 +1160,11 @@ export function listThemes(userDataDir: string): TvThemeInfo[] {
   } catch {
     return themes;
   }
-  for (const dirent of dirs) {
+  // Count + aggregate image budget (second-pass hunt L7): a
+  // quota-full folder must not expand into a several-hundred-MB
+  // IPC payload of base64 data URLs.
+  let imageBudget = 64 * 1024 * 1024;
+  for (const dirent of dirs.slice(0, 256)) {
     if (!dirent.isDirectory() || !THEME_ID_RE.test(dirent.name)) continue;
     const dir = path.join(themesRoot(userDataDir), dirent.name);
     try {
@@ -1174,12 +1180,21 @@ export function listThemes(userDataDir: string): TvThemeInfo[] {
       const theme = validated.theme;
       const info: TvThemeInfo = { ...theme, builtin: false };
       if (theme.tokens.background.kind === 'image') {
-        const dataUrl = readStoredImage(dir, theme.tokens.background.imageAsset);
-        if (dataUrl) info.backgroundDataUrl = dataUrl;
-        else info.tokens = { ...theme.tokens, background: { kind: 'solid', dim: theme.tokens.background.dim } };
+        const dataUrl =
+          imageBudget > 0
+            ? readStoredImage(dir, theme.tokens.background.imageAsset)
+            : undefined;
+        if (dataUrl) {
+          info.backgroundDataUrl = dataUrl;
+          imageBudget -= dataUrl.length;
+        } else info.tokens = { ...theme.tokens, background: { kind: 'solid', dim: theme.tokens.background.dim } };
       }
-      const previewDataUrl = readStoredImage(dir, theme.previewAsset);
-      if (previewDataUrl) info.previewDataUrl = previewDataUrl;
+      const previewDataUrl =
+        imageBudget > 0 ? readStoredImage(dir, theme.previewAsset) : undefined;
+      if (previewDataUrl) {
+        info.previewDataUrl = previewDataUrl;
+        imageBudget -= previewDataUrl.length;
+      }
       themes.push(info);
     } catch {
       /* a broken stored pack is skipped, never fatal */
@@ -1216,29 +1231,32 @@ export async function importThemePack(
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
   const { theme } = parsed;
   try {
-    const dir = safeThemeDirForWrite(userDataDir, theme.id);
-    if (!dir) return { ok: false, reason: 'Theme pack could not be saved.' };
     const backgroundFile = parsed.background
       ? `background.${IMAGE_EXT[parsed.background.type]}`
       : undefined;
     const previewFile = parsed.preview ? `preview.${IMAGE_EXT[parsed.preview.type]}` : undefined;
     const manifest = storedManifest(theme, backgroundFile, previewFile);
+    // Folder quota (L-3) before creating the dir (second-pass
+    // hunt L7): an overwrite frees the old theme's bytes, counted
+    // from the prospective path without creating anything.
+    const incomingBytes =
+      Buffer.byteLength(manifest) +
+      (parsed.background?.buffer.length ?? 0) +
+      (parsed.preview?.buffer.length ?? 0);
+    const prospectiveDir = path.join(themesRoot(userDataDir), theme.id);
+    if (!themesQuotaAllows(userDataDir, incomingBytes, replacedThemeBytes(prospectiveDir))) {
+      return {
+        ok: false,
+        reason: 'The themes folder is full (256 MB limit). Remove a theme first.',
+      };
+    }
+    const dir = safeThemeDirForWrite(userDataDir, theme.id);
+    if (!dir) return { ok: false, reason: 'Theme pack could not be saved.' };
     // Symlink gate before any write (L-6).
     for (const fileName of [backgroundFile, previewFile, 'manifest.json']) {
       if (fileName && !safeStoredFileForWrite(dir, fileName)) {
         return { ok: false, reason: 'Theme pack could not be saved.' };
       }
-    }
-    // Folder quota (L-3): an overwrite frees the old theme's bytes.
-    const incomingBytes =
-      Buffer.byteLength(manifest) +
-      (parsed.background?.buffer.length ?? 0) +
-      (parsed.preview?.buffer.length ?? 0);
-    if (!themesQuotaAllows(userDataDir, incomingBytes, replacedThemeBytes(dir))) {
-      return {
-        ok: false,
-        reason: 'The themes folder is full (256 MB limit). Remove a theme first.',
-      };
     }
     // An overwrite whose image kind changed (or vanished) must not
     // leave the old background/preview behind (L-3).

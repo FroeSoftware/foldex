@@ -848,6 +848,8 @@ const DANGEROUS_ENV_NAMES = new Set([
   'NODE_OPTIONS', 'NODE_PATH', 'PATH', 'PYTHONPATH', 'PYTHONHOME',
   'PERL5LIB', 'RUBYLIB', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS',
   'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'HOSTALIASES',
+  'GTK_MODULES', 'GIO_EXTRA_MODULES', 'OPENSSL_CONF', 'QT_PLUGIN_PATH',
+  'HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
 ]);
 
 /** True for env assignments that can hijack a spawned program's loading. */
@@ -947,7 +949,16 @@ export function findDangerousEnvTokens(argv: string[]): string[] {
     const token = argv[i];
     if (token.startsWith('--env=') || token.startsWith('--setenv=')) {
       check(token.slice(token.indexOf('=') + 1));
-    } else if (token === '--env' || token === '--setenv') {
+    } else if (/^-E[A-Za-z_]/.test(token)) {
+      // systemd-run combined short flag: -ELD_PRELOAD=...
+      check(token.slice(2));
+    } else if (
+      token.startsWith('--property=Environment=') ||
+      token.startsWith('Environment=')
+    ) {
+      // systemd-run --property=Environment=NAME=value
+      check(token.slice(token.indexOf('Environment=') + 'Environment='.length));
+    } else if (token === '--env' || token === '--setenv' || token === '-E') {
       check(argv[i + 1]);
       // bwrap shape: --setenv NAME value (name without '=')
       const name = argv[i + 1];

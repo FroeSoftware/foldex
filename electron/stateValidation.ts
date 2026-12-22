@@ -656,8 +656,10 @@ const TOKEN_HASH_RE = /^[a-f0-9]{64}$/;
 
 /**
  * TV Remote settings: an opt-in flag plus paired devices. Only
- * SHA-256 token hashes persist — a crafted state cannot plant a
- * usable raw token, and malformed records are dropped.
+ * SHA-256 token hashes persist. State-file write access can
+ * plant a hash for a chosen token, so expiry is clamped to the
+ * 30-day TTL and device identities dedupe; malformed records
+ * are dropped.
  */
 function validateTvRemote(raw: unknown): Json | null {
   if (!isRecord(raw)) return null;
@@ -678,8 +680,16 @@ function validateTvRemote(raw: unknown): Json | null {
       const issuedRaw = finiteNumber(d.issuedAt, 0, 0);
       const issuedAt = issuedRaw > 0 ? issuedRaw : createdAt;
       const expiresRaw = finiteNumber(d.expiresAt, 0, 0);
+      // Clamp to issued + TTL (second-pass hunt L3): a planted
+      // state record must not mint a token that outlives the
+      // 30-day pairing lifetime.
       const expiresAt =
-        expiresRaw > 0 ? expiresRaw : issuedAt > 0 ? issuedAt + DEVICE_TOKEN_TTL_MS : 0;
+        issuedAt > 0
+          ? Math.min(
+              expiresRaw > 0 ? expiresRaw : issuedAt + DEVICE_TOKEN_TTL_MS,
+              issuedAt + DEVICE_TOKEN_TTL_MS
+            )
+          : 0;
       const device: Json = {
         id,
         name: displayStr(d.name, 60) || 'Phone',
@@ -690,6 +700,10 @@ function validateTvRemote(raw: unknown): Json | null {
         expiresAt,
       };
       if (typeof d.deviceKeyHash === 'string' && TOKEN_HASH_RE.test(d.deviceKeyHash)) {
+        // One record per device identity: duplicates would survive
+        // rotation on re-pair (second-pass hunt L3).
+        if (seen.has(`key:${d.deviceKeyHash}`)) continue;
+        seen.add(`key:${d.deviceKeyHash}`);
         device.deviceKeyHash = d.deviceKeyHash;
       }
       devices.push(device);

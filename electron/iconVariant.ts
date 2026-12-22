@@ -287,14 +287,40 @@ export function applyDesktopOverride(
     });
 
     // A pre-existing entry Nassau did not write is the user's own:
-    // back it up once so removal can restore it.
-    if (fs.existsSync(paths.desktopFile)) {
+    // back it up once so removal can restore it. Symlinked paths
+    // are never followed (second-pass hunt L9): a planted symlink
+    // at the override or backup path must not redirect the write.
+    const desktopStat = (() => {
+      try {
+        return fs.lstatSync(paths.desktopFile);
+      } catch {
+        return null;
+      }
+    })();
+    if (desktopStat?.isSymbolicLink()) {
+      return {
+        ok: false,
+        overrideActive: false,
+        error: 'Desktop entry path is a symlink; not writing through it.',
+      };
+    }
+    if (desktopStat?.isFile()) {
       const existing = fs.readFileSync(paths.desktopFile, 'utf8');
-      if (!isManagedOverride(existing) && !fs.existsSync(paths.backupFile)) {
-        fs.copyFileSync(paths.desktopFile, paths.backupFile);
+      if (!isManagedOverride(existing)) {
+        try {
+          fs.copyFileSync(
+            paths.desktopFile,
+            paths.backupFile,
+            fs.constants.COPYFILE_EXCL
+          );
+        } catch {
+          /* backup already exists (or is a symlink): keep it */
+        }
       }
     }
-    fs.writeFileSync(paths.desktopFile, entry, { mode: 0o644 });
+    const tmpEntry = `${paths.desktopFile}.tmp-${process.pid}-${Date.now().toString(36)}`;
+    fs.writeFileSync(tmpEntry, entry, { mode: 0o644, flag: 'wx' });
+    fs.renameSync(tmpEntry, paths.desktopFile);
     runUpdateDesktopDatabase(paths.applicationsDir);
     return {
       ok: true,
