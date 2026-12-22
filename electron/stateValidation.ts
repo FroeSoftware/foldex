@@ -10,6 +10,7 @@ import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 import { validateItemMetadata, validateProtonDbInfo } from './metadataParse';
 import { validateAchievementData } from './achievementsParse';
 import { DEVICE_TOKEN_TTL_MS } from './tvRemote';
+import { REMOVED_BUILTIN_THEME_IDS } from './themePacks';
 
 /**
  * Schema validation for nassau-state.json (H3/L1).
@@ -397,9 +398,14 @@ function validateDisplay(raw: unknown): Json {
   const tvRemoteAutoStarted = boolOrUndefined(d.tvRemoteAutoStarted);
   if (tvRemoteAutoStarted !== undefined) out.tvRemoteAutoStarted = tvRemoteAutoStarted;
   // TV theme id: pattern-bounded here; an id that names no installed
-  // theme resolves to the Default theme at render time.
+  // theme resolves to the Default theme at render time. Ids of
+  // built-in themes removed in the v0.5.5 cleanup migrate to
+  // Default outright, so the saved state never points at a theme
+  // that no longer exists.
   if (typeof d.tvThemeId === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(d.tvThemeId)) {
-    out.tvThemeId = d.tvThemeId;
+    out.tvThemeId = REMOVED_BUILTIN_THEME_IDS.includes(d.tvThemeId)
+      ? 'default'
+      : d.tvThemeId;
   }
   const screensaverDelay = finiteNumber(d.screensaverDelayMin, 0, 0, 120);
   if (screensaverDelay > 0) out.screensaverDelayMin = Math.round(screensaverDelay);

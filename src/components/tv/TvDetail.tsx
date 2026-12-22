@@ -10,7 +10,8 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { AchievementData, LibraryEntry, WebBookmark } from '../../types';
+import { AchievementData, LibraryEntry } from '../../types';
+import { sanitizeLogoUrlForOrigin } from '../../utils/urlSafety';
 import { useT } from '../../i18n';
 import { toMediaUrl } from '../../utils/mediaUrl';
 import {
@@ -28,15 +29,14 @@ import type { PlaySessionRecord } from '../../types';
 /**
  * Round-3 detail pages (TV only; desktop keeps today's behavior).
  * Games + movies get the FULL page (fanart, metadata, badges,
- * media rail); music, web bookmarks, and IPTV channels get LIGHT
- * pages. Achievements/high-score rows are render-only mock data
+ * media rail); music and IPTV channels get LIGHT pages. Web
+ * bookmarks open the site directly (no detail page). Achievements/high-score rows are render-only mock data
  * in this mockup (providers need user API keys — see settings);
  * they are never persisted.
  */
 
 export interface TvDetailProps {
   item: LibraryEntry | null;
-  bookmark: WebBookmark | null;
   /** Ordered sibling ids for bumper flips (6a). */
   siblingIds: string[];
   index: number;
@@ -48,7 +48,6 @@ export interface TvDetailProps {
   onPlay: () => void;
   onOpenMenu: () => void;
   onToggleFavorite: () => void;
-  onOpenSite: () => void;
   onManualOpenChange: (open: boolean) => void;
   /** Reports panel/controls overlay state so Back unwinds one layer. */
   onOverlayChange: (open: boolean) => void;
@@ -117,10 +116,9 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
     setControlsOpen(false);
     setMusicPlaying(false);
     setInstallNote(false);
-  }, [props.item?.id, props.bookmark?.id]);
+  }, [props.item?.id]);
 
   const item = props.item;
-  const bookmark = props.bookmark;
 
   const recapLine = useMemo(() => {
     if (!item || !props.playLog) return '';
@@ -158,57 +156,6 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
     </div>
   );
 
-  /* --- Web bookmark light page --- */
-  if (bookmark && !item) {
-    const cover = bookmark.coverPath ? toMediaUrl(bookmark.coverPath) : '';
-    let host = bookmark.url;
-    try {
-      host = new URL(bookmark.url).hostname;
-    } catch {
-      /* keep raw */
-    }
-    return (
-      <div className="tv-detail tv-detail-light">
-        {cover && <img className="tv-detail-backdrop" src={cover} alt="" />}
-        <div className="tv-detail-scrim" />
-        {bumperBar}
-        <div className="tv-detail-main">
-          {cover ? (
-            <img className="tv-detail-cover tv-detail-cover-wide" src={cover} alt="" />
-          ) : (
-            <div className="tv-detail-cover tv-detail-cover-wide tv-detail-cover-empty" />
-          )}
-          <div className="tv-detail-info">
-            <h1 className="tv-detail-title">{bookmark.title}</h1>
-            <div className="tv-detail-meta">{host}</div>
-            <div className="tv-detail-actions">
-              <button
-                type="button"
-                className="tv-detail-play"
-                data-tv-focusable="true"
-                data-tv-id="detail-play"
-                data-tv-focus-first="true"
-                onClick={props.onOpenSite}
-              >
-                <Play size={26} /> {t('detail.open')}
-              </button>
-              <button
-                type="button"
-                className="tv-detail-menu"
-                data-tv-focusable="true"
-                data-tv-id="detail-menu"
-                aria-label={t('detail.menu')}
-                onClick={props.onOpenMenu}
-              >
-                •••
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (!item) return null;
 
   const meta = item.metadata;
@@ -218,8 +165,16 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
   /* Channels backdrop their live snapshot frame; everything else
      uses fanart, falling back to the blurred cover (8a). */
   const snapshot = item.sourceType === 'channel' ? (props.snapshotArt ?? '') : '';
-  const backdrop = fanart || snapshot || cover;
-  const backdropBlurred = !fanart && !snapshot && Boolean(cover);
+  /* One channel page style (couch-test fix): snapshot backdrop
+     when captured, otherwise the channel logo blurred behind a
+     styled logo card — never the blank grey box logo-only
+     channels used to get. */
+  const channelLogo =
+    item.sourceType === 'channel'
+      ? (sanitizeLogoUrlForOrigin(item.logoUrl, item.channelOrigin === 'user') ?? '')
+      : '';
+  const backdrop = fanart || snapshot || cover || channelLogo;
+  const backdropBlurred = !fanart && !snapshot && Boolean(cover || channelLogo);
   const progress = progressOf(item);
   const playtime = formatPlaytime(item.playtimeSeconds);
   const lastPlayed = item.lastPlayedAt
@@ -294,10 +249,22 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
       {bumperBar}
 
       <div className="tv-detail-main">
-        {cover ? (
+        {item.sourceType === 'channel' ? (
+          snapshot ? (
+            <img className="tv-detail-cover tv-detail-cover-wide" src={snapshot} alt="" />
+          ) : channelLogo ? (
+            <div className="tv-detail-cover tv-detail-cover-wide tv-detail-cover-logo">
+              <img src={channelLogo} alt="" />
+            </div>
+          ) : (
+            <div className="tv-detail-cover tv-detail-cover-wide tv-detail-cover-logo">
+              <span className="tv-detail-cover-initial" aria-hidden="true">
+                {item.title.trim().charAt(0).toUpperCase() || '?'}
+              </span>
+            </div>
+          )
+        ) : cover ? (
           <img className="tv-detail-cover" src={cover} alt="" />
-        ) : props.snapshotArt ? (
-          <img className="tv-detail-cover tv-detail-cover-wide" src={props.snapshotArt} alt="" />
         ) : (
           <div className="tv-detail-cover tv-detail-cover-empty" />
         )}
@@ -362,7 +329,7 @@ export const TvDetail: React.FC<TvDetailProps> = (props) => {
             </div>
           )}
 
-          {full && meta?.summary && (
+          {meta?.summary && (
             <p className="tv-detail-summary">{truncateSummary(meta.summary)}</p>
           )}
 

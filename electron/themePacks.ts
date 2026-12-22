@@ -173,6 +173,12 @@ export const MAX_THEMES_TOTAL_BYTES = 256 * 1024 * 1024;
 
 /* --- Built-in themes --- */
 
+/* Default tokens are the validation/editor base values. The
+   renderer does not paint the unmodified Default theme from these
+   colors: it omits the color/font/art-aspect vars so TV mode
+   follows the desktop color scheme (light/dark, accent, style)
+   exactly as it did before theme packs (v0.5.4). See
+   tvThemeFollowsDesktop in src/utils/tvTheme.ts. */
 const DEFAULT_TOKENS: TvThemeTokens = {
   colors: {
     bg: '#1c1c1e',
@@ -194,6 +200,18 @@ const DEFAULT_TOKENS: TvThemeTokens = {
   attract: 'none',
 };
 
+/* Consolized palette, shared with Dense Grid (same colors and
+   background, different layout/flow). */
+const CONSOLIZED_COLORS: TvThemeTokens['colors'] = {
+  bg: '#0d1117',
+  surface: '#161c26',
+  card: '#1d2635',
+  text: '#f2f6fc',
+  muted: '#9db2c9',
+  accent: '#38bdf8',
+  focus: '#38bdf8',
+};
+
 export const BUILTIN_THEMES: TvThemeInfo[] = [
   {
     id: 'default',
@@ -202,91 +220,6 @@ export const BUILTIN_THEMES: TvThemeInfo[] = [
     version: '1',
     builtin: true,
     tokens: DEFAULT_TOKENS,
-  },
-  {
-    id: 'retro-arcade',
-    name: 'Retro Arcade',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#12061f',
-        surface: '#1e0b33',
-        card: '#241040',
-        text: '#f5e9ff',
-        muted: '#b79ce0',
-        accent: '#ff2ea6',
-        focus: '#00e5ff',
-      },
-      card: { radiusPx: 6, gapScale: 0.8, shadow: 'glow', artAspect: '3/4', size: 'standard' },
-      type: { font: 'condensed', scale: 1.05 },
-      background: {
-        kind: 'gradient',
-        gradient: { from: '#12061f', to: '#2a0a3a', angle: 135 },
-        dim: 0,
-      },
-      rail: { mode: 'labels', widthPx: 196, position: 'left' },
-      focus: { widthPx: 5, glow: 1, scale: 1.08 },
-      home: { layout: 'rows' },
-      section: { view: 'grid' },
-      backdrop: 'none',
-      attract: 'none',
-    },
-  },
-  {
-    id: 'cinema',
-    name: 'Cinema',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#0a0a0c',
-        surface: '#121214',
-        card: '#17171a',
-        text: '#ece7dd',
-        muted: '#9a958a',
-        accent: '#c9a35c',
-        focus: '#c9a35c',
-      },
-      card: { radiusPx: 22, gapScale: 1.15, shadow: 'soft', artAspect: '16/9', size: 'standard' },
-      type: { font: 'serif', scale: 1 },
-      background: { kind: 'solid', color: '#0a0a0c', dim: 0 },
-      rail: { mode: 'labels', widthPx: 210, position: 'left' },
-      focus: { widthPx: 3, glow: 0.3, scale: 1.03 },
-      home: { layout: 'rows' },
-      section: { view: 'grid' },
-      backdrop: 'none',
-      attract: 'none',
-    },
-  },
-  {
-    id: 'paper-light',
-    name: 'Paper Light',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#f4f1ea',
-        surface: '#ffffff',
-        card: '#ffffff',
-        text: '#1c1a17',
-        muted: '#6b665c',
-        accent: '#b3541e',
-        focus: '#b3541e',
-      },
-      card: { radiusPx: 14, gapScale: 1, shadow: 'soft', artAspect: '1/1', size: 'standard' },
-      type: { font: 'rounded', scale: 1 },
-      background: { kind: 'solid', color: '#f4f1ea', dim: 0 },
-      rail: { mode: 'icons', widthPx: 92, position: 'left' },
-      focus: { widthPx: 4, glow: 0.25, scale: 1.05 },
-      home: { layout: 'rows' },
-      section: { view: 'grid' },
-      backdrop: 'none',
-      attract: 'none',
-    },
   },
   {
     id: 'top-deck',
@@ -329,15 +262,7 @@ export const BUILTIN_THEMES: TvThemeInfo[] = [
     version: '1',
     builtin: true,
     tokens: {
-      colors: {
-        bg: '#0d1117',
-        surface: '#161c26',
-        card: '#1d2635',
-        text: '#f2f6fc',
-        muted: '#9db2c9',
-        accent: '#38bdf8',
-        focus: '#38bdf8',
-      },
+      colors: { ...CONSOLIZED_COLORS },
       card: { radiusPx: 14, gapScale: 1, shadow: 'soft', artAspect: '3/4', size: 'standard' },
       type: { font: 'default', scale: 1 },
       background: {
@@ -354,51 +279,20 @@ export const BUILTIN_THEMES: TvThemeInfo[] = [
     },
   },
   {
-    id: 'hero-cinema',
-    name: 'Hero Cinema',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#08080a',
-        surface: '#101013',
-        card: '#151518',
-        text: '#f0ead9',
-        muted: '#a39a86',
-        accent: '#d4af5f',
-        focus: '#d4af5f',
-      },
-      card: { radiusPx: 20, gapScale: 1.2, shadow: 'soft', artAspect: '16/9', size: 'large' },
-      type: { font: 'serif', scale: 1.05 },
-      background: { kind: 'solid', color: '#08080a', dim: 0 },
-      rail: { mode: 'labels', widthPx: 210, position: 'left' },
-      focus: { widthPx: 3, glow: 0.35, scale: 1.04 },
-      home: { layout: 'hero' },
-      section: { view: 'grid' },
-      backdrop: 'focused',
-      attract: 'none',
-    },
-  },
-  {
     id: 'dense-grid',
     name: 'Dense Grid',
     author: 'Nassau',
     version: '1',
     builtin: true,
     tokens: {
-      colors: {
-        bg: '#0d1410',
-        surface: '#14201a',
-        card: '#1a2a21',
-        text: '#e9f5ec',
-        muted: '#93b39d',
-        accent: '#4ade80',
-        focus: '#4ade80',
-      },
+      colors: { ...CONSOLIZED_COLORS },
       card: { radiusPx: 10, gapScale: 0.7, shadow: 'none', artAspect: '3/4', size: 'compact' },
       type: { font: 'condensed', scale: 0.95 },
-      background: { kind: 'solid', color: '#0d1410', dim: 0 },
+      background: {
+        kind: 'gradient',
+        gradient: { from: '#0d1117', to: '#10233a', angle: 160 },
+        dim: 0,
+      },
       rail: { mode: 'icons', widthPx: 92, position: 'left' },
       focus: { widthPx: 4, glow: 0.5, scale: 1.07 },
       home: { layout: 'grid' },
@@ -407,98 +301,32 @@ export const BUILTIN_THEMES: TvThemeInfo[] = [
       attract: 'none',
     },
   },
-  {
-    id: 'tile-lobby',
-    name: 'Tile Lobby',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#14161c',
-        surface: '#1d2029',
-        card: '#262a36',
-        text: '#f2f4fa',
-        muted: '#a7aec2',
-        accent: '#7c6cff',
-        focus: '#7c6cff',
-      },
-      card: { radiusPx: 24, gapScale: 1.1, shadow: 'soft', artAspect: '16/9', size: 'standard' },
-      type: { font: 'rounded', scale: 1.05 },
-      background: {
-        kind: 'gradient',
-        gradient: { from: '#14161c', to: '#241a3d', angle: 150 },
-        dim: 0,
-      },
-      rail: { mode: 'labels', widthPx: 196, position: 'left' },
-      focus: { widthPx: 4, glow: 0.45, scale: 1.05 },
-      home: { layout: 'tiles' },
-      section: { view: 'grid' },
-      backdrop: 'none',
-      attract: 'none',
-    },
-  },
-  {
-    id: 'arcade-wheel',
-    name: 'Arcade Wheel',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#160a24',
-        surface: '#221036',
-        card: '#2c1445',
-        text: '#f7ecff',
-        muted: '#c3a3e8',
-        accent: '#ff2ea6',
-        focus: '#00e5ff',
-      },
-      card: { radiusPx: 12, gapScale: 0.9, shadow: 'glow', artAspect: '3/4', size: 'standard' },
-      type: { font: 'condensed', scale: 1.05 },
-      background: {
-        kind: 'gradient',
-        gradient: { from: '#160a24', to: '#3a0a2e', angle: 135 },
-        dim: 0,
-      },
-      rail: { mode: 'labels', widthPx: 196, position: 'top' },
-      focus: { widthPx: 5, glow: 1, scale: 1.08 },
-      home: { layout: 'wheel' },
-      section: { view: 'grid' },
-      backdrop: 'focused',
-      attract: 'none',
-    },
-  },
-  {
-    id: 'showcase',
-    name: 'Showcase',
-    author: 'Nassau',
-    version: '1',
-    builtin: true,
-    tokens: {
-      colors: {
-        bg: '#0a0d12',
-        surface: '#11161e',
-        card: '#171e29',
-        text: '#eef3fa',
-        muted: '#9db0c4',
-        accent: '#f5b942',
-        focus: '#f5b942',
-      },
-      card: { radiusPx: 18, gapScale: 1.1, shadow: 'soft', artAspect: '16/9', size: 'large' },
-      type: { font: 'default', scale: 1 },
-      background: { kind: 'solid', color: '#0a0d12', dim: 0 },
-      rail: { mode: 'labels', widthPx: 196, position: 'left' },
-      focus: { widthPx: 4, glow: 0.4, scale: 1.05 },
-      home: { layout: 'hero' },
-      section: { view: 'grid' },
-      backdrop: 'focused',
-      attract: 'showcase',
-    },
-  },
 ];
 
-const BUILTIN_IDS = new Set(BUILTIN_THEMES.map((t) => t.id));
+/**
+ * Built-in themes removed in the v0.5.5 couch-test cleanup. Their
+ * ids stay reserved: a saved tvThemeId naming one migrates to
+ * Default (electron/stateValidation.ts), and imported packs or
+ * editor saves cannot claim the id, so a removed theme can never
+ * silently come back as a different pack. User forks of these
+ * themes are separate files with their own ids and keep working,
+ * including their layout tokens (hero/tiles/wheel/attract remain
+ * valid pack values).
+ */
+export const REMOVED_BUILTIN_THEME_IDS: readonly string[] = [
+  'retro-arcade',
+  'cinema',
+  'paper-light',
+  'hero-cinema',
+  'tile-lobby',
+  'arcade-wheel',
+  'showcase',
+];
+
+const BUILTIN_IDS = new Set([
+  ...BUILTIN_THEMES.map((t) => t.id),
+  ...REMOVED_BUILTIN_THEME_IDS,
+]);
 
 /** Resolve a theme id against a list; unknown ids fall back to Default. */
 export function resolveTheme(themes: TvThemeInfo[], id: string | undefined): TvThemeInfo {

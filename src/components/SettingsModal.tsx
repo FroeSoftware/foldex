@@ -259,6 +259,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open) setSection(initialSection);
   }, [open, initialSection]);
 
+  /* Theme picker scroll area: keep the active theme visible when
+     the list loads or the Display section opens, without scrolling
+     the outer Settings pane. Only the picker container moves, and
+     only when the active card is outside its viewport (applying a
+     visible card never yanks the list). */
+  const themeScrollRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    const container = themeScrollRef.current;
+    if (!open || section !== 'display' || !container) return;
+    const card = container.querySelector<HTMLElement>(
+      `[data-theme-id="${activeTvTheme.id}"]`
+    );
+    if (!card) return;
+    const top = card.offsetTop;
+    const bottom = top + card.offsetHeight;
+    if (top < container.scrollTop) {
+      container.scrollTop = Math.max(0, top - 12);
+    } else if (bottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = bottom - container.clientHeight + 12;
+    }
+  }, [open, section, tvThemes, activeTvTheme.id]);
+
   if (!open) return null;
 
   return (
@@ -750,6 +772,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="switch-track" />
                     </label>
                   </div>
+
+                  <div className="pref-row">
+                    <div>
+                      <div className="pref-title">{t('settings.onlineLookups')}</div>
+                      <div className="pref-desc">{t('settings.onlineLookupsDesc')}</div>
+                    </div>
+                    <label className="ubuntu-switch">
+                      <input
+                        type="checkbox"
+                        checked={display.coverFetchConsent === true}
+                        onChange={(e) =>
+                          onUpdateDisplay({ coverFetchConsent: e.target.checked })
+                        }
+                        aria-label={t('settings.onlineLookups')}
+                      />
+                      <span className="switch-track" />
+                    </label>
+                  </div>
                 </div>
 
                 <div className="pref-group-label">{t('settings.iptvGroup')}</div>
@@ -870,12 +910,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {themeMessage.text}
                     </div>
                   )}
+                  <div className="theme-pack-scroll" ref={themeScrollRef}>
                   <div className="theme-pack-grid">
                     {(tvThemes.length > 0 ? tvThemes : [activeTvTheme]).map((theme) => {
                       const isActive = theme.id === activeTvTheme.id;
                       return (
                         <div
                           key={theme.id}
+                          data-theme-id={theme.id}
                           className={`theme-pack-card ${isActive ? 'is-active' : ''}`}
                         >
                           <ThemePreview theme={theme} />
@@ -920,6 +962,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                       );
                     })}
+                  </div>
                   </div>
                 </div>
                 <div className="pref-group-label">{t('settings.detailProviders')}</div>

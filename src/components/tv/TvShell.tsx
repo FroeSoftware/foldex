@@ -229,6 +229,8 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
      hover preview runs regardless of the snapshots setting (the
      setting gates snapshot capture/display only). */
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const previewIdRef = useRef<string | null>(null);
+  const previewPendingRef = useRef<string | null>(null);
   const previewTimerRef = useRef<number | null>(null);
   const previewCapRef = useRef<number | null>(null);
   const stopPreview = useCallback(() => {
@@ -240,13 +242,23 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       window.clearTimeout(previewCapRef.current);
       previewCapRef.current = null;
     }
+    previewIdRef.current = null;
+    previewPendingRef.current = null;
     setPreviewId(null);
   }, []);
   const schedulePreview = useCallback(
     (item: LibraryEntry, instanceKey: string) => {
       if (!item.streamUrl) return;
+      // Focus + mouseenter both fire for one hover; restarting
+      // the same preview churns the native view (flash loop).
+      if (previewIdRef.current === instanceKey || previewPendingRef.current === instanceKey) {
+        return;
+      }
       stopPreview();
+      previewPendingRef.current = instanceKey;
       previewTimerRef.current = window.setTimeout(() => {
+        previewPendingRef.current = null;
+        previewIdRef.current = instanceKey;
         setPreviewId(instanceKey);
         previewCapRef.current = window.setTimeout(stopPreview, 60_000);
       }, 350);
@@ -769,24 +781,14 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     [detailSiblingsFor, navigate]
   );
 
-  const openDetailForBookmark = useCallback(
+  /* Web bookmarks open the site directly (couch-test fix: no
+     detail page for bookmarks). */
+  const openBookmarkSite = useCallback(
     (bookmark: WebBookmark) => {
-      const siblings = bookmarks
-        .filter((b) => b.tabId === bookmark.tabId)
-        .sort((a, b) => a.order - b.order)
-        .map((b) => b.id);
-      setDetailSiblings(siblings);
-      setDetailIndex(Math.max(0, siblings.indexOf(bookmark.id)));
-      setDetailOverlayOpen(false);
-      const current = screenRef.current;
-      navigate({
-        kind: 'detail',
-        bookmarkId: bookmark.id,
-        returnTo: current.kind === 'detail' ? current.returnTo : current,
-        returnFocusId: `bm-${bookmark.id}`,
-      });
+      props.onOpenBookmark(bookmark);
+      navigate({ kind: 'web', tabId: bookmark.tabId, bookmarkId: bookmark.id });
     },
-    [bookmarks, navigate]
+    [navigate, props]
   );
 
   /* Bumper flip (6a): prev/next sibling on the detail page. */
@@ -800,29 +802,34 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       setDetailOverlayOpen(false);
       setScreen({
         ...current,
-        itemId: current.bookmarkId ? undefined : detailSiblings[next],
-        bookmarkId: current.bookmarkId ? detailSiblings[next] : undefined,
-        returnFocusId: current.bookmarkId
-          ? `bm-${detailSiblings[next]}`
-          : `item-${detailSiblings[next]}`,
+        itemId: detailSiblings[next],
+        returnFocusId: `item-${detailSiblings[next]}`,
       });
     },
     [detailIndex, detailSiblings]
   );
 
-  /* Store metadata: fetched once per Steam item when the detail
-     page opens and cover consent is on; cached via onPatchItem
-     (state validation bounds it again in main). Metadata cached
-     before B19 carried remote art URLs, which validation now
-     drops — refetch once per session when local fanart is missing
-     so those pages heal instead of losing art for good. */
+  /* Detail metadata: fetched once per item when the detail page
+     opens and lookup consent is on (Steam items via the store,
+     everything else via Wikipedia/TVMaze/MusicBrainz in main);
+     cached via onPatchItem (state validation bounds it again in
+     main). Channels compose locally in main with no network, so
+     they skip the consent gate. Items that already have a
+     summary, or were fetched before without finding one, are not
+     re-asked. Metadata cached before B19 carried remote art
+     URLs, which validation now drops — Steam pages refetch once
+     per session when local fanart is missing so they heal. */
   const detailItemId = screen.kind === 'detail' ? screen.itemId : undefined;
   useEffect(() => {
     if (!detailItemId) return;
     const item = state.items.find((i) => i.id === detailItemId);
-    if (!item || !steamAppIdOf(item)) return;
-    if (item.metadata && (item.metadata.fanartUrl || item.metadata.source !== 'steam')) return;
-    if (state.display.coverFetchConsent !== true) return;
+    if (!item) return;
+    const meta = item.metadata;
+    const steamArtHeal =
+      Boolean(steamAppIdOf(item)) && meta?.source === 'steam' && !meta.fanartUrl;
+    if (meta?.summary && !steamArtHeal) return;
+    if (meta && meta.fetchedAt > 0 && !steamArtHeal) return;
+    if (item.sourceType !== 'channel' && state.display.coverFetchConsent !== true) return;
     if (metadataAttemptedRef.current.has(item.id)) return;
     metadataAttemptedRef.current.add(item.id);
     void window.nassau
@@ -1055,7 +1062,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
       closeOptions();
       return;
     }
-    /* On a detail page, ••• targets the page's item/bookmark. */
+    /* On a detail page, ••• targets the page's item. */
     const scr = screenRef.current;
     if (scr.kind === 'detail') {
       if (scr.itemId) {
@@ -1066,9 +1073,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
             'detail-menu'
           );
         }
-      } else if (scr.bookmarkId) {
-        const bookmark = bookmarks.find((b) => b.id === scr.bookmarkId);
-        if (bookmark) openOptions({ kind: 'bookmark', bookmark }, 'detail-menu');
       }
       return;
     }
@@ -1332,9 +1336,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           : screen.kind === 'web'
             ? (bookmarks.find((b) => b.id === screen.bookmarkId)?.title ?? t('tv.web'))
             : screen.kind === 'detail'
-              ? (state.items.find((i) => i.id === screen.itemId)?.title ??
-                bookmarks.find((b) => b.id === screen.bookmarkId)?.title ??
-                '')
+              ? (state.items.find((i) => i.id === screen.itemId)?.title ?? '')
               : (tabs.find((tb) => tb.id === screen.tabId)?.name ?? '');
 
   const timeLabel = clock.toLocaleTimeString(state.display.language ?? 'en', {
@@ -1460,7 +1462,7 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
           data-tv-focusable="true"
           data-tv-id={id}
           data-tv-focus-first={first ? 'true' : undefined}
-          onClick={() => openDetailForBookmark(bookmark)}
+          onClick={() => openBookmarkSite(bookmark)}
         >
           <span className="tv-card-art">
             {coverUrl ? (
@@ -2439,9 +2441,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     const item = screen.itemId
       ? (state.items.find((i) => i.id === screen.itemId) ?? null)
       : null;
-    const bookmark = screen.bookmarkId
-      ? (bookmarks.find((b) => b.id === screen.bookmarkId) ?? null)
-      : null;
     const snapshotArt =
       item?.sourceType === 'channel' && item.streamUrl
         ? snapshots[snapshotKeyForUrl(item.streamUrl)]?.dataUrl
@@ -2449,7 +2448,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
     return (
       <TvDetail
         item={item}
-        bookmark={bookmark}
         siblingIds={detailSiblings}
         index={detailIndex}
         snapshotArt={snapshotArt}
@@ -2464,12 +2462,6 @@ export const TvShell: React.FC<TvShellProps> = (props) => {
         onOpenMenu={handleOptionsCommand}
         onToggleFavorite={() => {
           if (item) props.onToggleFavorite(item);
-        }}
-        onOpenSite={() => {
-          if (bookmark) {
-            props.onOpenBookmark(bookmark);
-            setScreen({ kind: 'web', tabId: bookmark.tabId, bookmarkId: bookmark.id });
-          }
         }}
         onManualOpenChange={setManualOpen}
       />
@@ -3007,7 +2999,8 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
     t('iptv.playerConnecting'),
     (ok) => {
       if (item.streamUrl) onPlaybackResult(item.streamUrl, ok);
-    }
+    },
+    onPreviewStop
   );
 
   return (
@@ -3022,9 +3015,18 @@ const TvChannelCard: React.FC<TvChannelCardProps> = ({
         data-tv-grid-index={gridIndex}
         onClick={onActivate}
         onFocus={onPreviewStart}
-        onBlur={onPreviewStop}
+        onBlur={(e) => {
+          // relatedTarget null = focus went to the native
+          // preview view / window, not another card.
+          if (e.relatedTarget) onPreviewStop();
+        }}
         onMouseEnter={onPreviewStart}
-        onMouseLeave={onPreviewStop}
+        onMouseLeave={(e) => {
+          // relatedTarget null = the native preview view stole
+          // the pointer; stopping here loops the white flash.
+          // Real departures are caught by the preview hook.
+          if (e.relatedTarget) onPreviewStop();
+        }}
       >
         <span className="tv-card-art" ref={(el) => { artRef.current = el; }}>
           {showSnapshot ? (

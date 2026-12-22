@@ -93,6 +93,12 @@ function needsAutoCover(item: LibraryEntry): boolean {
   return !item.coverImage || item.coverImage.startsWith('data:image/svg+xml');
 }
 
+/** Detail page would look a description up online for this item. */
+function needsMetadataLookup(item: LibraryEntry): boolean {
+  if (item.sourceType === 'channel') return false;
+  return !item.metadata?.summary;
+}
+
 function sanitizeSubsectionParents(subsections: SubsectionItem[]): SubsectionItem[] {
   const byId = new Map(subsections.map((s) => [s.id, s]));
   return subsections.map((sub) => {
@@ -409,9 +415,10 @@ export const App: React.FC = () => {
     autoFetchCoversRef.current = state.display.autoFetchCovers !== false;
   }, [state.display.autoFetchCovers]);
 
-  // Cover lookups send titles to Steam/iTunes/Wikipedia, so automatic
-  // fetching asks first (M7). The manual Fetch Cover button is
-  // user-initiated and does not need this consent.
+  // Online lookups send titles to Steam/iTunes/Wikipedia/TVMaze/
+  // MusicBrainz, so automatic fetching (covers and detail
+  // descriptions) asks first (M7). The manual Fetch Cover button
+  // is user-initiated and does not need this consent.
   const coverConsentRef = useRef(false);
   useEffect(() => {
     coverConsentRef.current = state.display.coverFetchConsent === true;
@@ -453,8 +460,12 @@ export const App: React.FC = () => {
     if (!loaded || coverBackfillStartedRef.current) return;
     if (state.display.autoFetchCovers === false) return;
     if (state.display.coverFetchConsent === undefined) {
+      // Ask when anything would be looked up — a missing cover or
+      // a detail description. Gating the prompt on covers alone
+      // left users whose covers were complete with descriptions
+      // silently blocked and no visible way to allow them.
       if (
-        state.items.some(needsAutoCover) &&
+        state.items.some((i) => needsAutoCover(i) || needsMetadataLookup(i)) &&
         !coverConsentAskedRef.current
       ) {
         coverConsentAskedRef.current = true;

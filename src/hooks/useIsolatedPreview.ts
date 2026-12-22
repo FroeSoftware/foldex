@@ -12,12 +12,15 @@ export function useIsolatedPreview(
   channelId: string,
   liveLabel: string,
   connectingLabel: string,
-  onResult: (ok: boolean) => void
+  onResult: (ok: boolean) => void,
+  onPointerGone?: () => void
 ): { artRef: React.MutableRefObject<HTMLElement | null>; live: boolean } {
   const artRef = useRef<HTMLElement | null>(null);
   const [live, setLive] = useState(false);
   const resultRef = useRef(onResult);
   resultRef.current = onResult;
+  const pointerGoneRef = useRef(onPointerGone);
+  pointerGoneRef.current = onPointerGone;
 
   useEffect(() => {
     if (!active) {
@@ -40,6 +43,45 @@ export function useIsolatedPreview(
       });
     };
     sendBounds();
+    /* Couch-test fix (white-flash loop): the native preview view
+       overlays the card and steals the pointer, so the card sees
+       mouseleave the moment the preview appears; stopping then
+       re-fires mouseenter and the cycle repeats. Cards therefore
+       ignore leaves with no DOM relatedTarget (the overlay took
+       the pointer). Real departures are caught here instead:
+       pointer movement anywhere outside the artwork rect (events
+       only reach this renderer when the pointer is NOT over the
+       native view), or the pointer leaving the window. */
+    const onMouseMove = (event: MouseEvent) => {
+      const el = artRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const margin = 6;
+      if (
+        event.clientX < rect.left - margin ||
+        event.clientX > rect.right + margin ||
+        event.clientY < rect.top - margin ||
+        event.clientY > rect.bottom + margin
+      ) {
+        pointerGoneRef.current?.();
+      }
+    };
+    const onMouseOutWindow = (event: MouseEvent) => {
+      // relatedTarget is also null when the native view steals
+      // the pointer mid-window; only a departure at the window
+      // edge counts as gone.
+      if (
+        !event.relatedTarget &&
+        (event.clientX <= 0 ||
+          event.clientY <= 0 ||
+          event.clientX >= window.innerWidth ||
+          event.clientY >= window.innerHeight)
+      ) {
+        pointerGoneRef.current?.();
+      }
+    };
+    window.addEventListener('mousemove', onMouseMove, true);
+    document.addEventListener('mouseout', onMouseOutWindow);
     window.addEventListener('resize', sendBounds);
     window.addEventListener('scroll', sendBounds, true);
     const observer =
@@ -66,6 +108,8 @@ export function useIsolatedPreview(
 
     return () => {
       cancelled = true;
+      window.removeEventListener('mousemove', onMouseMove, true);
+      document.removeEventListener('mouseout', onMouseOutWindow);
       window.removeEventListener('resize', sendBounds);
       window.removeEventListener('scroll', sendBounds, true);
       observer?.disconnect();
