@@ -3,9 +3,12 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { app, net } from 'electron';
 import {
+  createPinnedFetchWithFallback,
   ensurePrivateDir,
   fetchWithRedirectValidation,
+  MAX_ACHIEVEMENTS_CACHE_BYTES,
   MAX_JSON_RESPONSE_BYTES,
+  readTextFileWithinCapSync,
   readTextWithCap,
   writePrivateFileSync,
   type HostResolver,
@@ -56,6 +59,12 @@ const netFetch = (
   init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
 ) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
 
+/** DNS-pinned fetch (audit B2); see coverFetcher for the fallback rules. */
+const pinnedFetch = createPinnedFetchWithFallback(
+  (hostname) => (hostResolver ? hostResolver(hostname) : Promise.resolve([])),
+  netFetch
+);
+
 /* Serialized request queue: one provider request at a time. */
 let queueTail: Promise<unknown> = Promise.resolve();
 function serialized<T>(job: () => Promise<T>): Promise<T> {
@@ -66,7 +75,7 @@ function serialized<T>(job: () => Promise<T>): Promise<T> {
 
 async function fetchJsonOnce(url: string): Promise<{ status: number; body: unknown | null }> {
   const res = await fetchWithRedirectValidation(
-    netFetch,
+    pinnedFetch,
     url,
     {
       headers: { 'User-Agent': `Nassau/${app.getVersion()} (+https://github.com/FroeSoftware/nassau)` },
@@ -108,7 +117,10 @@ function cacheDir(): string {
 function cacheRead<T>(name: string, ttlMs: number): T | null {
   try {
     const file = path.join(cacheDir(), `${name}.json`);
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+    // Size-capped before parse (B13): oversize entries are misses.
+    const text = readTextFileWithinCapSync(file, MAX_ACHIEVEMENTS_CACHE_BYTES);
+    if (text === null) return null;
+    const parsed = JSON.parse(text) as {
       fetchedAt?: unknown;
       data?: unknown;
     };
@@ -123,12 +135,24 @@ function cacheRead<T>(name: string, ttlMs: number): T | null {
 
 function cacheWrite(name: string, data: unknown): void {
   try {
-    writePrivateFileSync(
-      path.join(cacheDir(), `${name}.json`),
-      JSON.stringify({ fetchedAt: Date.now(), data })
-    );
+    const text = JSON.stringify({ fetchedAt: Date.now(), data });
+    // Never write an entry the capped reader would refuse (B13).
+    if (Buffer.byteLength(text) > MAX_ACHIEVEMENTS_CACHE_BYTES) return;
+    writePrivateFileSync(path.join(cacheDir(), `${name}.json`), text);
   } catch {
     /* cache is best-effort */
+  }
+}
+
+/** Wipe every achievements-cache entry (clear-data + key removal, B14). */
+export function clearAchievementsCache(): void {
+  try {
+    const dir = cacheDir();
+    for (const entry of fs.readdirSync(dir)) {
+      fs.rmSync(path.join(dir, entry), { force: true });
+    }
+  } catch {
+    /* no cache yet */
   }
 }
 

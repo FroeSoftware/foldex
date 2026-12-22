@@ -2480,6 +2480,44 @@ select {
   padding-inline-start: 4px;
 }
 
+/* Current host + scheme (audit A6). Warning = plain http or a host
+   different from the bookmark's. */
+.web-host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 40%;
+  padding: 3px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.web-host-chip.warning {
+  border-color: #b45309;
+  color: #f59e0b;
+}
+
+.web-host-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-host-scheme {
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+
+.tv-web-bar .web-host-chip {
+  font-size: 19px;
+  padding: 6px 16px;
+}
+
 .web-loading {
   display: inline-flex;
   color: var(--text-muted);
@@ -3600,6 +3638,23 @@ select {
 .tv-connect-hint.is-locked {
   color: #ff8589;
   font-weight: 750;
+}
+
+.tv-connect-warning,
+.tv-pair-warning {
+  font-size: 17px;
+  color: #ffb86b;
+  line-height: 1.45;
+  max-width: 460px;
+}
+
+.tv-pair-warning {
+  font-size: 18px;
+  max-width: 620px;
+}
+
+.tvremote-warning {
+  color: #ffb86b;
 }
 
 .tv-connect-actions {

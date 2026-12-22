@@ -3,18 +3,28 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { app, net } from 'electron';
 import {
+  createPinnedFetchWithFallback,
   ensurePrivateDir,
   fetchWithRedirectValidation,
   MAX_IMAGE_RESPONSE_BYTES,
   MAX_JSON_RESPONSE_BYTES,
+  MAX_SMALL_JSON_FILE_BYTES,
   parseHttpUrl,
   readBufferWithCap,
+  readFilePrefixSync,
+  readTextFileWithinCapSync,
   readTextWithCap,
   urlHostIsPrivateOrLocal,
   writePrivateFileSync,
   type HostResolver,
 } from './security';
-import { MAX_WEB_COVER_HTML_BYTES } from './webCover';
+import {
+  coverMissKey,
+  imageWithinDimensionCap,
+  MAX_WEB_COVER_HTML_BYTES,
+  sniffImageType,
+  webCoverExtension,
+} from './webCover';
 
 function userAgent(): string {
   // Wikimedia asks API clients for a descriptive UA with a contact
@@ -40,10 +50,21 @@ const netFetch = (
   init?: { method?: string; headers?: Record<string, string>; redirect?: string; signal?: AbortSignal }
 ) => net.fetch(u, init as Parameters<typeof net.fetch>[1]);
 
+/**
+ * DNS-pinned fetch (audit B2): connects to a validated address so the
+ * connect-time resolution cannot diverge from the checked one.
+ * Transport failures fall back to net.fetch; private-host rejections
+ * never do.
+ */
+const pinnedFetch = createPinnedFetchWithFallback(
+  (hostname) => (hostResolver ? hostResolver(hostname) : Promise.resolve([])),
+  netFetch
+);
+
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': userAgent() },
@@ -69,16 +90,27 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
       return null;
     }
     const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
-    const extMatch = /\.(jpg|jpeg|png|webp)(\?|$)/i.exec(imageUrl);
-    const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : '.jpg';
-    const dest = path.join(getCoverCacheDir(), `${hash}${ext}`);
+    const cacheDir = getCoverCacheDir();
 
-    if (fs.existsSync(dest) && fs.statSync(dest).size > 0) {
-      return dest;
+    // Cache hit: re-verify the stored bytes before trusting them —
+    // a pre-fix or tampered cache file must not be served as a
+    // cover (audit B8). Headers live in the first bytes; a 1 MiB
+    // prefix covers every format's dimension fields (JPEG SOF can
+    // sit behind large APP/EXIF segments).
+    for (const ext of ['.jpg', '.jpeg', '.png', '.webp', '.gif']) {
+      const cached = path.join(cacheDir, `${hash}${ext}`);
+      try {
+        if (!fs.existsSync(cached) || fs.statSync(cached).size === 0) continue;
+        const head = readFilePrefixSync(cached, 1024 * 1024);
+        if (head && imageWithinDimensionCap(head)) return cached;
+        fs.rmSync(cached, { force: true }); // poisoned/legacy entry: refetch
+      } catch {
+        /* fall through to the network */
+      }
     }
 
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       imageUrl,
       {
         headers: { 'User-Agent': userAgent() },
@@ -91,6 +123,12 @@ async function downloadToCache(imageUrl: string, key: string): Promise<string | 
 
     const buf = await readBufferWithCap(res, MAX_IMAGE_RESPONSE_BYTES, 'Cover image');
     if (buf.length < 512) return null;
+    // Sniff + dimension-cap before anything is stored (B8): the URL
+    // extension is not trusted, non-images and decoder bombs are
+    // refused, and the stored extension comes from the sniffed type.
+    const type = sniffImageType(buf);
+    if (!type || type === 'ico' || !imageWithinDimensionCap(buf)) return null;
+    const dest = path.join(cacheDir, `${hash}${webCoverExtension(type)}`);
     writePrivateFileSync(dest, buf);
     return dest;
   } catch {
@@ -143,7 +181,7 @@ export async function fetchPageHtml(
 ): Promise<{ html: string; finalUrl: string } | null> {
   try {
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       url,
       {
         headers: { 'User-Agent': userAgent(), Accept: 'text/html,application/xhtml+xml' },
@@ -181,7 +219,7 @@ export async function downloadImageBytes(imageUrl: string): Promise<Buffer | nul
       return null;
     }
     const res = await fetchWithRedirectValidation(
-      netFetch,
+      pinnedFetch,
       imageUrl,
       {
         headers: { 'User-Agent': userAgent() },
@@ -323,7 +361,11 @@ export function getCoverMissesPath(): string {
 
 function loadMisses(): Record<string, number> {
   try {
-    const parsed = JSON.parse(fs.readFileSync(getCoverMissesPath(), 'utf-8')) as unknown;
+    // Size-capped before parse (B13): an oversize misses file is
+    // treated as no cache, never read whole.
+    const text = readTextFileWithinCapSync(getCoverMissesPath(), MAX_SMALL_JSON_FILE_BYTES);
+    if (text === null) return {};
+    const parsed = JSON.parse(text) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const out: Record<string, number> = {};
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -335,6 +377,29 @@ function loadMisses(): Record<string, number> {
     // no cache yet
   }
   return {};
+}
+
+/**
+ * Drop negative-cache entries for deleted library items (B14).
+ * Misses are keyed `${sourceType}:${cleanTitle.toLowerCase()}` (see
+ * fetchCoverArt), so pruning matches by the same key derivation.
+ * Returns how many entries were removed.
+ */
+export function pruneCoverMisses(
+  deleted: { title?: unknown; sourceType?: unknown }[]
+): number {
+  if (deleted.length === 0) return 0;
+  const misses = loadMisses();
+  let removed = 0;
+  for (const item of deleted) {
+    const key = coverMissKey(item.title, item.sourceType);
+    if (key && key in misses) {
+      delete misses[key];
+      removed += 1;
+    }
+  }
+  if (removed > 0) saveMisses(misses);
+  return removed;
 }
 
 function saveMisses(misses: Record<string, number>): void {
@@ -362,7 +427,7 @@ export async function fetchCoverArt(
     return { ok: false };
   }
 
-  const missKey = `${sourceType}:${cleanTitle.toLowerCase()}`;
+  const missKey = coverMissKey(title, sourceType) as string;
   const misses = loadMisses();
   if (!force) {
     const missedAt = misses[missKey];

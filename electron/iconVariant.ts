@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { findOnPath } from './systemVolume';
 
 /**
  * App-icon variants (palm logo artwork) and the user-local launcher
@@ -210,7 +211,11 @@ export function isManagedOverride(text: string): boolean {
 
 function runUpdateDesktopDatabase(applicationsDir: string): void {
   try {
-    const child = spawn('update-desktop-database', [applicationsDir], {
+    // System-resolved absolute path only (audit B12): a bare name
+    // would search home PATH entries for a planted binary.
+    const tool = findOnPath('update-desktop-database', process.env.PATH);
+    if (!tool) return;
+    const child = spawn(tool, [applicationsDir], {
       stdio: 'ignore',
       detached: true,
     });
@@ -259,8 +264,10 @@ export function applyDesktopOverride(
     fs.mkdirSync(paths.iconDir, { recursive: true });
     fs.mkdirSync(paths.applicationsDir, { recursive: true });
     // Same path, new bytes: the entry stays valid across switches.
-    const tmpIcon = `${paths.iconFile}.tmp-${process.pid}`;
-    fs.copyFileSync(opts.variantIconPath, tmpIcon);
+    // COPYFILE_EXCL + an unpredictable name: never write through a
+    // pre-planted symlink at a guessable tmp path (audit L-8).
+    const tmpIcon = `${paths.iconFile}.tmp-${process.pid}-${Date.now().toString(36)}`;
+    fs.copyFileSync(opts.variantIconPath, tmpIcon, fs.constants.COPYFILE_EXCL);
     fs.renameSync(tmpIcon, paths.iconFile);
 
     const packagedText = readPackagedDesktopEntry(paths.desktopFile, env);
@@ -280,14 +287,40 @@ export function applyDesktopOverride(
     });
 
     // A pre-existing entry Nassau did not write is the user's own:
-    // back it up once so removal can restore it.
-    if (fs.existsSync(paths.desktopFile)) {
+    // back it up once so removal can restore it. Symlinked paths
+    // are never followed (second-pass hunt L9): a planted symlink
+    // at the override or backup path must not redirect the write.
+    const desktopStat = (() => {
+      try {
+        return fs.lstatSync(paths.desktopFile);
+      } catch {
+        return null;
+      }
+    })();
+    if (desktopStat?.isSymbolicLink()) {
+      return {
+        ok: false,
+        overrideActive: false,
+        error: 'Desktop entry path is a symlink; not writing through it.',
+      };
+    }
+    if (desktopStat?.isFile()) {
       const existing = fs.readFileSync(paths.desktopFile, 'utf8');
-      if (!isManagedOverride(existing) && !fs.existsSync(paths.backupFile)) {
-        fs.copyFileSync(paths.desktopFile, paths.backupFile);
+      if (!isManagedOverride(existing)) {
+        try {
+          fs.copyFileSync(
+            paths.desktopFile,
+            paths.backupFile,
+            fs.constants.COPYFILE_EXCL
+          );
+        } catch {
+          /* backup already exists (or is a symlink): keep it */
+        }
       }
     }
-    fs.writeFileSync(paths.desktopFile, entry, { mode: 0o644 });
+    const tmpEntry = `${paths.desktopFile}.tmp-${process.pid}-${Date.now().toString(36)}`;
+    fs.writeFileSync(tmpEntry, entry, { mode: 0o644, flag: 'wx' });
+    fs.renameSync(tmpEntry, paths.desktopFile);
     runUpdateDesktopDatabase(paths.applicationsDir);
     return {
       ok: true,

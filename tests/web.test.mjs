@@ -1,7 +1,14 @@
 // Logic tests for electron/webBookmarks.ts + web state validation — run via npm test.
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import { chromeUserAgent, partitionForBookmark, validateWebUrl } from '../electron/webBookmarks.ts';
-import { sanitizeDownloadFilename, uniqueDownloadPath } from '../electron/downloads.ts';
+import {
+  isExecutableDownload,
+  sanitizeDownloadFilename,
+  uniqueDownloadPath,
+} from '../electron/downloads.ts';
+import { webHostInfo } from '../src/utils/webHost.ts';
 import { validateState } from '../electron/stateValidation.ts';
 import {
   orphanPartitions,
@@ -263,6 +270,93 @@ await checkAsync('wipeWebPartitions keeps going after one partition fails', asyn
   assert.deepEqual(cleared, [partitionForBookmark('good')]);
   assert.equal(logged.length, 1);
   assert.equal(await wipeWebPartitions([], deps), true);
+});
+
+/* --- A6: web toolbar host display --- */
+
+check('webHostInfo reports host and scheme', () => {
+  assert.deepEqual(webHostInfo('https://www.youtube.com/watch?v=1', 'https://www.youtube.com/'), {
+    host: 'www.youtube.com',
+    secure: true,
+    differentHost: false,
+    bookmarkHost: 'www.youtube.com',
+  });
+  const http = webHostInfo('http://example.com:8080/a', 'http://example.com/');
+  assert.equal(http.host, 'example.com:8080');
+  assert.equal(http.secure, false);
+  assert.equal(http.differentHost, false);
+});
+
+check('webHostInfo flags a different host but not a www redirect', () => {
+  assert.equal(
+    webHostInfo('https://www.youtube.com/', 'https://youtube.com/').differentHost,
+    false
+  );
+  assert.equal(
+    webHostInfo('https://accounts.youtube.com/', 'https://www.youtube.com/').differentHost,
+    true
+  );
+  const lookalike = webHostInfo('https://youtube-login.example.com/', 'https://www.youtube.com/');
+  assert.equal(lookalike.differentHost, true);
+  assert.equal(lookalike.bookmarkHost, 'www.youtube.com');
+  // Scheme downgrade on the same host: not a host change, but insecure.
+  const downgrade = webHostInfo('http://www.youtube.com/', 'https://www.youtube.com/');
+  assert.equal(downgrade.differentHost, false);
+  assert.equal(downgrade.secure, false);
+});
+
+check('webHostInfo keeps punycode and rejects non-web URLs', () => {
+  const idn = webHostInfo('https://xn--ypal-43d9g.example/', 'https://paypal.example/');
+  assert.equal(idn.host, 'xn--ypal-43d9g.example');
+  assert.equal(idn.differentHost, true);
+  assert.equal(webHostInfo('', 'https://example.com/'), null);
+  assert.equal(webHostInfo(null, 'https://example.com/'), null);
+  assert.equal(webHostInfo('about:blank', 'https://example.com/'), null);
+  assert.equal(webHostInfo('file:///etc/passwd', 'https://example.com/'), null);
+  assert.equal(webHostInfo('not a url', null), null);
+  // No bookmark to compare against: host still shows, no flag.
+  assert.equal(webHostInfo('https://example.com/', null).differentHost, false);
+});
+
+/* --- A10: executable download confirmation gate --- */
+
+check('isExecutableDownload flags runnable/installable extensions', () => {
+  for (const name of [
+    'setup.desktop', 'install.sh', 'run.bash', 'run.zsh', 'Nassau.AppImage',
+    'setup.exe', 'setup.msi', 'go.bat', 'go.cmd', 'go.com', 'go.scr',
+    'mod.jar', 'installer.run', 'payload.bin', 'payload.elf', 'lib.so',
+    'pkg.deb', 'pkg.rpm', 'pkg.pkg', 'disk.dmg', 'script.ps1', 'script.vbs',
+    'script.js', 'script.mjs', 'script.py', 'script.pl', 'script.rb',
+    'script.php', 'invoice.pdf.exe', 'SETUP.EXE', '../../evil.sh',
+  ]) {
+    assert.equal(isExecutableDownload(name), true, name);
+  }
+});
+
+check('isExecutableDownload allows ordinary downloads', () => {
+  for (const name of [
+    'photo.jpg', 'manual.pdf', 'archive.zip', 'song.mp3', 'movie.mkv',
+    'notes.txt', 'data.json', 'image.png', 'setup.exe.pdf', 'README',
+    '.hidden', '', null, 42,
+  ]) {
+    assert.equal(isExecutableDownload(name), false, String(name));
+  }
+});
+
+/* --- A16: player session isolation wiring --- */
+
+check('player window uses its own guarded in-memory partition', () => {
+  const main = fs.readFileSync(path.join(process.cwd(), 'electron/main.ts'), 'utf-8');
+  // Non-persistent partition (no persist: prefix) for the player.
+  assert.ok(main.includes("const PLAYER_PARTITION = 'nassau-player';"));
+  assert.ok(main.includes('partition: PLAYER_PARTITION,'));
+  // The same guard stack applies to both sessions.
+  assert.ok(main.includes('applySessionGuards(session.defaultSession);'));
+  assert.ok(main.includes('applySessionGuards(playerSession);'));
+  // nassau-media is registered on the default session only — never
+  // on the player session.
+  assert.ok(!main.includes('playerSession.protocol'));
+  assert.ok(!main.includes("fromPartition(PLAYER_PARTITION).protocol"));
 });
 
 console.log(`web: ${passed} checks passed`);

@@ -33,6 +33,7 @@ import {
   ACH_TTL,
   cacheFresh,
   findRaGameByHash,
+  isAllowedAchievementIconUrl,
   mergeSteamAchievements,
   parseRaGameList,
   parseRaLeaderboardEntries,
@@ -46,6 +47,7 @@ import {
   validateAchievementData,
 } from '../electron/achievementsParse.ts';
 import { buildMameArgv, cps2SetName, mameSetName } from '../electron/resolvers.ts';
+import { coverKindFor, resolveCoverFetchRequest } from '../electron/coverFetchPolicy.ts';
 import { BUILTIN_THEMES, resolveTheme } from '../electron/themePacks.ts';
 
 let passed = 0;
@@ -218,15 +220,16 @@ check('metadata cache validation bounds and drops junk', () => {
     rating: 'Very Positive',
     releaseYear: 2016,
     fanartUrl: 'https://example.com/a.jpg',
-    logoUrl: 'http://insecure.example.com/l.png',
+    logoUrl: '/home/user/.config/nassau/cover-cache/abc123.jpg',
     source: 'steam',
     fetchedAt: 123,
     evil: 'drop me',
   });
   assert.equal(ok.summary.length, 600);
   assert.deepEqual(ok.genres, ['RPG', 'Action']);
-  assert.equal(ok.fanartUrl, 'https://example.com/a.jpg');
-  assert.equal(ok.logoUrl, undefined);
+  // B19: persisted metadata art is local-only; https is dropped.
+  assert.equal(ok.fanartUrl, undefined);
+  assert.equal(ok.logoUrl, '/home/user/.config/nassau/cover-cache/abc123.jpg');
   assert.equal(ok.evil, undefined);
   assert.equal(validateItemMetadata('nope'), null);
 });
@@ -437,7 +440,7 @@ check('steam achievements merge schema, player progress, and global percentages'
             name: 'NEW_ACHIEVEMENT_1_0',
             displayName: 'Unbound',
             description: 'Complete "Unbound"',
-            icon: 'https://cdn.example.com/unbound.jpg',
+            icon: 'https://shared.fastly.steamstatic.com/unbound.jpg',
             icongray: 'https://cdn.example.com/unbound-gray.jpg',
             hidden: 0,
           },
@@ -569,6 +572,11 @@ check('cps2 set detection by set name', () => {
 
 check('mame launch argv is mame <set>', () => {
   assert.deepEqual(buildMameArgv(['mame'], '/roms/sfa3.zip'), ['mame', 'sfa3']);
+  // Option-injection set names are refused, never passed as tokens (B6).
+  assert.equal(buildMameArgv(['mame'], '/roms/-record.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/-rompath.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/my game.zip'), null);
+  assert.equal(buildMameArgv(['mame'], '/roms/1944.zip')?.[1], '1944');
   assert.deepEqual(buildMameArgv(['flatpak', 'run', 'org.mamedev.MAME'], '/roms/mvc.zip', true), [
     'flatpak',
     'run',
@@ -588,6 +596,184 @@ check('consolized builtin theme: top rail, portrait, focused backdrop', () => {
   assert.equal(theme.tokens.backdrop, 'focused');
   assert.equal(resolveTheme(BUILTIN_THEMES, 'consolized').id, 'consolized');
   assert.equal(resolveTheme(BUILTIN_THEMES, 'nope').id, 'default');
+});
+
+/* --- B7: fetch-cover authorization --- */
+
+const coverState = (display) => ({
+  tabs: [
+    { id: 'games', name: 'Games' },
+    { id: 'films', name: 'Movies' },
+  ],
+  items: [
+    { id: 'item-1', tabId: 'games', title: 'Skyrim', sourceType: 'steam' },
+    { id: 'item-2', tabId: 'films', title: 'Dune', sourceType: 'movie' },
+  ],
+  display,
+});
+
+check('coverKindFor derives kind from tab then source type', () => {
+  assert.equal(coverKindFor('games', 'Games', 'steam'), 'game');
+  assert.equal(coverKindFor('films', 'Movies', 'file'), 'movie');
+  assert.equal(coverKindFor('x', 'TV Shows', 'file'), 'show');
+  assert.equal(coverKindFor('x', 'Music', 'file'), 'music');
+  assert.equal(coverKindFor('x', 'Stuff', 'movie'), 'movie');
+  assert.equal(coverKindFor(null, null, null), 'game');
+});
+
+check('automatic cover fetch is itemId-bound and consent-gated in main', () => {
+  const consented = coverState({ coverFetchConsent: true });
+  assert.deepEqual(resolveCoverFetchRequest(consented, { itemId: 'item-1' }), {
+    title: 'Skyrim',
+    kind: 'game',
+    force: false,
+  });
+  assert.deepEqual(resolveCoverFetchRequest(consented, { itemId: 'item-2' }), {
+    title: 'Dune',
+    kind: 'movie',
+    force: false,
+  });
+  // Renderer-supplied title/kind are ignored on the automatic path.
+  assert.deepEqual(
+    resolveCoverFetchRequest(consented, { itemId: 'item-1', title: 'Arbitrary', kind: 'music' }),
+    { title: 'Skyrim', kind: 'game', force: false }
+  );
+  // No consent / consent declined / auto-fetch off: refused.
+  assert.equal(resolveCoverFetchRequest(coverState({}), { itemId: 'item-1' }), null);
+  assert.equal(
+    resolveCoverFetchRequest(coverState({ coverFetchConsent: false }), { itemId: 'item-1' }),
+    null
+  );
+  assert.equal(
+    resolveCoverFetchRequest(
+      coverState({ coverFetchConsent: true, autoFetchCovers: false }),
+      { itemId: 'item-1' }
+    ),
+    null
+  );
+  // Unknown item / title-only payloads: refused.
+  assert.equal(resolveCoverFetchRequest(consented, { itemId: 'ghost' }), null);
+  assert.equal(resolveCoverFetchRequest(consented, { title: 'Skyrim' }), null);
+  assert.equal(resolveCoverFetchRequest(null, { itemId: 'item-1' }), null);
+  assert.equal(resolveCoverFetchRequest(consented, 'Skyrim'), null);
+});
+
+check('manual cover fetch requires explicit force and a real title', () => {
+  const noConsent = coverState({});
+  assert.deepEqual(
+    resolveCoverFetchRequest(noConsent, { force: true, title: 'Unsaved Game', kind: 'game' }),
+    { title: 'Unsaved Game', kind: 'game', force: true }
+  );
+  // Junk kind falls back to game; junk title is refused.
+  assert.equal(
+    resolveCoverFetchRequest(noConsent, { force: true, title: 'Dune', kind: 'evil' }).kind,
+    'game'
+  );
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: true, title: 'x' }), null);
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: true }), null);
+  assert.equal(resolveCoverFetchRequest(noConsent, { force: 'yes', title: 'Dune' }), null);
+});
+
+/* --- B19: achievement icons local-only + provider hosts --- */
+
+check('achievement icon URLs are restricted to provider CDNs', () => {
+  assert.equal(
+    isAllowedAchievementIconUrl('https://media.retroachievements.org/Badge/1.png'),
+    true
+  );
+  assert.equal(
+    isAllowedAchievementIconUrl('https://shared.fastly.steamstatic.com/a.jpg'),
+    true
+  );
+  assert.equal(isAllowedAchievementIconUrl('https://cdn.example.com/a.jpg'), false);
+  assert.equal(
+    isAllowedAchievementIconUrl('https://steamstatic.com.evil.example/a.jpg'),
+    false
+  );
+  assert.equal(
+    isAllowedAchievementIconUrl('http://media.retroachievements.org/Badge/1.png'),
+    false
+  );
+  assert.equal(isAllowedAchievementIconUrl('not a url'), false);
+  // Schema parse drops non-provider icons at fetch time.
+  const schema = parseSteamSchema({
+    game: {
+      availableGameStats: {
+        achievements: [
+          {
+            name: 'A',
+            displayName: 'A',
+            icon: 'https://shared.fastly.steamstatic.com/a.jpg',
+            icongray: 'https://cdn.example.com/a-gray.jpg',
+            hidden: 0,
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(schema[0].icon, 'https://shared.fastly.steamstatic.com/a.jpg');
+  assert.equal(schema[0].iconGray, undefined);
+});
+
+check('persisted achievement icons are local paths only', () => {
+  const clean = validateAchievementData({
+    provider: 'ra',
+    status: 'ok',
+    source: 'live',
+    total: 2,
+    unlocked: 1,
+    fetchedAt: 5,
+    rows: [
+      {
+        id: '1',
+        title: 'Remote',
+        desc: '',
+        iconUrl: 'https://media.retroachievements.org/Badge/1.png',
+        unlocked: true,
+      },
+      {
+        id: '2',
+        title: 'Cached',
+        desc: '',
+        iconUrl: '/home/user/.config/nassau/cover-cache/def456.png',
+        unlocked: false,
+      },
+    ],
+    leaderboards: [],
+  });
+  assert.equal(clean.rows[0].iconUrl, undefined);
+  assert.equal(clean.rows[1].iconUrl, '/home/user/.config/nassau/cover-cache/def456.png');
+});
+
+/* --- A15: desktop color hex validation --- */
+
+check('state validation hex-validates desktop colors', () => {
+  const good = validateState({
+    ...baseState({}),
+    display: { accentColor: 'chroma', backgroundColor: '#102420' },
+    trim: { customColor: '#38BDF8' },
+  });
+  assert.equal(good.display.accentColor, 'chroma');
+  assert.equal(good.display.backgroundColor, '#102420');
+  assert.equal(good.trim.customColor, '#38BDF8');
+  const out = validateState({
+    ...baseState({}),
+    display: {
+      accentColor: 'red; background: url(https://evil.example/x)',
+      backgroundColor: 'rgb(1,2,3)',
+    },
+    trim: { customColor: '#fff' },
+  });
+  assert.equal(out.display.accentColor, '#e95420');
+  assert.equal(out.display.backgroundColor, '#1a1a1a');
+  assert.equal(out.trim.customColor, '#e95420');
+  const hex = validateState({
+    ...baseState({}),
+    display: { accentColor: '#8b5cf6' },
+    trim: { customColor: '#38bdf8' },
+  });
+  assert.equal(hex.display.accentColor, '#8b5cf6');
+  assert.equal(hex.trim.customColor, '#38bdf8');
 });
 
 console.log(`\n${passed} detail checks passed`);

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { IptvHealthMap, LibraryEntry } from '../types';
 import { snapshotKeyForUrl } from '../utils/m3u';
-import { captureSnapshot } from '../utils/iptvEngine';
 
 export interface SnapshotEntry {
   dataUrl: string;
@@ -80,7 +79,6 @@ export function useChannelSnapshots(
   useEffect(() => {
     if (!captureEnabled) return;
     let cancelled = false;
-    const abort = new AbortController();
     const processQueue = async () => {
       if (busyRef.current) return;
       busyRef.current = true;
@@ -101,10 +99,13 @@ export function useChannelSnapshots(
           if (!candidate?.streamUrl) break;
           const url = candidate.streamUrl;
           const key = snapshotKeyForUrl(url);
-          const dataUrl = await captureSnapshot(url, 12000, {
-            allowPrivateHosts: candidate.channelOrigin === 'user',
-            signal: abort.signal,
-          });
+          // Capture decodes in the isolated preview view (audit
+          // A3); main resolves the stream from the channel id.
+          const captured = await window.nassau
+            ?.captureSnapshot(candidate.id)
+            .catch(() => undefined);
+          const dataUrl =
+            captured?.status === 'live' ? captured.dataUrl ?? null : null;
           if (cancelled) break;
           if (dataUrl) {
             // Done for this session — no periodic re-capture.
@@ -130,7 +131,6 @@ export function useChannelSnapshots(
     void processQueue();
     return () => {
       cancelled = true;
-      abort.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [candidatesKey, captureEnabled, onPlaybackResult]);

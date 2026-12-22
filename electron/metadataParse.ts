@@ -23,14 +23,14 @@ function httpsUrl(value: unknown): string | undefined {
 }
 
 /**
- * Art reference for cached metadata: an https URL from the store,
- * or an absolute local image path once main has cached the art in
- * the cover cache. Local paths only ever render when the
- * nassau-media allowlist serves them (registered main-side).
+ * Art reference for PERSISTED metadata: an absolute local image
+ * path only (audit B19). Main caches store art into the cover cache
+ * at fetch time and hands the renderer the local path; an https URL
+ * in state is dropped, so crafted state can never make the renderer
+ * load a remote image directly. Local paths only ever render when
+ * the nassau-media allowlist serves them (registered main-side).
  */
 function artRef(value: unknown): string | undefined {
-  const https = httpsUrl(value);
-  if (https) return https;
   if (
     typeof value === 'string' &&
     value.startsWith('/') &&
@@ -45,7 +45,24 @@ function artRef(value: unknown): string | undefined {
 
 function cleanText(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const clean = value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  // Slice before cleaning and strip tags with a linear scan
+  // (second-pass hunt): the regex form is quadratic on a long
+  // run of '<' with no '>', reachable from crafted state.
+  const bounded = value.slice(0, max * 8 + 4096);
+  let stripped = '';
+  let i = 0;
+  while (i < bounded.length) {
+    const lt = bounded.indexOf('<', i);
+    if (lt === -1) {
+      stripped += bounded.slice(i);
+      break;
+    }
+    stripped += bounded.slice(i, lt) + ' ';
+    const gt = bounded.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    i = gt + 1;
+  }
+  const clean = stripped.replace(/\s+/g, ' ').trim();
   return clean ? clean.slice(0, max) : undefined;
 }
 
@@ -143,7 +160,7 @@ export function parseProtonDbSummary(payload: unknown, appId: string): ProtonDbS
 
 /**
  * Validate a metadata cache object coming back from the renderer
- * for storage in state. Bounded fields, https-only art URLs,
+ * for storage in state. Bounded fields, local-only art paths (B19),
  * unknown keys dropped — a crafted state cannot plant junk.
  */
 export function validateItemMetadata(raw: unknown): Record<string, unknown> | null {
@@ -162,6 +179,7 @@ export function validateItemMetadata(raw: unknown): Record<string, unknown> | nu
   if (rating) out.rating = rating;
   if (Array.isArray(rec.genres)) {
     const genres = rec.genres
+      .slice(0, 64)
       .map((g) => cleanText(g, 60))
       .filter((g): g is string => Boolean(g))
       .slice(0, 8);
@@ -169,6 +187,7 @@ export function validateItemMetadata(raw: unknown): Record<string, unknown> | nu
   }
   if (Array.isArray(rec.developers)) {
     const devs = rec.developers
+      .slice(0, 64)
       .map((d) => cleanText(d, 80))
       .filter((d): d is string => Boolean(d))
       .slice(0, 4);

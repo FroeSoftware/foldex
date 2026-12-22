@@ -86,10 +86,57 @@ function num(value: unknown): number {
   return typeof n === 'number' && Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * Hosts achievement icons may be fetched from at parse time (audit
+ * B19): the two providers' own CDNs. Main downloads + sniffs +
+ * caches the icon and the renderer only ever sees a local path, so
+ * this list bounds which hosts main will contact for icons at all.
+ */
+const ACHIEVEMENT_ICON_HOSTS = [
+  'retroachievements.org',
+  'steamstatic.com',
+  'steampowered.com',
+];
+
+export function isAllowedAchievementIconUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ACHIEVEMENT_ICON_HOSTS.some(
+      (allowed) => host === allowed || host.endsWith(`.${allowed}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function httpsIcon(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  if (value.startsWith('/')) return `https://retroachievements.org${value}`;
-  return value.startsWith('https://') ? value : undefined;
+  if (value.startsWith('/')) {
+    const absolute = `https://retroachievements.org${value}`;
+    return isAllowedAchievementIconUrl(absolute) ? absolute : undefined;
+  }
+  return isAllowedAchievementIconUrl(value) ? value : undefined;
+}
+
+/**
+ * Icon reference for PERSISTED achievement data: a local cached
+ * path only. An https icon in state is dropped (B19) — main caches
+ * icons at fetch time, so honest state never carries remote URLs.
+ */
+function localIconRef(value: unknown): string | undefined {
+  if (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    value.length <= 1024 &&
+    !/[\u0000-\u001f\u007f]/.test(value) &&
+    /\.(jpe?g|png|webp|gif|ico)$/i.test(value)
+  ) {
+    return value;
+  }
+  return undefined;
 }
 
 /* --- RetroAchievements --- */
@@ -422,7 +469,7 @@ const STATUSES = new Set([
 
 /**
  * Validate an achievement cache object for state storage. Bounded
- * rows/leaderboards, https-only icons, unknown fields dropped —
+ * rows/leaderboards, local-only icon paths (B19), unknown fields dropped —
  * a crafted state cannot plant junk into the panel.
  */
 export function validateAchievementData(raw: unknown): AchievementData | null {
@@ -444,7 +491,7 @@ export function validateAchievementData(raw: unknown): AchievementData | null {
         desc: text(row.desc, 400),
         unlocked: row.unlocked === true,
       };
-      const icon = httpsIcon(row.iconUrl);
+      const icon = localIconRef(row.iconUrl);
       if (icon) out.iconUrl = icon;
       const at = text(row.unlockedAt, 40);
       if (at) out.unlockedAt = at;

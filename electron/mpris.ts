@@ -66,12 +66,19 @@ export function fileUrlToPath(url: string): string | null {
 function matchesLaunch(player: MprisPlayerInfo, launch: LastExternalLaunch): boolean {
   if (!player.url) return false;
   const decoded = fileUrlToPath(player.url);
-  if (decoded !== null && decoded === launch.path) return true;
+  if (decoded !== null) return decoded === launch.path;
   // Some players report the URL still percent-encoded in ways
   // decodeURIComponent round-trips differently (e.g. '+' or partial
-  // encoding); accept a raw suffix match on the encoded launch path.
-  const encoded = encodeURI(launch.path);
-  return player.url.endsWith(encoded) && encoded.length > 1;
+  // encoding). Compare the URL's pathname exactly (audit B15): a
+  // suffix match let /mnt/backup/home/u/movie.mp4 impersonate
+  // /home/u/movie.mp4 and Quit the wrong player.
+  try {
+    const parsed = new URL(player.url);
+    if (parsed.protocol !== 'file:') return false;
+    return parsed.pathname === encodeURI(launch.path);
+  } catch {
+    return false;
+  }
 }
 
 function statusRank(status: string): number {

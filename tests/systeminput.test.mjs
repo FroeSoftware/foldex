@@ -1,11 +1,14 @@
 // Logic tests for electron/systemInput.ts — run via npm test.
 import assert from 'node:assert';
 import {
+  BoundedInputQueue,
   DEVICE_KEYBOARD,
   DEVICE_POINTER,
   DeltaCoalescer,
   MAX_BUFFERED_DELTA,
   MAX_FLUSH_DELTA,
+  MAX_PENDING_INPUT_ACTIONS,
+  MAX_PENDING_TEXT_CHARS,
   PORTAL_XML,
   backendLadder,
   clampDelta,
@@ -277,6 +280,67 @@ await acheck('suspend cancels a pending recovery', async () => {
   await sleep(150);
   assert.equal(backends.length, 1, 'no recovery while suspended');
   assert.equal(input.status().available, false);
+});
+
+/* --- Deep-audit L-4: bounded, coalescing input queue --- */
+
+check('BoundedInputQueue coalesces consecutive text into one action', () => {
+  const q = new BoundedInputQueue();
+  assert.equal(q.pushText('ab'), true);
+  assert.equal(q.pushText('cd'), true);
+  assert.equal(q.length, 1);
+  assert.equal(q.pendingTextChars, 4);
+  assert.deepEqual(q.shift(), { kind: 'text', text: 'abcd' });
+  assert.equal(q.pendingTextChars, 0);
+  // Text after a keysym does not coalesce across it.
+  q.pushText('x');
+  q.push({ kind: 'keysym', keysym: 0xff0d });
+  q.pushText('y');
+  assert.equal(q.length, 3);
+  assert.deepEqual(q.shift(), { kind: 'text', text: 'x' });
+  assert.deepEqual(q.shift(), { kind: 'keysym', keysym: 0xff0d });
+  assert.deepEqual(q.shift(), { kind: 'text', text: 'y' });
+});
+
+check('BoundedInputQueue caps pending text and actions, dropping excess', () => {
+  const q = new BoundedInputQueue();
+  assert.equal(q.pushText('x'.repeat(MAX_PENDING_TEXT_CHARS + 1000)), false, 'over-cap text truncated');
+  assert.equal(q.pendingTextChars, MAX_PENDING_TEXT_CHARS);
+  assert.equal(q.pushText('more'), false, 'full text budget drops');
+  assert.equal(q.length, 1, 'truncated text still one coalesced action');
+  q.clear();
+  assert.equal(q.pendingTextChars, 0);
+  for (let i = 0; i < MAX_PENDING_INPUT_ACTIONS; i += 1) {
+    assert.equal(q.push({ kind: 'keysym', keysym: 0x61 }), true);
+  }
+  assert.equal(q.push({ kind: 'keysym', keysym: 0x61 }), false, 'action cap drops');
+  assert.equal(q.push({ kind: 'click', button: 'left' }), false, 'clicks capped too');
+  assert.equal(q.length, MAX_PENDING_INPUT_ACTIONS);
+});
+
+await acheck('text queued before the backend is ready coalesces and caps', async () => {
+  const texts = [];
+  const input = createSystemInput({
+    env: { WAYLAND_DISPLAY: 'wayland-1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+    backendFactory: () => {
+      const b = fakeBackend({});
+      b.keyText = (t) => texts.push(t);
+      return b;
+    },
+    recoveryBaseMs: 40,
+  });
+  // No backend yet: consecutive text merges into one bounded run.
+  input.keyText('ab');
+  input.keyText('cd');
+  input.keyText('x'.repeat(MAX_PENDING_TEXT_CHARS));
+  await input.ensureSession();
+  assert.equal(texts.length, 1, 'one coalesced keyText call');
+  assert.equal(texts[0].length, MAX_PENDING_TEXT_CHARS, 'capped at the text budget');
+  assert.ok(texts[0].startsWith('abcd'));
+  // With a live backend, text passes straight through.
+  input.keyText('live');
+  assert.deepEqual(texts[1], 'live');
+  input.suspend();
 });
 
 console.log(`\n${passed} systeminput tests passed`);

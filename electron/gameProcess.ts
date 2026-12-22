@@ -180,7 +180,8 @@ export function findMediaProcesses(
 export function findGroupRepresentative(
   pgid: number,
   needles: string[],
-  procRoot = '/proc'
+  procRoot = '/proc',
+  minStartTime?: string
 ): ProcEntry | null {
   if (pgid <= 1) return null;
   let names: string[];
@@ -190,24 +191,38 @@ export function findGroupRepresentative(
     return null;
   }
   /* A group member represents the launch when its cmdline carries
-     one of the launch needles: the program (basename match), the
-     target file path (exact substring — covers re-exec shapes
-     like Flatpak/bwrap where argv[0] changes), or a Flatpak app
-     id token. With no needles, any member qualifies. */
+     one of the launch needles as a whole token: the program
+     (basename match), the target file path (exact token / exact
+     file-arg — covers re-exec shapes like Flatpak/bwrap where
+     argv[0] changes), or a Flatpak app id token. Substring matches
+     are not enough (audit B16): /roms/game.zip must not match
+     /roms/game.zip.bak. With no needles, any member qualifies.
+     When minStartTime is given (the tracked launch's start time),
+     members that started earlier are rejected, so a recycled pgid
+     whose group predates the launch cannot be adopted. */
   const matches = (entry: ProcEntry): boolean => {
     if (needles.length === 0) return true;
     const tokens = entry.cmdline.split(/\s+/);
     return needles.some((needle) => {
       if (!needle) return false;
-      if (needle.includes('/') && entry.cmdline.includes(needle)) return true;
+      if (needle.includes('/') && cmdlineHasFileArg(entry.cmdline, needle)) return true;
       const base = path.basename(needle);
       return tokens.some((part) => part === needle || path.basename(part) === base);
     });
+  };
+  const startedAfterLaunch = (entry: ProcEntry): boolean => {
+    if (!minStartTime) return true;
+    try {
+      return BigInt(entry.startTime) >= BigInt(minStartTime);
+    } catch {
+      return entry.startTime >= minStartTime;
+    }
   };
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     const entry = readProcEntry(Number(name), procRoot);
     if (!entry || entry.pgrp !== pgid) continue;
+    if (!startedAfterLaunch(entry)) continue;
     if (!matches(entry)) continue;
     return entry;
   }

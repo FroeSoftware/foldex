@@ -1,7 +1,19 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { cleanDisplayText, ensurePrivateDir, writePrivateFileSync } from './security';
-import { isSafeZipEntryName, listZipEntries, readZipEntryData, ZipError } from './zipRom';
+import {
+  cleanDisplayText,
+  ensurePrivateDir,
+  readFileWithinCapSync,
+  writePrivateFileSync,
+} from './security';
+import {
+  isSafeZipEntryName,
+  listZipEntries,
+  readZipEntryData,
+  zipEntryRatioExceeded,
+  ZipError,
+} from './zipRom';
+import { dimensionsWithinCaps, parseImageDimensions } from './webCover';
 
 /**
  * TV theme packs (.nassautheme): token-only themes for the TV (10-foot) UI.
@@ -154,6 +166,10 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_THEME_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_THEME_ENTRIES = 8;
 const MAX_THEME_TOTAL_BYTES = 8 * 1024 * 1024;
+/** Packs attempted per folder scan; the rest are reported as skips (L-3). */
+export const MAX_THEME_SCAN_PACKS = 64;
+/** Aggregate quota for the installed-themes folder (L-3). */
+export const MAX_THEMES_TOTAL_BYTES = 256 * 1024 * 1024;
 
 /* --- Built-in themes --- */
 
@@ -774,6 +790,13 @@ async function readPackImage(
   }
   const type = sniffImageType(buffer);
   if (!type) return { error: `Theme ${label} image is not a JPEG, PNG, or WebP image.` };
+  // Structural check beyond magic bytes (L-7/PoC 13): the header
+  // dimensions must parse and fit the image caps, so truncated or
+  // CRC-corrupt images are rejected instead of stored broken.
+  const dims = parseImageDimensions(buffer);
+  if (!dims || dims.type !== type || !dimensionsWithinCaps(dims)) {
+    return { error: `Theme ${label} image is corrupt or its dimensions are too large.` };
+  }
   return { buffer, type, dataUrl: `data:${IMAGE_MIME[type]};base64,${buffer.toString('base64')}` };
 }
 
@@ -787,15 +810,26 @@ export async function parseThemePack(packPath: string): Promise<ThemePackResult>
       reason: error instanceof ZipError ? error.message : 'Theme pack could not be opened.',
     };
   }
-  if (entries.length > MAX_THEME_ENTRIES) {
+  // Directory entries (assets/) are skipped, not fatal: many zip
+  // tools emit them, and Nassau never materializes pack paths — it
+  // writes fixed names only (audit L-7, PoC 10 now accepted-with-skip).
+  const fileEntries = entries.filter((e) => !e.isDirectory);
+  if (fileEntries.length > MAX_THEME_ENTRIES) {
     return { ok: false, reason: 'Theme pack has too many files (8 max).' };
   }
-  for (const entry of entries) {
+  for (const entry of fileEntries) {
     if (!isSafeZipEntryName(entry.name)) {
       return { ok: false, reason: 'Theme pack contains an unsafe file path.' };
     }
+    // Mirror the ROM path's compression-ratio rule (L-7): theme
+    // images are already-compressed formats, so a >100x ratio on a
+    // >1 MiB entry is a bomb shape, never real art. The byte caps
+    // below still apply on top.
+    if (zipEntryRatioExceeded(entry)) {
+      return { ok: false, reason: 'Theme pack entry expands implausibly (possible zip bomb).' };
+    }
   }
-  const totalBytes = entries.reduce((sum, e) => sum + e.uncompressedSize, 0);
+  const totalBytes = fileEntries.reduce((sum, e) => sum + e.uncompressedSize, 0);
   if (totalBytes > MAX_THEME_TOTAL_BYTES) {
     return { ok: false, reason: 'Theme pack is too large (8 MB max unpacked).' };
   }
@@ -853,6 +887,143 @@ export function ensureThemesDir(userDataDir: string): string {
   return root;
 }
 
+/* --- Symlink / containment hardening (audit L-6) ---
+ * Theme writes and deletes never follow a pre-planted symlink: the
+ * themes root, each theme dir, and each stored file are lstat-checked
+ * before write/rm, and realpath containment inside the real themes
+ * root is verified. All of this needs same-user write access to
+ * ~/.config/nassau to matter, but the checks are cheap. */
+
+function isSymlink(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Themes root, created private; null when the root itself is a symlink. */
+function safeThemesRoot(userDataDir: string): string | null {
+  const root = themesRoot(userDataDir);
+  if (isSymlink(root)) return null;
+  try {
+    ensurePrivateDir(root);
+    if (isSymlink(root) || !fs.lstatSync(root).isDirectory()) return null;
+    return fs.realpathSync(root);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve `<themes>/<id>` for writing: creates it private when absent.
+ * Null when the dir (or root) is a symlink or escapes the real root.
+ */
+function safeThemeDirForWrite(userDataDir: string, id: string): string | null {
+  const realRoot = safeThemesRoot(userDataDir);
+  if (!realRoot) return null;
+  const dir = path.join(realRoot, id);
+  try {
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
+    if (fs.realpathSync(dir) !== dir) return null;
+  } catch {
+    try {
+      ensurePrivateDir(dir);
+    } catch {
+      return null;
+    }
+    if (isSymlink(dir)) return null;
+  }
+  return dir;
+}
+
+/** True when a stored file path may be written: absent, or a regular non-symlink file inside `dir`. */
+function safeStoredFileForWrite(dir: string, fileName: string): boolean {
+  const full = path.join(dir, fileName);
+  try {
+    const stat = fs.lstatSync(full);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return true; // absent: the O_EXCL tmp + rename creates it fresh
+  }
+}
+
+/**
+ * Bytes used by the installed-themes folder (regular files only,
+ * symlinks never followed). Stops counting past `cap` so a hostile
+ * folder can't make the quota check itself expensive.
+ */
+export function themesFolderUsageBytes(
+  userDataDir: string,
+  cap: number = MAX_THEMES_TOTAL_BYTES
+): number {
+  const root = themesRoot(userDataDir);
+  let total = 0;
+  let seen = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop() as string;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      // A folder too large to walk counts as over quota, never under.
+      if (++seen > 20000) return cap + 1;
+      if (total > cap) return total;
+      const full = path.join(dir, entry.name);
+      try {
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) continue;
+        if (stat.isDirectory()) stack.push(full);
+        else if (stat.isFile()) total += stat.size;
+      } catch {
+        /* vanished mid-walk */
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Bytes an overwrite of this theme dir actually frees: the stored
+ * manifest + background/preview files (the only files import writes
+ * or removes). Anything else in the dir stays, so it stays counted.
+ */
+function replacedThemeBytes(dir: string): number {
+  let total = 0;
+  const names = [
+    'manifest.json',
+    ...Object.values(IMAGE_EXT).flatMap((ext) => [`background.${ext}`, `preview.${ext}`]),
+  ];
+  for (const name of names) {
+    try {
+      const stat = fs.lstatSync(path.join(dir, name));
+      if (stat.isFile() && !stat.isSymbolicLink()) total += stat.size;
+    } catch {
+      /* absent */
+    }
+  }
+  return total;
+}
+
+/**
+ * Quota gate (L-3): refuse a write that would push the themes folder
+ * past MAX_THEMES_TOTAL_BYTES. `replacedBytes` is the existing size
+ * of the theme being overwritten (freed by the write).
+ */
+function themesQuotaAllows(
+  userDataDir: string,
+  incomingBytes: number,
+  replacedBytes: number
+): boolean {
+  const usage = themesFolderUsageBytes(userDataDir);
+  return usage - replacedBytes + incomingBytes <= MAX_THEMES_TOTAL_BYTES;
+}
+
 /**
  * Slugify a display name into a theme id: lowercase ASCII letters,
  * numbers, and single dashes, capped so a dedupe suffix still fits
@@ -880,7 +1051,9 @@ export function dedupeThemeId(userDataDir: string, slug: string): string {
   const taken = new Set<string>(BUILTIN_IDS);
   try {
     for (const dirent of fs.readdirSync(themesRoot(userDataDir), { withFileTypes: true })) {
-      if (dirent.isDirectory()) taken.add(dirent.name);
+      // Any on-disk entry with the name counts — including a planted
+      // symlink, whose isDirectory() is false (audit L-6).
+      taken.add(dirent.name);
     }
   } catch {
     /* no themes folder yet: only built-ins are taken */
@@ -929,9 +1102,17 @@ export function saveCustomTheme(
     return { ok: false, reason: 'Custom themes cannot use an image background.' };
   }
   try {
-    const dir = path.join(ensureThemesDir(userDataDir), theme.id);
-    ensurePrivateDir(dir);
-    writePrivateFileSync(path.join(dir, 'manifest.json'), storedManifest(theme));
+    const manifest = storedManifest(theme);
+    // Quota before creating the dir (second-pass hunt L7):
+    // repeated over-quota saves must not leave empty dirs behind.
+    if (!themesQuotaAllows(userDataDir, Buffer.byteLength(manifest), 0)) {
+      return { ok: false, reason: 'The themes folder is full (256 MB limit). Remove a theme first.' };
+    }
+    const dir = safeThemeDirForWrite(userDataDir, theme.id);
+    if (!dir || !safeStoredFileForWrite(dir, 'manifest.json')) {
+      return { ok: false, reason: 'Theme could not be saved.' };
+    }
+    writePrivateFileSync(path.join(dir, 'manifest.json'), manifest);
   } catch {
     return { ok: false, reason: 'Theme could not be saved.' };
   }
@@ -949,11 +1130,21 @@ function readStoredImage(dir: string, fileName: string | undefined): string | un
   if (!fileName || !isSafeZipEntryName(fileName)) return undefined;
   try {
     const full = path.join(dir, fileName);
-    const stat = fs.statSync(full);
-    if (!stat.isFile() || stat.size > MAX_THEME_IMAGE_BYTES) return undefined;
-    const buffer = fs.readFileSync(full);
+    // Never follow a symlinked stored image; the real file must
+    // stay inside the theme dir (audit L-6).
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_THEME_IMAGE_BYTES) {
+      return undefined;
+    }
+    const realDir = fs.realpathSync(dir);
+    const realFile = fs.realpathSync(full);
+    if (!realFile.startsWith(realDir + path.sep)) return undefined;
+    const buffer = readFileWithinCapSync(full, MAX_THEME_IMAGE_BYTES);
+    if (!buffer) return undefined;
     const type = sniffImageType(buffer);
     if (!type) return undefined;
+    const dims = parseImageDimensions(buffer);
+    if (!dims || dims.type !== type || !dimensionsWithinCaps(dims)) return undefined;
     return `data:${IMAGE_MIME[type]};base64,${buffer.toString('base64')}`;
   } catch {
     return undefined;
@@ -969,30 +1160,67 @@ export function listThemes(userDataDir: string): TvThemeInfo[] {
   } catch {
     return themes;
   }
-  for (const dirent of dirs) {
+  // Count + aggregate image budget (second-pass hunt L7): a
+  // quota-full folder must not expand into a several-hundred-MB
+  // IPC payload of base64 data URLs.
+  let imageBudget = 64 * 1024 * 1024;
+  for (const dirent of dirs.slice(0, 256)) {
     if (!dirent.isDirectory() || !THEME_ID_RE.test(dirent.name)) continue;
     const dir = path.join(themesRoot(userDataDir), dirent.name);
     try {
       const manifestPath = path.join(dir, 'manifest.json');
-      if (fs.statSync(manifestPath).size > MAX_MANIFEST_BYTES) continue;
-      const raw: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+      // lstat: a symlinked manifest is never read (audit L-6);
+      // the capped read bounds size before parse.
+      if (isSymlink(manifestPath)) continue;
+      const manifestBytes = readFileWithinCapSync(manifestPath, MAX_MANIFEST_BYTES);
+      if (!manifestBytes) continue;
+      const raw: unknown = JSON.parse(manifestBytes.toString('utf-8'));
       const validated = validateThemeManifest(raw);
       if (!validated.ok || validated.theme.id !== dirent.name) continue;
       const theme = validated.theme;
       const info: TvThemeInfo = { ...theme, builtin: false };
       if (theme.tokens.background.kind === 'image') {
-        const dataUrl = readStoredImage(dir, theme.tokens.background.imageAsset);
-        if (dataUrl) info.backgroundDataUrl = dataUrl;
-        else info.tokens = { ...theme.tokens, background: { kind: 'solid', dim: theme.tokens.background.dim } };
+        const dataUrl =
+          imageBudget > 0
+            ? readStoredImage(dir, theme.tokens.background.imageAsset)
+            : undefined;
+        if (dataUrl) {
+          info.backgroundDataUrl = dataUrl;
+          imageBudget -= dataUrl.length;
+        } else info.tokens = { ...theme.tokens, background: { kind: 'solid', dim: theme.tokens.background.dim } };
       }
-      const previewDataUrl = readStoredImage(dir, theme.previewAsset);
-      if (previewDataUrl) info.previewDataUrl = previewDataUrl;
+      const previewDataUrl =
+        imageBudget > 0 ? readStoredImage(dir, theme.previewAsset) : undefined;
+      if (previewDataUrl) {
+        info.previewDataUrl = previewDataUrl;
+        imageBudget -= previewDataUrl.length;
+      }
       themes.push(info);
     } catch {
       /* a broken stored pack is skipped, never fatal */
     }
   }
   return themes;
+}
+
+/** Remove stored background/preview files the incoming pack replaces (L-3). */
+function removeStaleThemeImages(dir: string, keep: Set<string>): void {
+  for (const base of ['background', 'preview']) {
+    for (const ext of Object.values(IMAGE_EXT)) {
+      const fileName = `${base}.${ext}`;
+      if (keep.has(fileName)) continue;
+      try {
+        // Unlink semantics only: a planted symlink is removed
+        // itself, never followed; directories are left alone.
+        const stat = fs.lstatSync(path.join(dir, fileName));
+        if (stat.isFile() || stat.isSymbolicLink()) {
+          fs.rmSync(path.join(dir, fileName), { force: true });
+        }
+      } catch {
+        /* absent or unreadable: nothing stale to remove */
+      }
+    }
+  }
 }
 
 export async function importThemePack(
@@ -1002,20 +1230,47 @@ export async function importThemePack(
   const parsed = await parseThemePack(packPath);
   if (!parsed.ok) return { ok: false, reason: parsed.reason };
   const { theme } = parsed;
-  const dir = path.join(themesRoot(userDataDir), theme.id);
   try {
-    ensurePrivateDir(dir);
     const backgroundFile = parsed.background
       ? `background.${IMAGE_EXT[parsed.background.type]}`
       : undefined;
     const previewFile = parsed.preview ? `preview.${IMAGE_EXT[parsed.preview.type]}` : undefined;
+    const manifest = storedManifest(theme, backgroundFile, previewFile);
+    // Folder quota (L-3) before creating the dir (second-pass
+    // hunt L7): an overwrite frees the old theme's bytes, counted
+    // from the prospective path without creating anything.
+    const incomingBytes =
+      Buffer.byteLength(manifest) +
+      (parsed.background?.buffer.length ?? 0) +
+      (parsed.preview?.buffer.length ?? 0);
+    const prospectiveDir = path.join(themesRoot(userDataDir), theme.id);
+    if (!themesQuotaAllows(userDataDir, incomingBytes, replacedThemeBytes(prospectiveDir))) {
+      return {
+        ok: false,
+        reason: 'The themes folder is full (256 MB limit). Remove a theme first.',
+      };
+    }
+    const dir = safeThemeDirForWrite(userDataDir, theme.id);
+    if (!dir) return { ok: false, reason: 'Theme pack could not be saved.' };
+    // Symlink gate before any write (L-6).
+    for (const fileName of [backgroundFile, previewFile, 'manifest.json']) {
+      if (fileName && !safeStoredFileForWrite(dir, fileName)) {
+        return { ok: false, reason: 'Theme pack could not be saved.' };
+      }
+    }
+    // An overwrite whose image kind changed (or vanished) must not
+    // leave the old background/preview behind (L-3).
+    removeStaleThemeImages(
+      dir,
+      new Set([backgroundFile, previewFile].filter((f): f is string => Boolean(f)))
+    );
     if (parsed.background && backgroundFile) {
       writePrivateFileSync(path.join(dir, backgroundFile), parsed.background.buffer);
     }
     if (parsed.preview && previewFile) {
       writePrivateFileSync(path.join(dir, previewFile), parsed.preview.buffer);
     }
-    writePrivateFileSync(path.join(dir, 'manifest.json'), storedManifest(theme, backgroundFile, previewFile));
+    writePrivateFileSync(path.join(dir, 'manifest.json'), manifest);
   } catch {
     return { ok: false, reason: 'Theme pack could not be saved.' };
   }
@@ -1034,14 +1289,31 @@ export async function scanThemeFolder(
     return [{ file: folder, ok: false, reason: 'That folder could not be read.' }];
   }
   const results: ThemeScanEntryResult[] = [];
-  for (const name of names) {
-    if (!/\.(nassautheme|zip)$/i.test(name)) continue;
+  // Cap packs attempted per scan (L-3): a folder with thousands of
+  // packs must not hang the app or fill the themes dir. Skips are
+  // reported per file (bounded), then summarized.
+  const packNames = names.filter((name) => /\.(nassautheme|zip)$/i.test(name));
+  let attempted = 0;
+  let skippedBeyondCap = 0;
+  for (const name of packNames) {
     const full = path.join(folder, name);
     try {
       if (!fs.statSync(full).isFile()) continue;
     } catch {
       continue;
     }
+    if (attempted >= MAX_THEME_SCAN_PACKS) {
+      skippedBeyondCap += 1;
+      if (skippedBeyondCap <= MAX_THEME_SCAN_PACKS) {
+        results.push({
+          file: name,
+          ok: false,
+          reason: `Skipped: scan limit of ${MAX_THEME_SCAN_PACKS} theme packs reached.`,
+        });
+      }
+      continue;
+    }
+    attempted += 1;
     const imported = await importThemePack(userDataDir, full);
     results.push({
       file: name,
@@ -1049,6 +1321,13 @@ export async function scanThemeFolder(
       themeId: imported.themeId,
       name: imported.name,
       reason: imported.reason,
+    });
+  }
+  if (skippedBeyondCap > MAX_THEME_SCAN_PACKS) {
+    results.push({
+      file: folder,
+      ok: false,
+      reason: `Skipped ${skippedBeyondCap - MAX_THEME_SCAN_PACKS} more packs beyond the ${MAX_THEME_SCAN_PACKS}-pack scan limit.`,
     });
   }
   if (results.length === 0) {
@@ -1062,10 +1341,19 @@ export function removeTheme(userDataDir: string, id: string): ThemeImportResult 
   if (!THEME_ID_RE.test(id)) return { ok: false, reason: 'Unknown theme.' };
   const dir = path.join(themesRoot(userDataDir), id);
   try {
-    if (!fs.existsSync(dir)) return { ok: false, reason: 'Unknown theme.' };
+    // lstat + realpath containment before any recursive delete
+    // (audit L-6): a symlinked theme dir is refused, never followed.
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return { ok: false, reason: 'Theme could not be removed.' };
+    }
+    const realRoot = fs.realpathSync(themesRoot(userDataDir));
+    if (fs.realpathSync(dir) !== path.join(realRoot, id)) {
+      return { ok: false, reason: 'Theme could not be removed.' };
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     return { ok: true, themeId: id };
   } catch {
-    return { ok: false, reason: 'Theme could not be removed.' };
+    return { ok: false, reason: 'Unknown theme.' };
   }
 }

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 /**
@@ -71,7 +72,12 @@ export function buildPactlSetArgs(percent: number): string[] {
   return ['set-sink-volume', '@DEFAULT_SINK@', `${p}%`];
 }
 
-/** First executable named `name` on a PATH string, or null. */
+/**
+ * First executable named `name` on a PATH string, or null. Home
+ * directories are skipped (audit B12): helpers Nassau spawns
+ * (wpctl/pactl/ydotool/xdotool) must resolve system-first like
+ * launch programs do, so a planted ~/.local/bin/wpctl never runs.
+ */
 export function findOnPath(
   name: string,
   pathValue: string | undefined,
@@ -82,12 +88,22 @@ export function findOnPath(
     } catch {
       return false;
     }
-  }
+  },
+  homeDir: string = os.homedir()
 ): string | null {
-  if (!pathValue) return null;
+  if (!pathValue || name.includes('/')) return null;
   for (const dir of pathValue.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, name);
+    // Relative PATH entries ('.', 'bin') resolve against the cwd —
+    // never a trusted location for a spawned helper.
+    if (!dir || !path.isAbsolute(dir)) continue;
+    let resolvedDir = path.resolve(dir);
+    try {
+      resolvedDir = fs.realpathSync(dir);
+    } catch {
+      /* nonexistent dir: lexical check still applies */
+    }
+    if (resolvedDir === homeDir || resolvedDir.startsWith(homeDir + path.sep)) continue;
+    const candidate = path.join(resolvedDir, name);
     if (exists(candidate)) return candidate;
   }
   return null;

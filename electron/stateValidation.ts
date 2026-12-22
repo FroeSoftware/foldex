@@ -1,8 +1,15 @@
 import * as path from 'node:path';
-import { cleanDisplayText, isPathWithinDir, parseHttpUrl, stripBidiControls } from './security';
+import {
+  cleanDisplayText,
+  isPathWithinDir,
+  parseHttpUrl,
+  stripBidiControls,
+  urlHostIsPrivateOrLocal,
+} from './security';
 import { MAX_WEB_BOOKMARKS, validateWebUrl } from './webBookmarks';
 import { validateItemMetadata, validateProtonDbInfo } from './metadataParse';
 import { validateAchievementData } from './achievementsParse';
+import { DEVICE_TOKEN_TTL_MS } from './tvRemote';
 
 /**
  * Schema validation for nassau-state.json (H3/L1).
@@ -64,6 +71,19 @@ function finiteNumber(value: unknown, fallback: number, min?: number, max?: numb
 
 function boolOrUndefined(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Desktop color settings are #rrggbb hex, same shape theme tokens
+ * require (audit A15). Anything else falls back to the default, so
+ * a crafted state cannot smuggle arbitrary CSS values into style
+ * bindings. The accent additionally allows the 'chroma' sentinel
+ * (animated accent), handled at its call site.
+ */
+function hexColor(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value
+    : fallback;
 }
 
 function absPath(value: unknown): string | undefined {
@@ -213,7 +233,13 @@ function validateItem(raw: unknown): Json | null {
   if (streamUrl) item.streamUrl = streamUrl;
   const logoUrl = str(raw.logoUrl, 8192);
   if (logoUrl && (parseHttpUrl(logoUrl) || logoUrl.startsWith('data:image/'))) {
-    item.logoUrl = logoUrl;
+    // Catalog channels never carry private-host logos (B9): the M3U
+    // parser drops them, and crafted state gets the same rule here.
+    const catalogPrivateLogo =
+      raw.channelOrigin !== 'user' &&
+      !logoUrl.startsWith('data:image/') &&
+      urlHostIsPrivateOrLocal(logoUrl);
+    if (!catalogPrivateLogo) item.logoUrl = logoUrl;
   }
   const countryCode = str(raw.countryCode, 8);
   if (countryCode) item.countryCode = countryCode.toUpperCase();
@@ -334,11 +360,11 @@ function validateDisplay(raw: unknown): Json {
   const out: Json = {
     baseMode: d.baseMode === 'light' ? 'light' : 'dark',
     visualStyle: d.visualStyle === 'chroma' ? 'chroma' : 'ubuntu-default',
-    accentColor: str(d.accentColor, 32) ?? '#e95420',
+    accentColor: d.accentColor === 'chroma' ? 'chroma' : hexColor(d.accentColor, '#e95420'),
     backgroundType: ['none', 'solid', 'image', 'live'].includes(d.backgroundType as string)
       ? d.backgroundType
       : 'none',
-    backgroundColor: str(d.backgroundColor, 32) ?? '#1a1a1a',
+    backgroundColor: hexColor(d.backgroundColor, '#1a1a1a'),
     backgroundPath:
       typeof d.backgroundPath === 'string' &&
       IMAGE_EXTS.has(path.extname(d.backgroundPath).toLowerCase())
@@ -454,7 +480,7 @@ function validateTrim(raw: unknown): Json {
   ];
   return {
     colorOption: options.includes(t.colorOption as string) ? t.colorOption : 'chroma',
-    customColor: str(t.customColor, 32) ?? '#e95420',
+    customColor: hexColor(t.customColor, '#e95420'),
     windowShadow: t.windowShadow !== false,
     sidebarSpacer: t.sidebarSpacer !== false,
     buttonTrim: t.buttonTrim !== false,
@@ -478,8 +504,10 @@ function validateAudio(raw: unknown): Json {
       // at arbitrary media files elsewhere on disk.
       if (!AUDIO_EXTS.has(path.extname(trackPath).toLowerCase())) continue;
       if (playlistFolder) {
-        const rel = path.relative(path.resolve(playlistFolder), path.resolve(trackPath));
-        if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+        // Symlink-aware containment (audit B23): a track symlink
+        // inside the folder pointing outside it is dropped, not
+        // just lexical `..` escapes.
+        if (!isPathWithinDir(trackPath, playlistFolder)) continue;
       }
       tracks.push({ id, name: displayStr(t.name, 300) || 'Track', path: trackPath });
     }
@@ -628,8 +656,10 @@ const TOKEN_HASH_RE = /^[a-f0-9]{64}$/;
 
 /**
  * TV Remote settings: an opt-in flag plus paired devices. Only
- * SHA-256 token hashes persist — a crafted state cannot plant a
- * usable raw token, and malformed records are dropped.
+ * SHA-256 token hashes persist. State-file write access can
+ * plant a hash for a chosen token, so expiry is clamped to the
+ * 30-day TTL and device identities dedupe; malformed records
+ * are dropped.
  */
 function validateTvRemote(raw: unknown): Json | null {
   if (!isRecord(raw)) return null;
@@ -642,13 +672,41 @@ function validateTvRemote(raw: unknown): Json | null {
       const tokenHash = typeof d.tokenHash === 'string' ? d.tokenHash : '';
       if (!id || seen.has(id) || !TOKEN_HASH_RE.test(tokenHash)) continue;
       seen.add(id);
-      devices.push({
+      // Token expiry fields. Legacy records without them migrate
+      // here: issued-at falls back to createdAt, expiry to
+      // issued-at + 30 days (0 when neither is known — the
+      // pairing manager then treats the token as issued at load).
+      const createdAt = finiteNumber(d.createdAt, 0, 0);
+      const issuedRaw = finiteNumber(d.issuedAt, 0, 0);
+      const issuedAt = issuedRaw > 0 ? issuedRaw : createdAt;
+      const expiresRaw = finiteNumber(d.expiresAt, 0, 0);
+      // Clamp to issued + TTL (second-pass hunt L3): a planted
+      // state record must not mint a token that outlives the
+      // 30-day pairing lifetime.
+      const expiresAt =
+        issuedAt > 0
+          ? Math.min(
+              expiresRaw > 0 ? expiresRaw : issuedAt + DEVICE_TOKEN_TTL_MS,
+              issuedAt + DEVICE_TOKEN_TTL_MS
+            )
+          : 0;
+      const device: Json = {
         id,
         name: displayStr(d.name, 60) || 'Phone',
         tokenHash,
-        createdAt: finiteNumber(d.createdAt, 0, 0),
+        createdAt,
         lastSeenAt: finiteNumber(d.lastSeenAt, 0, 0),
-      });
+        issuedAt,
+        expiresAt,
+      };
+      if (typeof d.deviceKeyHash === 'string' && TOKEN_HASH_RE.test(d.deviceKeyHash)) {
+        // One record per device identity: duplicates would survive
+        // rotation on re-pair (second-pass hunt L3).
+        if (seen.has(`key:${d.deviceKeyHash}`)) continue;
+        seen.add(`key:${d.deviceKeyHash}`);
+        device.deviceKeyHash = d.deviceKeyHash;
+      }
+      devices.push(device);
     }
   }
   return { enabled: raw.enabled === true, devices };

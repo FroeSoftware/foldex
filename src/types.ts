@@ -134,9 +134,9 @@ export interface ItemMetadata {
   rating?: string;
   releaseYear?: number;
   runtimeMinutes?: number;
-  /** Wide fanart / header art URL (https only, validated in main). */
+  /** Wide fanart / header art: local cached path only (B19). */
   fanartUrl?: string;
-  /** Clear-logo art URL when the source provides one. */
+  /** Clear-logo art: local cached path only (B19). */
   logoUrl?: string;
   /** Where the cache entry came from. */
   source: 'steam' | 'seeded';
@@ -338,6 +338,7 @@ export interface AchievementRow {
   id: string;
   title: string;
   desc: string;
+  /** Achievement icon: local cached path only (B19). */
   iconUrl?: string;
   unlocked: boolean;
   unlockedAt?: string;
@@ -531,6 +532,12 @@ export interface RemoteDeviceInfo {
   tokenHash: string;
   createdAt: number;
   lastSeenAt: number;
+  /** When the current token was issued (rotates on re-pairing). */
+  issuedAt: number;
+  /** When the current token stops working (issuedAt + 30 days). */
+  expiresAt: number;
+  /** Hash of the phone page's stable device key, when presented. */
+  deviceKeyHash?: string;
 }
 
 export interface TvRemoteSettings {
@@ -554,7 +561,7 @@ export interface TvRemoteStatus {
   pairingLocked: boolean;
   /** True when the open popup's code has passed its short TTL. */
   pairingExpired: boolean;
-  devices: { id: string; name: string; createdAt: number; lastSeenAt: number }[];
+  devices: { id: string; name: string; createdAt: number; lastSeenAt: number; expiresAt: number }[];
 }
 
 /** A control command from a paired phone, forwarded by main. */
@@ -784,11 +791,17 @@ declare global {
         updatedTargetPath?: string;
         updatedLaunchArgs?: string;
       }>;
-      fetchCover: (
-        title: string,
-        sourceType: string,
-        force?: boolean
-      ) => Promise<{ ok: boolean; coverPath?: string }>;
+      /**
+       * Fetch cover art. Automatic: itemId only — main reads the
+       * title/kind from state and checks consent. Manual (editor
+       * button): force + title, since the item may be unsaved.
+       */
+      fetchCover: (payload: {
+        itemId?: string;
+        force?: boolean;
+        title?: string;
+        kind?: string;
+      }) => Promise<{ ok: boolean; coverPath?: string }>;
       /** Fetch the iptv-org catalog M3U (cached on disk by the main process). */
       fetchIptvCatalog: (force?: boolean) => Promise<{
         ok: boolean;
@@ -813,6 +826,29 @@ declare global {
       saveIptvHealth: (map: IptvHealthMap) => Promise<{ ok: boolean }>;
       /** Open (or reuse + focus) the standalone IPTV player window. */
       openPlayer: (payload: PlayerPayload) => Promise<{ ok: boolean }>;
+      /**
+       * Start the isolated hover preview for a channel (id only;
+       * main resolves the stream). Resolves live/failed; the view
+       * keeps playing until previewStop.
+       */
+      previewStart: (payload: {
+        channelId: string;
+        liveLabel: string;
+        connectingLabel: string;
+      }) => Promise<{ status: 'live' | 'failed' | 'superseded' | 'stopped' }>;
+      previewStop: () => Promise<{ ok: boolean }>;
+      /** Position the isolated preview view over the card artwork. */
+      previewSetBounds: (bounds: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => Promise<{ ok: boolean }>;
+      /** Capture a snapshot frame in the isolated view (id only). */
+      captureSnapshot: (channelId: string) => Promise<{
+        status: 'live' | 'failed';
+        dataUrl?: string;
+      }>;
       /** Main window: subscribe to playback outcomes from the player window. */
       onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => () => void;
       /** Main window: fires when the IPTV player window closes. */
@@ -837,10 +873,11 @@ declare global {
         extractedPaths: string[];
         protonItemIds: string[];
         healthUrls: string[];
+        coverMissItems?: { title: string; sourceType: string }[];
       }) => Promise<{ ok: boolean }>;
       /** Clear one category of cached data from Settings. */
       clearData: (
-        kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+        kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'achievements' | 'browser-cache'
       ) => Promise<{ ok: boolean }>;
       /** Apply an app-icon variant live (window icon + launcher override). */
       setIconVariant: (variant: IconVariant) => Promise<{ ok: boolean; variant: IconVariant }>;
@@ -927,7 +964,7 @@ declare global {
         protondb?: ProtonDbInfo;
       }>;
       /** Detail pages: open the item's PDF manual in the reader window. */
-      openManual: (itemId: string) => Promise<{ ok: boolean }>;
+      openManual: (itemId: string) => Promise<{ ok: boolean; reason?: string }>;
       /** Detail pages: page-flip / close the manual reader. */
       manualKey: (key: 'PageDown' | 'PageUp' | 'close') => Promise<{ ok: boolean }>;
       /** Detail pages: fires when the manual reader closes. */
@@ -943,6 +980,8 @@ declare global {
         provider: 'ra' | 'steam',
         value: string
       ) => Promise<{ ok: boolean; raKeySet: boolean; steamKeySet: boolean }>;
+      /** Whether a system keyring encrypts stored secrets (B17 notice). */
+      getEncryptionStatus: () => Promise<{ encryptionAvailable: boolean }>;
     };
     /** Minimal bridge exposed only to the standalone player window. */
     nassauPlayer?: {
@@ -986,6 +1025,8 @@ export interface WebNavState {
   loading: boolean;
   /** Current page title (falls back to the bookmark title). */
   title: string;
+  /** Current page URL (http/https only; '' before first commit). */
+  url: string;
   /** True while the view is hidden behind an app overlay (page kept alive). */
   overlayHidden: boolean;
   /** Views destroyed since launch — unload evidence for tests. */

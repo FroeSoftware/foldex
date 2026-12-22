@@ -39,8 +39,14 @@ contextBridge.exposeInMainWorld('nassau', {
   listProtons: () => ipcRenderer.invoke('nassau:list-protons'),
   openExternal: (url: string) => ipcRenderer.invoke('nassau:open-external', url),
   launchItem: (payload: LaunchPayload) => ipcRenderer.invoke('nassau:launch-item', payload),
-  fetchCover: (title: string, sourceType: string, force?: boolean) =>
-    ipcRenderer.invoke('nassau:fetch-cover', title, sourceType, force),
+  // Automatic fetch sends an itemId only (main reads title/kind from
+  // state and checks consent); manual Fetch Cover sends force+title.
+  fetchCover: (payload: {
+    itemId?: string;
+    force?: boolean;
+    title?: string;
+    kind?: string;
+  }) => ipcRenderer.invoke('nassau:fetch-cover', payload),
   fetchIptvCatalog: (force?: boolean) => ipcRenderer.invoke('nassau:fetch-iptv-catalog', force),
   fetchPlaylist: (url: string) => ipcRenderer.invoke('nassau:fetch-playlist', url),
   fetchIptvLanguagePlaylist: (language: string) =>
@@ -51,6 +57,13 @@ contextBridge.exposeInMainWorld('nassau', {
   loadIptvHealth: () => ipcRenderer.invoke('nassau:load-iptv-health'),
   saveIptvHealth: (map: unknown) => ipcRenderer.invoke('nassau:save-iptv-health', map),
   openPlayer: (payload: unknown) => ipcRenderer.invoke('nassau:open-player', payload),
+  previewStart: (payload: { channelId: string; liveLabel: string; connectingLabel: string }) =>
+    ipcRenderer.invoke('nassau:preview-start', payload),
+  previewStop: () => ipcRenderer.invoke('nassau:preview-stop'),
+  previewSetBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
+    ipcRenderer.invoke('nassau:preview-set-bounds', bounds),
+  captureSnapshot: (channelId: string) =>
+    ipcRenderer.invoke('nassau:capture-snapshot', channelId),
   onPlaybackResult: (cb: (streamUrl: string, ok: boolean) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, streamUrl: string, ok: boolean) =>
       cb(streamUrl, ok);
@@ -75,6 +88,7 @@ contextBridge.exposeInMainWorld('nassau', {
     extractedPaths: string[];
     protonItemIds: string[];
     healthUrls: string[];
+    coverMissItems?: { title: string; sourceType: string }[];
   }) => ipcRenderer.invoke('nassau:delete-cached-data', payload),
   clearData: (kind: string) => ipcRenderer.invoke('nassau:clear-data', kind),
   setIconVariant: (variant: string) => ipcRenderer.invoke('nassau:set-icon-variant', variant),
@@ -150,4 +164,5 @@ contextBridge.exposeInMainWorld('nassau', {
   getAchievements: (itemId: string) => ipcRenderer.invoke('nassau:get-achievements', itemId),
   setDetailKey: (provider: string, value: string) =>
     ipcRenderer.invoke('nassau:set-detail-key', provider, value),
+  getEncryptionStatus: () => ipcRenderer.invoke('nassau:get-encryption-status'),
 });

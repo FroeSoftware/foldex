@@ -90,6 +90,17 @@ check('findOnPath resolves executables against PATH dirs only', () => {
   assert.equal(findOnPath('missing', '/usr/bin', exists), null);
 });
 
+check('findOnPath never resolves helpers from home dirs (B12)', () => {
+  const exists = () => true;
+  assert.equal(
+    findOnPath('wpctl', '/home/u/.local/bin:/usr/bin', exists, '/home/u'),
+    '/usr/bin/wpctl'
+  );
+  assert.equal(findOnPath('wpctl', '/home/u/bin', exists, '/home/u'), null);
+  // Relative PATH entries never resolve helpers.
+  assert.equal(findOnPath('wpctl', '.:bin', exists, '/home/u'), null);
+});
+
 check('findVolumeTool prefers wpctl over pactl', () => {
   const both = () => true;
   assert.equal(findVolumeTool('/usr/bin', both).tool, 'wpctl');

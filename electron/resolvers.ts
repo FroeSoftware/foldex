@@ -10,11 +10,26 @@ import {
   predictedExtractedPath,
   readZipEntryData,
   readZipEntryPrefix,
+  zipEntryRatioExceeded,
   ZipError,
   type ZipCompanion,
   type ZipEntryInfo,
 } from './zipRom';
-import { cleanDisplayText, quoteCommandArg } from './security';
+import { cleanDisplayText, quoteCommandArg, readFilePrefixSync } from './security';
+
+/**
+ * Loose text parsers (.cue/.m3u/VDF/ACF) read at most this prefix of
+ * a file (audit L-1): a multi-GB crafted .cue must not block the main
+ * process or spike memory. Real cue sheets, playlists, and Steam
+ * manifests are kilobytes; anything past the prefix is ignored.
+ */
+export const MAX_LOOSE_TEXT_BYTES = 1024 * 1024;
+
+/** Prefix-read a loose text file as UTF-8; null when unreadable. */
+function readLooseTextPrefix(filePath: string, maxBytes = MAX_LOOSE_TEXT_BYTES): string | null {
+  const buf = readFilePrefixSync(filePath, maxBytes);
+  return buf ? buf.toString('utf-8') : null;
+}
 
 interface SteamGameInfo {
   appId: string;
@@ -218,6 +233,8 @@ interface ScanFolderResult {
   pkgSkippedCount: number;
   /** Zip files that contained no playable ROM. */
   zipSkippedCount: number;
+  /** True when scan caps (files/dirs/time) stopped collection early. */
+  scanTruncated?: boolean;
   systems: SystemEmulatorOptions[];
 }
 
@@ -622,17 +639,30 @@ export function mameSetName(targetPath: string): string {
 }
 
 /**
+ * A set name MAME may receive as an argv token. Real set names are
+ * lowercase alphanumerics (plus `-`/`_`); anything else — above all
+ * a leading dash (`-record.zip` → MAME option injection, audit B6)
+ * — is refused rather than passed through.
+ */
+export function isSafeMameSetName(setName: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]*$/.test(setName);
+}
+
+/**
  * MAME launch argv: `mame <set>` — the set name replaces the file
  * path (MAME resolves sets from its rompath; the caller runs it
  * with the set's folder as cwd). Fullscreen adds -window off via
- * the documented -nowindow switch.
+ * the documented -nowindow switch. Null when the set name is not
+ * safe to pass as a token.
  */
 export function buildMameArgv(
   baseArgv: string[],
   targetPath: string,
   fullscreen = false
-): string[] {
-  return [...baseArgv, mameSetName(targetPath), ...(fullscreen ? ['-nowindow'] : [])];
+): string[] | null {
+  const setName = mameSetName(targetPath);
+  if (!isSafeMameSetName(setName)) return null;
+  return [...baseArgv, setName, ...(fullscreen ? ['-nowindow'] : [])];
 }
 
 const SYSTEM_BY_ID = new Map(SYSTEM_DEFS.map((s) => [s.id, s]));
@@ -785,7 +815,8 @@ function parseVdfStringPairs(text: string): Record<string, string> {
 export function detectSteamId64(): string | null {
   for (const root of findSteamRoots()) {
     try {
-      const text = fs.readFileSync(path.join(root, 'config', 'loginusers.vdf'), 'utf-8');
+      const text = readLooseTextPrefix(path.join(root, 'config', 'loginusers.vdf'));
+      if (text === null) continue;
       const blocks = text.matchAll(/"(\d{17})"\s*\{([^}]*)\}/g);
       let fallback: string | null = null;
       for (const block of blocks) {
@@ -854,7 +885,8 @@ export function scanSteamGames(): SteamGameInfo[] {
     const vdfPath = path.join(root, 'steamapps', 'libraryfolders.vdf');
     if (!fs.existsSync(vdfPath)) continue;
     try {
-      const content = fs.readFileSync(vdfPath, 'utf-8');
+      const content = readLooseTextPrefix(vdfPath);
+      if (content === null) continue;
       const pathRegex = /"path"\s+"([^"]+)"/g;
       let match: RegExpExecArray | null;
       while ((match = pathRegex.exec(content)) !== null) {
@@ -883,7 +915,8 @@ export function scanSteamGames(): SteamGameInfo[] {
       if (!/^appmanifest_\d+\.acf$/i.test(file)) continue;
       const fullAcf = path.join(steamappsDir, file);
       try {
-        const raw = fs.readFileSync(fullAcf, 'utf-8');
+        const raw = readLooseTextPrefix(fullAcf);
+        if (raw === null) continue;
         const kv = parseVdfStringPairs(raw);
         const appId = kv['appid'];
         const name = kv['name'];
@@ -1018,7 +1051,13 @@ interface DesktopCandidate {
 }
 
 function isUnderHome(dir: string, home: string): boolean {
-  const resolved = path.resolve(dir);
+  let resolved = path.resolve(dir);
+  try {
+    // A symlinked PATH dir pointing into home is a home dir.
+    resolved = fs.realpathSync(dir);
+  } catch {
+    /* nonexistent: lexical check */
+  }
   return resolved === home || resolved.startsWith(home + path.sep);
 }
 
@@ -1113,8 +1152,9 @@ function collectExecutableCandidates(): {
   const rawPathDirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
     .split(':')
     .filter(Boolean);
-  const systemPathDirs = rawPathDirs.filter((d) => !isUnderHome(d, home));
-  const userPathDirs = rawPathDirs.filter((d) => isUnderHome(d, home));
+  // Relative PATH entries resolve against the cwd: never trusted.
+  const systemPathDirs = rawPathDirs.filter((d) => path.isAbsolute(d) && !isUnderHome(d, home));
+  const userPathDirs = rawPathDirs.filter((d) => path.isAbsolute(d) && isUnderHome(d, home));
   userPathDirs.push(path.join(home, '.local', 'bin'));
 
   for (const [dirs, trust] of [
@@ -1216,7 +1256,11 @@ function collectExecutableCandidates(): {
         } catch {
           continue;
         }
-        const content = fs.readFileSync(filePath, 'utf-8');
+        // Prefix read (not whole-file): the stat cap above is a
+        // precheck, the read itself stays bounded if the file
+        // grows between stat and read.
+        const content = readLooseTextPrefix(filePath, 256 * 1024);
+        if (content === null) continue;
         const nameMatch = /^Name=(.+)$/m.exec(content);
         const execMatch = /^Exec=(.+)$/m.exec(content);
         if (!nameMatch || !execMatch) continue;
@@ -1492,33 +1536,60 @@ function isInsideDir(resolved: string, root: string): boolean {
   return resolved === r || resolved.startsWith(r + path.sep);
 }
 
-function parseCueReferencedFile(cuePath: string, containmentRoot?: string): string | null {
+/**
+ * Realpath containment for cue/m3u references (audit L-6): a symlinked
+ * reference inside the scan root must not pull the sniffer outside
+ * it. Mirrors playlistScan.ts: resolve the real target and require it
+ * inside the real root. Returns the lexical resolved path (so scan
+ * bookkeeping still matches candidate paths) when contained.
+ */
+function containedReference(resolved: string, root: string): string | null {
+  if (!isInsideDir(resolved, root)) return null;
   try {
-    const text = fs.readFileSync(cuePath, 'utf-8');
+    const realRoot = fs.realpathSync(root);
+    const realTarget = fs.realpathSync(resolved);
+    if (!isInsideDir(realTarget, realRoot)) return null;
+  } catch {
+    return null; // missing target or unreadable root
+  }
+  return resolved;
+}
+
+export function parseCueReferencedFile(
+  cuePath: string,
+  containmentRoot?: string
+): string | null {
+  try {
+    const text = readLooseTextPrefix(cuePath);
+    if (text === null) return null;
     const match = /FILE\s+"([^"]+)"/i.exec(text) ?? /FILE\s+(\S+)/i.exec(text);
     if (!match) return null;
     const resolved = path.resolve(path.dirname(cuePath), match[1]);
     // A cue sheet must not pull the sniffer (or a launch) outside the
     // folder being scanned / the picked file's own folder (M8).
     const root = containmentRoot ?? path.dirname(cuePath);
-    if (!isInsideDir(resolved, root)) return null;
-    return fs.existsSync(resolved) ? resolved : null;
+    return containedReference(resolved, root);
   } catch {
     return null;
   }
 }
 
-function parseM3uReferences(m3uPath: string, containmentRoot?: string): string[] {
+/** Bound on references honored from one loose .m3u (prefix already caps bytes). */
+const MAX_M3U_REFERENCES = 4096;
+
+export function parseM3uReferences(m3uPath: string, containmentRoot?: string): string[] {
   try {
-    const text = fs.readFileSync(m3uPath, 'utf-8');
+    const text = readLooseTextPrefix(m3uPath);
+    if (text === null) return [];
     const refs: string[] = [];
     const root = containmentRoot ?? path.dirname(m3uPath);
     for (const line of text.split(/\r?\n/)) {
+      if (refs.length >= MAX_M3U_REFERENCES) break;
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const resolved = path.resolve(path.dirname(m3uPath), trimmed);
-      if (!isInsideDir(resolved, root)) continue;
-      if (fs.existsSync(resolved)) refs.push(resolved);
+      const contained = containedReference(resolved, root);
+      if (contained) refs.push(contained);
     }
     return refs;
   } catch {
@@ -1932,19 +2003,38 @@ function zipEntryBaseName(entryName: string): string {
   return entryName.split('/').pop() ?? entryName;
 }
 
+interface ZipEntryIndex {
+  byPath: Map<string, ZipEntryInfo>;
+  byBase: Map<string, ZipEntryInfo>;
+}
+
+/** Path/basename index so companion lookup is O(1), not a linear
+ * scan per reference (verification re-attack: 11k cue refs x 4096
+ * entries blocked the main thread for seconds). */
+function indexZipEntries(entries: ZipEntryInfo[]): ZipEntryIndex {
+  const byPath = new Map<string, ZipEntryInfo>();
+  const byBase = new Map<string, ZipEntryInfo>();
+  for (const entry of entries) {
+    const lower = entry.name.toLowerCase();
+    if (!byPath.has(lower)) byPath.set(lower, entry);
+    const base = zipEntryBaseName(lower);
+    if (!byBase.has(base)) byBase.set(base, entry);
+  }
+  return { byPath, byBase };
+}
+
 function findZipEntryByReference(
-  entries: ZipEntryInfo[],
+  index: ZipEntryIndex,
   fromEntryName: string,
   reference: string
 ): ZipEntryInfo | null {
   const refNormalized = reference.replace(/\\/g, '/');
   const fromDir = fromEntryName.split('/').slice(0, -1).join('/');
   const joined = fromDir ? `${fromDir}/${refNormalized}` : refNormalized;
-  const byPath = entries.find((e) => e.name.toLowerCase() === joined.toLowerCase());
-  if (byPath) return byPath;
-  const refBase = zipEntryBaseName(refNormalized).toLowerCase();
   return (
-    entries.find((e) => zipEntryBaseName(e.name).toLowerCase() === refBase) ?? null
+    index.byPath.get(joined.toLowerCase()) ??
+    index.byBase.get(zipEntryBaseName(refNormalized).toLowerCase()) ??
+    null
   );
 }
 
@@ -2044,13 +2134,30 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
       !entry.encrypted &&
       (entry.method === 0 || entry.method === 8) &&
       entry.uncompressedSize <= 2 * 1024 * 1024 * 1024 &&
+      // Ratio rule in peek too (second-pass hunt): extraction and
+      // theme packs enforce it, but identification inflates an
+      // 8 MiB prefix per candidate during a plain scan.
+      !zipEntryRatioExceeded(entry) &&
       isSafeZipEntryName(entry.name) &&
       !entry.name.startsWith('__MACOSX/') &&
       !zipEntryBaseName(entry.name).startsWith('.')
   );
-  const romEntries = usable.filter((entry) =>
-    ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
-  );
+  // Alias entries (many central-directory records pointing at one
+  // local header) dedupe to a single sniff, and the sniffed
+  // candidate count is capped: a crafted zip must not turn a
+  // folder scan into thousands of inflate operations.
+  // Dedupe by local-header offset alone: varying the declared
+  // crc/size in alias records must not defeat it (re-attack).
+  const seenOffsets = new Set<number>();
+  const romEntries = usable
+    .filter((entry) => ZIP_ROM_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))
+    .filter((entry) => {
+      if (seenOffsets.has(entry.localHeaderOffset)) return false;
+      seenOffsets.add(entry.localHeaderOffset);
+      return true;
+    })
+    .slice(0, 512);
+  const entryIndex = indexZipEntries(usable);
 
   const consumed = new Set<string>();
   const companionsByEntry = new Map<string, ZipCompanion[]>();
@@ -2059,9 +2166,12 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
     const companions: ZipCompanion[] = [];
     try {
       const text = (await readZipEntryData(zipPath, cue, 256 * 1024)).toString('utf-8');
+      let examined = 0;
       for (const match of text.matchAll(/FILE\s+"([^"]+)"|FILE\s+(\S+)/gi)) {
+        if (companions.length >= 64 || examined >= 256) break;
+        examined += 1;
         const reference = match[1] ?? match[2];
-        const found = findZipEntryByReference(usable, cue.name, reference);
+        const found = findZipEntryByReference(entryIndex, cue.name, reference);
         if (found && found.name !== cue.name) {
           companions.push({ entry: found, relativePath: reference });
           consumed.add(found.name);
@@ -2083,10 +2193,13 @@ async function peekZipRomCandidates(zipPath: string): Promise<ZipPeekResult> {
     const companions: ZipCompanion[] = [];
     try {
       const text = (await readZipEntryData(zipPath, entry, 256 * 1024)).toString('utf-8');
+      let examined = 0;
       for (const line of text.split(/\r?\n/)) {
+        if (companions.length >= 64 || examined >= 1024) break;
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith('#')) continue;
-        const found = findZipEntryByReference(usable, entry.name, trimmed);
+        examined += 1;
+        const found = findZipEntryByReference(entryIndex, entry.name, trimmed);
         if (!found || found.name === entry.name) continue;
         companions.push({ entry: found, relativePath: trimmed });
         consumed.add(found.name);
@@ -2651,17 +2764,41 @@ export async function resolvePickedFile(
 
 const SCAN_DEPTH_CAP = 12;
 const SCAN_FILE_CAP = 5000;
+/** Directory-count cap: a tree of empty dirs must not hang the scan (L-1). */
+export const SCAN_DIR_CAP = 10000;
+/** Wall-clock budget for candidate collection (L-1). */
+export const SCAN_TIME_BUDGET_MS = 30000;
 
-function collectScanCandidates(rootPath: string): {
+export interface ScanCandidateLimits {
+  dirCap?: number;
+  timeBudgetMs?: number;
+  /** Clock override for tests. */
+  now?: () => number;
+}
+
+export function collectScanCandidates(
+  rootPath: string,
+  limits: ScanCandidateLimits = {}
+): {
   files: string[];
   ps3Games: Ps3GameFolder[];
+  /** True when a cap/budget stopped collection before the tree ended. */
+  truncated: boolean;
 } {
+  const dirCap = limits.dirCap ?? SCAN_DIR_CAP;
+  const deadline = (limits.now ?? Date.now)() + (limits.timeBudgetMs ?? SCAN_TIME_BUDGET_MS);
+  const now = limits.now ?? Date.now;
   const candidates: string[] = [];
   const ps3Games: Ps3GameFolder[] = [];
   const visitedDirs = new Set<string>();
   const stack: { dir: string; depth: number }[] = [{ dir: rootPath, depth: 0 }];
+  let truncated = false;
 
   while (stack.length > 0 && candidates.length < SCAN_FILE_CAP) {
+    if (visitedDirs.size >= dirCap || now() >= deadline) {
+      truncated = true;
+      break;
+    }
     const { dir, depth } = stack.pop() as { dir: string; depth: number };
     let real: string;
     try {
@@ -2702,9 +2839,11 @@ function collectScanCandidates(rootPath: string): {
       }
     }
   }
+  if (candidates.length >= SCAN_FILE_CAP && stack.length > 0) truncated = true;
   return {
     files: candidates.sort((a, b) => a.localeCompare(b)),
     ps3Games: ps3Games.sort((a, b) => a.gameDir.localeCompare(b.gameDir)),
+    truncated,
   };
 }
 
@@ -2721,7 +2860,15 @@ export async function scanFolder(
     launchOptions,
     cacheRoot,
   };
-  const { files: candidates, ps3Games } = collectScanCandidates(rootPath);
+  const {
+    files: candidates,
+    ps3Games,
+    truncated: collectTruncated,
+  } = collectScanCandidates(rootPath);
+  let scanTruncated = collectTruncated;
+  // Whole-scan deadline (re-attack): the collect budget alone
+  // left the per-file peek loop unbounded across a folder.
+  const scanDeadline = Date.now() + 90_000;
 
   const consumed = new Set<string>();
   for (const file of candidates) {
@@ -2782,6 +2929,10 @@ export async function scanFolder(
   }
 
   for (const file of candidates) {
+    if (Date.now() > scanDeadline) {
+      scanTruncated = true;
+      break;
+    }
     // One hostile or unreadable file must not abort the whole scan (M5).
     try {
     if (consumed.has(path.resolve(file))) continue;
@@ -2907,6 +3058,7 @@ export async function scanFolder(
     skippedCount,
     pkgSkippedCount,
     zipSkippedCount,
+    scanTruncated,
     systems: SYSTEM_DEFS.map((system) => ({
       systemId: system.id,
       systemName: system.name,
@@ -3115,7 +3267,7 @@ export function resolveSystemProgram(name: string): string | null {
   const home = os.homedir();
   const dirs = (process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin')
     .split(':')
-    .filter((d) => d && !isUnderHome(d, home));
+    .filter((d) => d && path.isAbsolute(d) && !isUnderHome(d, home));
   for (const dir of dirs) {
     const candidate = path.join(dir, name);
     try {

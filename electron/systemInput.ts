@@ -181,6 +181,73 @@ export class DeltaCoalescer {
   }
 }
 
+/* --- Bounded input queue (portal/X11 key injection) --- */
+
+/** Hard cap on queued key/click actions waiting for a backend. */
+export const MAX_PENDING_INPUT_ACTIONS = 256;
+/** Hard cap on queued text characters across all pending actions. */
+export const MAX_PENDING_TEXT_CHARS = 4000;
+
+export type PendingInputAction =
+  | { kind: 'text'; text: string }
+  | { kind: 'keysym'; keysym: number }
+  | { kind: 'click'; button: 'left' | 'right' };
+
+/**
+ * Bounded FIFO for serialized key/click injection. Consecutive
+ * text coalesces into the tail text action (one drain step types
+ * it all); beyond the caps, new input is dropped rather than
+ * queued — a flooded remote cannot grow memory or keep typing
+ * long after the flood stops.
+ */
+export class BoundedInputQueue {
+  private items: PendingInputAction[] = [];
+  private textChars = 0;
+
+  get length(): number {
+    return this.items.length;
+  }
+
+  get pendingTextChars(): number {
+    return this.textChars;
+  }
+
+  /** Queue text, coalescing into a tail text action. False if dropped. */
+  pushText(text: string): boolean {
+    if (!text) return true;
+    const room = MAX_PENDING_TEXT_CHARS - this.textChars;
+    if (room <= 0) return false;
+    const chunk = text.slice(0, room);
+    const tail = this.items[this.items.length - 1];
+    if (tail?.kind === 'text') {
+      tail.text += chunk;
+    } else {
+      if (this.items.length >= MAX_PENDING_INPUT_ACTIONS) return false;
+      this.items.push({ kind: 'text', text: chunk });
+    }
+    this.textChars += chunk.length;
+    return chunk.length === text.length;
+  }
+
+  push(action: PendingInputAction): boolean {
+    if (action.kind === 'text') return this.pushText(action.text);
+    if (this.items.length >= MAX_PENDING_INPUT_ACTIONS) return false;
+    this.items.push(action);
+    return true;
+  }
+
+  shift(): PendingInputAction | undefined {
+    const action = this.items.shift();
+    if (action?.kind === 'text') this.textChars -= action.text.length;
+    return action;
+  }
+
+  clear(): void {
+    this.items.length = 0;
+    this.textChars = 0;
+  }
+}
+
 /* --- Backend implementations --- */
 
 export interface InputBackend {
@@ -516,6 +583,7 @@ class PortalBackend implements InputBackend {
     const handle = this.sessionHandle;
     this.sessionHandle = null;
     this.dead = true;
+    this.inputQueue.clear();
     if (!handle) return;
     // Fire-and-forget: the portal frees the session; a failure here
     // only means the compositor reaps it when our bus name drops.
@@ -553,17 +621,8 @@ class PortalBackend implements InputBackend {
 
   pointerClick(button: 'left' | 'right'): void {
     if (!(this.grantedDevices & DEVICE_POINTER)) return;
-    const code = button === 'left' ? 272 : 273; // BTN_LEFT / BTN_RIGHT
-    // Chained with keys so press/release pairs never interleave.
-    this.actionChain = this.actionChain.then(async () => {
-      if (!this.iface || !this.sessionHandle || this.dead) return;
-      try {
-        await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 1);
-        await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 0);
-      } catch (err) {
-        this.markDead('NotifyPointerButton', err);
-      }
-    });
+    // Queued with keys so press/release pairs never interleave.
+    this.enqueue({ kind: 'click', button });
   }
 
   pointerScroll(dy: number): void {
@@ -579,17 +638,66 @@ class PortalBackend implements InputBackend {
 
   keyText(text: string): void {
     if (!(this.grantedDevices & DEVICE_KEYBOARD)) return;
-    for (const ch of text) this.keySymValue(keysymForChar(ch));
+    // Coalesced into the queue's tail text action and capped:
+    // a text flood types at most MAX_PENDING_TEXT_CHARS, then
+    // drops, instead of chaining hundreds of press/release
+    // pairs per command without bound.
+    if (this.inputQueue.pushText(text)) void this.drainInput();
   }
 
   keySym(sym: string): void {
     if (!(this.grantedDevices & DEVICE_KEYBOARD)) return;
     const value = keysymForName(sym);
     if (value === null) return;
-    this.keySymValue(value);
+    this.enqueue({ kind: 'keysym', keysym: value });
   }
 
-  private actionChain: Promise<void> = Promise.resolve();
+  private inputQueue = new BoundedInputQueue();
+  private draining = false;
+
+  private enqueue(action: PendingInputAction): void {
+    if (this.inputQueue.push(action)) void this.drainInput();
+  }
+
+  /** Serialize press/release pairs so fast input can't interleave. */
+  private async drainInput(): Promise<void> {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      let action: PendingInputAction | undefined;
+      while ((action = this.inputQueue.shift())) {
+        if (!this.iface || !this.sessionHandle || this.dead) {
+          this.inputQueue.clear();
+          break;
+        }
+        try {
+          if (action.kind === 'text') {
+            for (const ch of action.text) {
+              const keysym = keysymForChar(ch);
+              await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 1);
+              await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 0);
+            }
+          } else if (action.kind === 'keysym') {
+            await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, action.keysym, 1);
+            await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, action.keysym, 0);
+          } else {
+            const code = action.button === 'left' ? 272 : 273; // BTN_LEFT / BTN_RIGHT
+            await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 1);
+            await this.iface.NotifyPointerButton(this.sessionHandle, {}, code, 0);
+          }
+        } catch (err) {
+          this.markDead(
+            action.kind === 'click' ? 'NotifyPointerButton' : 'NotifyKeyboardKeysym',
+            err
+          );
+          this.inputQueue.clear();
+          break;
+        }
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
 
   private markDead(label: string, err: unknown): void {
     this.opts.log(
@@ -598,19 +706,6 @@ class PortalBackend implements InputBackend {
     this.dead = true;
     this.sessionHandle = null;
     this.onDead?.();
-  }
-
-  private keySymValue(keysym: number): void {
-    // Serialize press/release pairs so fast text can't interleave.
-    this.actionChain = this.actionChain.then(async () => {
-      if (!this.iface || !this.sessionHandle || this.dead) return;
-      try {
-        await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 1);
-        await this.iface.NotifyKeyboardKeysym(this.sessionHandle, {}, keysym, 0);
-      } catch (err) {
-        this.markDead('NotifyKeyboardKeysym', err);
-      }
-    });
   }
 }
 
@@ -843,15 +938,24 @@ class X11Backend implements InputBackend {
   }
 
   private keyChain: Promise<void> = Promise.resolve();
+  private pendingKeyOps = 0;
+  private pendingTextChars = 0;
 
   private enqueueKeysym(keysym: number): void {
+    // Bounded like the portal queue: beyond the cap, keys drop
+    // instead of chaining without limit.
+    if (this.pendingKeyOps >= MAX_PENDING_INPUT_ACTIONS) return;
+    this.pendingKeyOps += 1;
     // Serialize key operations: pressKeysym awaits the keyboard
     // mapping, so unqueued calls could overtake each other.
     this.keyChain = this.keyChain
       .then(() => this.pressKeysym(keysym))
       .catch((err: unknown) =>
         this.log(`x11 key failed: ${err instanceof Error ? err.message : String(err)}`)
-      );
+      )
+      .finally(() => {
+        this.pendingKeyOps -= 1;
+      });
   }
 
   keyText(text: string): void {
@@ -859,7 +963,24 @@ class X11Backend implements InputBackend {
       this.runXdotool(['type', '--', text]);
       return;
     }
-    for (const ch of text) this.enqueueKeysym(keysymForChar(ch));
+    // One chained step per text run (chars stay ordered), with
+    // the same pending-text cap as the portal queue.
+    const room = MAX_PENDING_TEXT_CHARS - this.pendingTextChars;
+    if (room <= 0 || this.pendingKeyOps >= MAX_PENDING_INPUT_ACTIONS) return;
+    const chunk = text.slice(0, room);
+    this.pendingKeyOps += 1;
+    this.pendingTextChars += chunk.length;
+    this.keyChain = this.keyChain
+      .then(async () => {
+        for (const ch of chunk) await this.pressKeysym(keysymForChar(ch));
+      })
+      .catch((err: unknown) =>
+        this.log(`x11 key failed: ${err instanceof Error ? err.message : String(err)}`)
+      )
+      .finally(() => {
+        this.pendingKeyOps -= 1;
+        this.pendingTextChars -= chunk.length;
+      });
   }
 
   keySym(sym: string): void {
@@ -1036,7 +1157,11 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
   let ensurePromise: Promise<void> | null = null;
   let recoveryTimer: NodeJS.Timeout | null = null;
   let flushTimer: NodeJS.Timeout | null = null;
-  const queuedActions: ((backend: InputBackend) => void)[] = [];
+  // Actions waiting for a backend. Text entries coalesce into a
+  // tail text entry (capped), so typing while the portal consent
+  // is up queues one bounded string, not one closure per command.
+  const queuedActions: { text?: string; run: (backend: InputBackend) => void }[] = [];
+  let queuedTextChars = 0;
 
   function buildBackend(kind: SystemInputBackend): InputBackend | null {
     if (opts.backendFactory) return opts.backendFactory(kind);
@@ -1097,7 +1222,8 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
         log(activeReason);
         flushPointer();
         const actions = queuedActions.splice(0, queuedActions.length);
-        for (const action of actions) action(backend);
+        queuedTextChars = 0;
+        for (const action of actions) action.run(backend);
         return;
       } catch (err) {
         const reason = `${kind}: ${err instanceof Error ? err.message : String(err)}`;
@@ -1120,6 +1246,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
     nextRetryAt = now() + 30_000;
     coalescer.clear();
     queuedActions.length = 0;
+    queuedTextChars = 0;
   }
 
   /**
@@ -1162,6 +1289,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
     consecutiveDeaths = 0;
     coalescer.clear();
     queuedActions.length = 0;
+    queuedTextChars = 0;
     log('system input suspended');
   }
 
@@ -1201,7 +1329,30 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       action(active);
       return;
     }
-    if (queuedActions.length < MAX_QUEUED_ACTIONS) queuedActions.push(action);
+    if (queuedActions.length < MAX_QUEUED_ACTIONS) queuedActions.push({ run: action });
+    void ensureSession();
+  }
+
+  function dispatchText(text: string): void {
+    if (suspended || !text) return;
+    if (active) {
+      active.keyText(text);
+      return;
+    }
+    const room = MAX_PENDING_TEXT_CHARS - queuedTextChars;
+    if (room > 0) {
+      const chunk = text.slice(0, room);
+      const tail = queuedActions[queuedActions.length - 1];
+      if (tail?.text !== undefined) {
+        tail.text += chunk;
+        const merged = tail.text;
+        tail.run = (backend) => backend.keyText(merged);
+        queuedTextChars += chunk.length;
+      } else if (queuedActions.length < MAX_QUEUED_ACTIONS) {
+        queuedActions.push({ text: chunk, run: (backend) => backend.keyText(chunk) });
+        queuedTextChars += chunk.length;
+      }
+    }
     void ensureSession();
   }
 
@@ -1251,8 +1402,7 @@ export function createSystemInput(opts: SystemInputOptions = {}): SystemInput {
       dispatch((backend) => backend.pointerScroll(dy));
     },
     keyText(text: string): void {
-      if (!text) return;
-      dispatch((backend) => backend.keyText(text));
+      dispatchText(text);
     },
     keyBackspace(): void {
       dispatch((backend) => backend.keySym('BackSpace'));

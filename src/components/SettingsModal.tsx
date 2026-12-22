@@ -133,7 +133,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   /* TV theme packs (Display section manager). */
   const [tvThemes, setTvThemes] = useState<TvThemeInfo[]>([]);
   /* Achievement API keys are write-only here: drafts go straight
-     to main's encrypted store; saved keys never come back. */
+     to main's encrypted store; saved keys never come back. When no
+     system keyring exists the fallback is plaintext in the private
+     settings file — say so instead of staying silent (audit B17). */
+  const [encryptionAvailable, setEncryptionAvailable] = useState<boolean | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void window.nassau
+      ?.getEncryptionStatus()
+      .then((res) => {
+        if (!cancelled) setEncryptionAvailable(res?.encryptionAvailable === true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
   const [raKeyDraft, setRaKeyDraft] = useState('');
   const [steamKeyDraft, setSteamKeyDraft] = useState('');
   const saveDetailKey = async (
@@ -230,7 +246,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   const handleClearData = async (
-    kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'browser-cache'
+    kind: 'snapshots' | 'covers' | 'extracted' | 'health' | 'achievements' | 'browser-cache'
   ) => {
     const res = await window.nassau?.clearData(kind);
     if (res?.ok) setClearedKind(kind);
@@ -790,6 +806,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ['covers', 'settings.clearCovers'],
                       ['extracted', 'settings.clearExtracted'],
                       ['health', 'settings.clearHealth'],
+                      ['achievements', 'settings.clearAchievements'],
                       ['browser-cache', 'settings.clearBrowserCache'],
                     ] as const
                   ).map(([kind, labelKey]) => (
@@ -911,6 +928,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="pref-title">{t('settings.detailProviders')}</div>
                       <div className="pref-desc">{t('settings.detailProvidersDesc')}</div>
+                      {encryptionAvailable === false && (
+                        <div className="pref-desc">{t('settings.noKeyringNotice')}</div>
+                      )}
                     </div>
                   </div>
                   <div className="pref-row">
@@ -1305,6 +1325,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : tvRemoteStatus.pairingExpired
                                 ? t('tv.connectExpired')
                                 : t('settings.tvRemotePairDesc')}
+                          </div>
+                          <div className="pref-desc tvremote-warning">
+                            {t('tv.connectWarning')}
                           </div>
                           <div className="tvremote-code" aria-label={t('settings.tvRemoteCodeLabel')}>
                             {tvRemoteStatus.pairingCode}

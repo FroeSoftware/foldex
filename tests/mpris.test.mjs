@@ -54,6 +54,19 @@ check('launched-file match works through encoded suffixes', () => {
   assert.equal(selectMprisTarget([vlc], launch), vlc);
 });
 
+check('suffix-impersonating player URL does not match the launch (B15)', () => {
+  const impostor = player({
+    playbackStatus: 'Playing',
+    url: 'file:///mnt/backup/media/My%20Movie.mkv',
+  });
+  assert.equal(selectMprisTarget([impostor], launch), null);
+  const exactEncoded = player({
+    playbackStatus: 'Playing',
+    url: 'file:///media/My%20Movie.mkv',
+  });
+  assert.equal(selectMprisTarget([exactEncoded], launch), exactEncoded);
+});
+
 check('non-matching Playing player is never a routing target', () => {
   const spotify = player({
     busName: 'org.mpris.MediaPlayer2.spotify',
