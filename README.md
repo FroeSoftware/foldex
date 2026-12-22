@@ -42,7 +42,7 @@ Download the latest release from the [Releases page](https://github.com/FroeSoft
 ### .deb (Ubuntu / Debian)
 
 ```bash
-sudo apt install ./nassau_0.5.4_amd64.deb
+sudo apt install ./nassau_0.5.5_amd64.deb
 ```
 
 Upgrading from the old package name? Install Nassau, launch it once to migrate your profile, then remove the old package: `sudo apt remove foldex`
@@ -50,8 +50,8 @@ Upgrading from the old package name? Install Nassau, launch it once to migrate y
 ### AppImage (any Linux)
 
 ```bash
-chmod +x Nassau-0.5.4.AppImage
-./Nassau-0.5.4.AppImage
+chmod +x Nassau-0.5.5.AppImage
+./Nassau-0.5.5.AppImage
 ```
 
 ## Privacy
