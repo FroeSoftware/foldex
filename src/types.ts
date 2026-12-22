@@ -124,7 +124,7 @@ export type ProgressState = 'not-started' | 'in-progress' | 'completed';
 
 export const PROGRESS_STATES: ProgressState[] = ['not-started', 'in-progress', 'completed'];
 
-/** Cached store metadata for a detail page (Steam store API / seeded retro). */
+/** Cached detail-page metadata (Steam store, Wikipedia, TVMaze, MusicBrainz, or seeded/composed locally). */
 export interface ItemMetadata {
   /** Short 2–3 line summary (3b), already truncated at cache time. */
   summary?: string;
@@ -139,7 +139,7 @@ export interface ItemMetadata {
   /** Clear-logo art: local cached path only (B19). */
   logoUrl?: string;
   /** Where the cache entry came from. */
-  source: 'steam' | 'seeded';
+  source: 'steam' | 'seeded' | 'wikipedia' | 'tvmaze' | 'musicbrainz';
   fetchedAt: number;
 }
 
@@ -282,8 +282,9 @@ export interface DisplaySettings {
    */
   healthCheckMode?: 'off' | 'visible' | 'all';
   /**
-   * Cover-art consent: true once the user agreed that missing covers
-   * may be looked up on Steam/iTunes/Wikipedia. Undefined = not asked.
+   * Online-lookup consent: true once the user agreed that missing
+   * covers and detail descriptions may be looked up on Steam,
+   * iTunes, Wikipedia, TVMaze, and MusicBrainz. Undefined = not asked.
    */
   coverFetchConsent?: boolean;
   /**
@@ -956,7 +957,7 @@ declare global {
       themesSaveCustom: (name: string, tokens: TvThemeTokens) => Promise<ThemeImportResult>;
       /** TV themes: open the installed-themes folder in the file manager. */
       themesOpenFolder: () => Promise<{ ok: boolean; reason?: string }>;
-      /** Detail pages: fetch Steam metadata + ProtonDB for an item (consent-gated in main). */
+      /** Detail pages: fetch metadata for an item — Steam + ProtonDB for Steam items, open sources otherwise (consent-gated in main; channels compose locally). */
       fetchMetadata: (itemId: string) => Promise<{
         ok: boolean;
         reason?: string;

@@ -2689,9 +2689,11 @@ select {
 
 /* TV theme packs: token values arrive as --tv-* custom properties
    set inline on .tv-shell (src/utils/tvTheme.ts). Every rule below
-   falls back to the pre-theme value, so the Default theme renders
-   the original look. Vars are scoped to .tv-shell; the desktop UI
-   never sees them. */
+   falls back to the pre-theme desktop value; the unmodified
+   Default theme omits its color/font/art-aspect vars entirely, so
+   those fallbacks (desktop light/dark, accent, style) are what
+   paint — the v0.5.4 look. Vars are scoped to .tv-shell; the
+   desktop UI never sees them. */
 .tv-shell {
   position: relative;
   z-index: 1;
@@ -4013,13 +4015,13 @@ select {
   width: 14px;
   height: 14px;
   border-radius: 5px;
-  background: var(--tv-muted);
+  background: var(--tv-muted, var(--text-secondary));
   opacity: 0.55;
   flex: none;
 }
 
 .theme-preview-rail-dot.is-active {
-  background: var(--tv-accent);
+  background: var(--tv-accent, var(--accent));
   opacity: 1;
 }
 
@@ -4027,7 +4029,7 @@ select {
   width: 100%;
   height: 6px;
   border-radius: 3px;
-  background: var(--tv-muted);
+  background: var(--tv-muted, var(--text-secondary));
   opacity: 0.4;
 }
 
@@ -4044,7 +4046,7 @@ select {
   width: 45%;
   height: 9px;
   border-radius: 4px;
-  background: var(--tv-text);
+  background: var(--tv-text, var(--text-primary));
   opacity: 0.85;
   flex: none;
 }
@@ -4059,14 +4061,16 @@ select {
 .theme-preview-card {
   flex: 1;
   border-radius: calc(var(--tv-card-radius, 18px) * 0.45);
-  background: var(--tv-card);
+  background: var(--tv-card, var(--bg-card));
   box-shadow: var(--tv-card-shadow, none);
-  border-top: 10px solid color-mix(in srgb, var(--tv-accent) 35%, var(--tv-card));
+  border-top: 10px solid
+    color-mix(in srgb, var(--tv-accent, var(--accent)) 35%, var(--tv-card, var(--bg-card)));
   box-sizing: border-box;
 }
 
 .theme-preview-card.is-focused {
-  outline: var(--tv-focus-width, 4px) solid var(--tv-focus-color, var(--tv-accent));
+  outline: var(--tv-focus-width, 4px) solid
+    var(--tv-focus-color, var(--tv-accent, var(--accent)));
   outline-offset: 2px;
   transform: scale(var(--tv-focus-scale, 1.06));
 }
@@ -4090,6 +4094,34 @@ select {
 
 .theme-pack-message.is-error {
   color: #f87171;
+}
+
+/* Bounded picker: the theme list scrolls inside its own area
+   instead of growing the Settings pane; the Add/Scan/Open-folder
+   actions stay above it, always reachable. */
+.theme-pack-scroll {
+  position: relative;
+  max-height: 440px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.theme-pack-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.theme-pack-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.theme-pack-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .theme-pack-grid {
@@ -4397,7 +4429,7 @@ select {
   border-radius: calc(var(--tv-card-radius, 18px) * 0.45);
   background:
     linear-gradient(90deg, rgba(0, 0, 0, 0.55), transparent 65%),
-    color-mix(in srgb, var(--tv-accent) 42%, var(--tv-card));
+    color-mix(in srgb, var(--tv-accent, var(--accent)) 42%, var(--tv-card, var(--bg-card)));
   box-shadow: var(--tv-card-shadow, none);
 }
 .theme-preview-cards.is-grid {
@@ -4413,7 +4445,8 @@ select {
 .theme-preview-cards.is-list .theme-preview-card {
   flex: 1;
   border-top: 0;
-  border-left: 16px solid color-mix(in srgb, var(--tv-accent) 35%, var(--tv-card));
+  border-left: 16px solid
+    color-mix(in srgb, var(--tv-accent, var(--accent)) 35%, var(--tv-card, var(--bg-card)));
 }
 .theme-preview-cards.is-compact .theme-preview-card {
   flex: 0 0 21%;
@@ -4652,7 +4685,9 @@ select {
 .tv-detail {
   position: relative;
   min-height: 100%;
-  padding: 8px 6px 30px;
+  /* Left padding keeps cover art clear of the rail (couch-test
+     fix: art sat too close to the sidebar). */
+  padding: 8px 34px 30px 44px;
   overflow: hidden;
 }
 .tv-detail-backdrop {
@@ -4721,6 +4756,26 @@ select {
 }
 .tv-detail-cover-empty {
   background: var(--tv-card, var(--bg-card));
+}
+/* Logo-only channel card: same wide frame as the snapshot style,
+   logo centered on a theme-tinted backdrop. */
+.tv-detail-cover-logo {
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(120% 140% at 30% 20%, var(--tv-surface, var(--bg-card)), transparent 70%),
+    linear-gradient(150deg, var(--tv-card, var(--bg-card)), var(--tv-bg, var(--bg-primary)));
+  overflow: hidden;
+}
+.tv-detail-cover-logo img {
+  max-width: 72%;
+  max-height: 72%;
+  object-fit: contain;
+}
+.tv-detail-cover-initial {
+  font-size: 120px;
+  font-weight: 800;
+  color: var(--tv-muted, var(--text-muted));
 }
 .tv-detail-info {
   flex: 1;

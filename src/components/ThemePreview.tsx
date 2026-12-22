@@ -16,7 +16,9 @@ export const ThemePreview: React.FC<{ theme: TvThemeInfo; large?: boolean }> = (
   large,
 }) => {
   const vars = tvThemeCssVars(theme) as React.CSSProperties;
-  const background = tvThemeBackground(theme) ?? theme.tokens.colors.bg;
+  /* Default paints no theme background; its preview follows the
+     desktop scheme like the real TV shell does. */
+  const background = tvThemeBackground(theme) ?? 'var(--bg-app)';
   const t = theme.tokens;
   const iconsRail = t.rail.mode === 'icons';
   const cardsClass = [

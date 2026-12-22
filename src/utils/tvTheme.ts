@@ -41,6 +41,56 @@ const FALLBACK_THEME: TvThemeInfo = {
   tokens: DEFAULT_TV_TOKENS,
 };
 
+/**
+ * True when this is the unmodified built-in Default theme. Default
+ * follows the desktop color scheme (light/dark mode, accent, style
+ * preset, wallpaper stage) exactly as TV mode did before theme
+ * packs (v0.5.4): tvThemeCssVars omits the color, font, and
+ * art-aspect vars for it, so the app.css fallbacks to the desktop
+ * vars (--text-primary, --bg-card, --accent, 420/580 art, inherited
+ * font) are what actually paint. The token values above stay as
+ * the editor/validation base. An editor draft based on Default
+ * keeps id 'default' but changes tokens, so it no longer matches
+ * and paints its literal edited colors; saving it creates a new
+ * theme with its own id.
+ */
+export function tvThemeFollowsDesktop(theme: TvThemeInfo): boolean {
+  if (theme.id !== DEFAULT_TV_THEME_ID || theme.tokens.chroma) return false;
+  const t = theme.tokens;
+  const d = DEFAULT_TV_TOKENS;
+  return (
+    t.colors.bg === d.colors.bg &&
+    t.colors.surface === d.colors.surface &&
+    t.colors.card === d.colors.card &&
+    t.colors.text === d.colors.text &&
+    t.colors.muted === d.colors.muted &&
+    t.colors.accent === d.colors.accent &&
+    t.colors.focus === d.colors.focus &&
+    t.card.radiusPx === d.card.radiusPx &&
+    t.card.gapScale === d.card.gapScale &&
+    t.card.shadow === d.card.shadow &&
+    t.card.artAspect === d.card.artAspect &&
+    t.card.size === d.card.size &&
+    t.type.font === d.type.font &&
+    t.type.scale === d.type.scale &&
+    t.background.kind === d.background.kind &&
+    t.background.color === d.background.color &&
+    t.background.dim === d.background.dim &&
+    !t.background.gradient &&
+    !t.background.imageAsset &&
+    t.rail.mode === d.rail.mode &&
+    t.rail.widthPx === d.rail.widthPx &&
+    t.rail.position === d.rail.position &&
+    t.focus.widthPx === d.focus.widthPx &&
+    t.focus.glow === d.focus.glow &&
+    t.focus.scale === d.focus.scale &&
+    t.home.layout === d.home.layout &&
+    t.section.view === d.section.view &&
+    t.backdrop === d.backdrop &&
+    t.attract === d.attract
+  );
+}
+
 /** Chroma mode for the shell's data-tv-chroma attribute. */
 export function tvChromaMode(theme: TvThemeInfo): 'static' | 'variant' | 'animated' {
   const chroma = theme.tokens.chroma;
@@ -100,22 +150,31 @@ export function tvThemeCssVars(theme: TvThemeInfo): Record<string, string> {
     : chroma?.mode === 'variant'
       ? chromaVariantDef(chroma.variant).accent
       : t.colors.focus;
+  /* Unmodified Default: omit the color/font/art-aspect vars so the
+     desktop scheme paints through the app.css fallbacks (the
+     v0.5.4 look). Geometry vars below match v0.5.4's fixed values
+     and are still emitted. */
+  const followsDesktop = tvThemeFollowsDesktop(theme);
   return {
-    '--tv-bg': t.colors.bg,
-    '--tv-surface': t.colors.surface,
-    '--tv-card': t.colors.card,
-    '--tv-text': t.colors.text,
-    '--tv-muted': t.colors.muted,
-    '--tv-accent': accent,
-    '--tv-focus-color': focusColor,
+    ...(followsDesktop
+      ? {}
+      : {
+          '--tv-bg': t.colors.bg,
+          '--tv-surface': t.colors.surface,
+          '--tv-card': t.colors.card,
+          '--tv-text': t.colors.text,
+          '--tv-muted': t.colors.muted,
+          '--tv-accent': accent,
+          '--tv-focus-color': focusColor,
+          '--tv-card-art-aspect': t.card.artAspect.replace('/', ' / '),
+          '--tv-font': FONT_STACKS[t.type.font],
+        }),
     '--tv-chroma-duration': chromaDuration(chroma?.speed),
     '--tv-card-radius': `${t.card.radiusPx}px`,
     '--tv-card-gap': `${Math.round(22 * t.card.gapScale)}px`,
     '--tv-card-shadow': cardShadow(t),
-    '--tv-card-art-aspect': t.card.artAspect.replace('/', ' / '),
     '--tv-card-width': `${cardWidth.normal}px`,
     '--tv-card-wide-width': `${cardWidth.wide}px`,
-    '--tv-font': FONT_STACKS[t.type.font],
     '--tv-font-scale': String(t.type.scale),
     '--tv-focus-width': `${t.focus.widthPx}px`,
     '--tv-focus-glow': String(t.focus.glow),

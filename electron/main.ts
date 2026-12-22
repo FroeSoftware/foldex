@@ -25,9 +25,12 @@ import {
   steamAppIdForTarget,
 } from './resolvers';
 import {
+  composeChannelMetadata,
+  fetchOpenMetadata,
   fetchProtonDbSummary,
   fetchSteamMetadata,
   setMetadataHostResolver,
+  truncateMetadataSummary,
 } from './metadata';
 import {
   clearAchievementsCache,
@@ -1472,6 +1475,10 @@ function createStreamView(): WebContentsView {
       devTools: !app.isPackaged,
     },
   });
+  // Couch-test fix: the view is visible before preview.html
+  // paints; without this its default white background flashes
+  // over the card on every hover start.
+  view.setBackgroundColor('#000000');
   const wc = view.webContents;
   wc.setUserAgent(GENERIC_USER_AGENT);
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -4667,13 +4674,34 @@ function registerIpcHandlers(): void {
       const state = currentState();
       const item = stateItems(state).find((i) => i.id === itemId);
       if (!item) return { ok: false };
+      const sourceType = typeof item.sourceType === 'string' ? item.sourceType : '';
+      // IPTV channels never hit the network: their summary is
+      // composed from fields already on the item, so no consent
+      // gate applies. Nothing known → no-source, page shows less.
+      if (sourceType === 'channel') {
+        const composed = composeChannelMetadata(item);
+        if (!composed) return { ok: false, reason: 'no-source' };
+        return { ok: true, metadata: { ...composed, fetchedAt: Date.now() } };
+      }
       // Same consent gate as cover lookups: no consent, no network.
       if (!coverAutoFetchAllowed(state?.display as StateRecord | undefined)) {
         return { ok: false, reason: 'consent' };
       }
       const target = typeof item.targetPath === 'string' ? item.targetPath : '';
       const appId = steamAppIdForTarget(target);
-      if (!appId) return { ok: false, reason: 'not-steam' };
+      if (!appId) {
+        // Non-Steam item (manual .exe game, movie, show, music…):
+        // keyless open sources, routed by type in metadata.ts.
+        // Only the item's own title/subtitle from validated state
+        // is looked up — nothing renderer-supplied crosses.
+        const open = await fetchOpenMetadata({
+          title: typeof item.title === 'string' ? item.title : '',
+          subtitle: typeof item.subtitle === 'string' ? item.subtitle : undefined,
+          sourceType,
+        });
+        if (!open) return { ok: false, reason: 'no-source' };
+        return { ok: true, metadata: { ...open, fetchedAt: Date.now() } };
+      }
       const [metadata, protondb] = await Promise.all([
         fetchSteamMetadata(appId),
         fetchProtonDbSummary(appId),
@@ -4685,13 +4713,28 @@ function registerIpcHandlers(): void {
       // is dropped, not passed through as https.
       let localMetadata: Record<string, unknown> | undefined;
       if (metadata) {
-        const { fanartUrl, logoUrl, ...rest } = metadata;
+        const { fanartUrl, logoUrl, summary, ...rest } = metadata;
+        // fetchSteamMetadata already caches art into the cover
+        // cache and returns local paths; pass those through
+        // (registering them for the media allowlist) instead of
+        // re-caching them as remote URLs, which dropped the art.
+        const localizeArt = async (
+          art: string | undefined
+        ): Promise<string | undefined> => {
+          if (!art) return undefined;
+          if (path.isAbsolute(art)) {
+            registerMediaPath(art);
+            return art;
+          }
+          return cacheRemoteArt(art);
+        };
         const [fanart, logo] = await Promise.all([
-          fanartUrl ? cacheRemoteArt(fanartUrl) : Promise.resolve(undefined),
-          logoUrl ? cacheRemoteArt(logoUrl) : Promise.resolve(undefined),
+          localizeArt(fanartUrl),
+          localizeArt(logoUrl),
         ]);
         localMetadata = {
           ...rest,
+          summary: truncateMetadataSummary(summary),
           ...(fanart ? { fanartUrl: fanart } : {}),
           ...(logo ? { logoUrl: logo } : {}),
           source: 'steam' as const,

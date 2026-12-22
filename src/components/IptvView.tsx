@@ -296,6 +296,9 @@ export const IptvView: React.FC<IptvViewProps> = ({
   const previewCapTimerRef = useRef<number | null>(null);
 
   const startPreview = (id: string) => {
+    // Focus + mouseenter both fire for one hover; restarting the
+    // same preview churns the native view (flash loop).
+    if (previewId === id) return;
     if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     previewTimerRef.current = window.setTimeout(() => {
       setPreviewId(id);
@@ -669,7 +672,8 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
     t('iptv.playerConnecting'),
     (ok) => {
       if (channel.streamUrl) onPlaybackResult(channel.streamUrl, ok);
-    }
+    },
+    onHoverEnd
   );
 
   const streamHost = (() => {
@@ -697,9 +701,15 @@ const ChannelCard: React.FC<ChannelCardProps> = ({
       role="button"
       aria-label={`${t('iptv.watchChannel')}: ${channel.title}`}
       onMouseEnter={onHoverStart}
-      onMouseLeave={onHoverEnd}
+      onMouseLeave={(e) => {
+        // relatedTarget null = native preview view stole the
+        // pointer; stopping here loops the white flash.
+        if (e.relatedTarget) onHoverEnd();
+      }}
       onFocus={onHoverStart}
-      onBlur={onHoverEnd}
+      onBlur={(e) => {
+        if (e.relatedTarget) onHoverEnd();
+      }}
       onClick={onOpen}
       onKeyDown={(e) => {
         if (e.key === 'Enter') onOpen();

@@ -177,7 +177,6 @@ export type TvScreen =
   | {
       kind: 'detail';
       itemId?: string;
-      bookmarkId?: string;
       returnTo: Exclude<TvScreen, { kind: 'detail' }>;
       returnFocusId?: string;
     };

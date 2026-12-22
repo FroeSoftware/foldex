@@ -23,10 +23,22 @@ import {
   truncateSummary,
 } from '../src/utils/detail.ts';
 import {
+  cleanLookupTitle,
+  composeChannelMetadata,
+  normalizeLookupTitle,
+  parseMusicBrainzArtists,
+  parseMusicBrainzReleaseGroups,
+  parseMusicTitle,
   parseProtonDbSummary,
   parseSteamAppDetails,
+  parseTvMazeShow,
+  parseWikipediaSummary,
+  rankWikipediaTitles,
+  truncateMetadataSummary,
   validateItemMetadata,
   validateProtonDbInfo,
+  wikipediaSearchTitles,
+  wikipediaTitleSearchTitles,
 } from '../electron/metadataParse.ts';
 import { validateState } from '../electron/stateValidation.ts';
 import {
@@ -774,6 +786,394 @@ check('state validation hex-validates desktop colors', () => {
   });
   assert.equal(hex.display.accentColor, '#8b5cf6');
   assert.equal(hex.trim.customColor, '#38bdf8');
+});
+
+
+/* --- Open-source metadata: title cleanup --- */
+
+check('lookup title cleanup handles exe, scene, and rom names', () => {
+  assert.deepEqual(cleanLookupTitle('EldenRing-Win64-Shipping.exe'), { title: 'Elden Ring' });
+  assert.deepEqual(cleanLookupTitle('eldenring.exe'), { title: 'eldenring' });
+  assert.deepEqual(cleanLookupTitle('Elden Ring-CODEX'), { title: 'Elden Ring' });
+  assert.deepEqual(cleanLookupTitle('Dune.2021.1080p.BluRay.x264-GECKOS'), {
+    title: 'Dune',
+    year: 2021,
+  });
+  assert.deepEqual(cleanLookupTitle('Dune (2021) [1080p]'), { title: 'Dune', year: 2021 });
+  assert.deepEqual(cleanLookupTitle('Chrono Trigger (USA).sfc'), { title: 'Chrono Trigger' });
+  assert.deepEqual(cleanLookupTitle('Spider-Man No Way Home 2021 WEB-DL'), {
+    title: 'Spider-Man No Way Home',
+    year: 2021,
+  });
+  assert.deepEqual(cleanLookupTitle('WALL-E (2008)'), { title: 'WALL-E', year: 2008 });
+  assert.deepEqual(cleanLookupTitle('01 - Paranoid Android.mp3'), { title: 'Paranoid Android' });
+  assert.deepEqual(cleanLookupTitle('The Elder Scrolls V Skyrim Special Edition'), {
+    title: 'The Elder Scrolls V Skyrim',
+  });
+});
+
+check('lookup title cleanup keeps years that are part of the title', () => {
+  assert.deepEqual(cleanLookupTitle('1917'), { title: '1917' });
+  assert.deepEqual(cleanLookupTitle('1917 (2019)'), { title: '1917', year: 2019 });
+  assert.deepEqual(cleanLookupTitle('Blade Runner 2049 (2017) 2160p'), {
+    title: 'Blade Runner 2049',
+    year: 2017,
+  });
+  assert.deepEqual(cleanLookupTitle('Movie 2021 Returns'), { title: 'Movie 2021 Returns' });
+  assert.deepEqual(cleanLookupTitle('12 Angry Men'), { title: '12 Angry Men' });
+});
+
+check('lookup title normalization ignores spacing, articles, diacritics', () => {
+  assert.equal(normalizeLookupTitle('eldenring'), normalizeLookupTitle('Elden Ring'));
+  assert.equal(normalizeLookupTitle('Office'), normalizeLookupTitle('The Office'));
+  assert.equal(normalizeLookupTitle('Amélie'), normalizeLookupTitle('Amelie'));
+  assert.equal(normalizeLookupTitle('Fast & Furious'), normalizeLookupTitle('Fast and Furious'));
+});
+
+/* --- Open-source metadata: Wikipedia matching --- */
+
+check('wikipedia candidate ranking is exact and kind-aware', () => {
+  // Real search order for "Elden Ring video game": the film page
+  // ranks first and must not win for a game item.
+  assert.deepEqual(
+    rankWikipediaTitles(
+      ['Elden Ring (film)', 'Elden Ring', 'Elden Ring Nightreign'],
+      { title: 'Elden Ring' },
+      'video game'
+    ),
+    ['Elden Ring']
+  );
+  assert.deepEqual(
+    rankWikipediaTitles(['Alien (film)', 'Alien'], { title: 'Alien' }, 'film'),
+    ['Alien (film)', 'Alien']
+  );
+  assert.deepEqual(
+    rankWikipediaTitles(
+      ['Chrono Trigger', 'Chrono Trigger (soundtrack)'],
+      { title: 'Chrono Trigger' },
+      'video game'
+    ),
+    ['Chrono Trigger']
+  );
+  assert.deepEqual(
+    rankWikipediaTitles(['Fargo (TV series)', 'Fargo (film)'], { title: 'Fargo' }, 'tv series'),
+    ['Fargo (TV series)']
+  );
+  assert.deepEqual(
+    rankWikipediaTitles(['Animals (Pink Floyd album)', 'Animals'], { title: 'Animals' }, 'album'),
+    ['Animals (Pink Floyd album)', 'Animals']
+  );
+});
+
+check('wikipedia ranking rejects ambiguity and year mismatches', () => {
+  const dune = ['Dune (2021 film)', 'Dune (franchise)', 'Dune (1984 film)'];
+  // No year in the title: two film versions, no confident pick.
+  assert.deepEqual(rankWikipediaTitles(dune, { title: 'Dune' }, 'film'), []);
+  assert.deepEqual(rankWikipediaTitles(dune, { title: 'Dune', year: 2021 }, 'film'), [
+    'Dune (2021 film)',
+  ]);
+  assert.deepEqual(rankWikipediaTitles(dune, { title: 'Dune', year: 1984 }, 'film'), [
+    'Dune (1984 film)',
+  ]);
+  assert.deepEqual(rankWikipediaTitles(dune, { title: 'Dune', year: 2000 }, 'film'), []);
+  assert.deepEqual(rankWikipediaTitles(['Some Other Page'], { title: 'Dune' }, 'film'), []);
+});
+
+check('wikipedia search payload parses to titles', () => {
+  assert.deepEqual(
+    wikipediaSearchTitles({
+      query: { search: [{ title: 'Elden Ring' }, { title: 42 }, null] },
+    }),
+    ['Elden Ring']
+  );
+  assert.deepEqual(wikipediaSearchTitles(null), []);
+  assert.deepEqual(wikipediaSearchTitles({ query: {} }), []);
+});
+
+const ELDEN_WIKI = {
+  type: 'standard',
+  title: 'Elden Ring',
+  description: '2022 video game',
+  extract:
+    'Elden Ring is a 2022 action role-playing game developed by FromSoftware and published by Bandai Namco Entertainment. It was directed by Hidetaka Miyazaki with worldbuilding provided by the fantasy writer George R. R. Martin.',
+};
+
+check('wikipedia title-search payload parses to titles', () => {
+  assert.deepEqual(
+    wikipediaTitleSearchTitles({
+      pages: [{ title: 'Elden Ring' }, { title: 'Elden Ring (film)' }, { nope: 1 }],
+    }),
+    ['Elden Ring', 'Elden Ring (film)']
+  );
+  assert.deepEqual(wikipediaTitleSearchTitles(null), []);
+  // The concatenated exe name ranks the game page, not the film.
+  assert.deepEqual(
+    rankWikipediaTitles(['Elden Ring', 'Elden Ring (film)'], { title: 'eldenring' }, 'video game'),
+    ['Elden Ring']
+  );
+});
+
+check('wikipedia summary parses with year and developer', () => {
+  const meta = parseWikipediaSummary(ELDEN_WIKI, 'video game');
+  assert.ok(meta);
+  assert.equal(meta.source, 'wikipedia');
+  assert.equal(meta.releaseYear, 2022);
+  assert.deepEqual(meta.developers, ['FromSoftware']);
+  assert.ok(meta.summary.startsWith('Elden Ring is a 2022'));
+  assert.ok(meta.summary.length <= 301);
+});
+
+check('wikipedia summary rejects wrong type, disambiguation, wrong year', () => {
+  const novel = {
+    type: 'standard',
+    title: 'Dune',
+    description: '1965 novel by Frank Herbert',
+    extract: 'Dune is a 1965 epic science fiction novel by American author Frank Herbert.',
+  };
+  assert.equal(parseWikipediaSummary(novel, 'film'), null);
+  const film = {
+    type: 'standard',
+    title: 'Dune (2021 film)',
+    description: '2021 film by Denis Villeneuve',
+    extract:
+      'Dune is a 2021 American epic space opera film co-produced and directed by Denis Villeneuve, who co-wrote the screenplay with Jon Spaihts.',
+  };
+  const meta = parseWikipediaSummary(film, 'film', 2021);
+  assert.ok(meta);
+  assert.equal(meta.releaseYear, 2021);
+  assert.deepEqual(meta.developers, ['Denis Villeneuve']);
+  assert.equal(parseWikipediaSummary(film, 'film', 1984), null);
+  assert.equal(
+    parseWikipediaSummary({ type: 'disambiguation', extract: 'Dune may refer to:' }, 'film'),
+    null
+  );
+  assert.equal(parseWikipediaSummary({ type: 'standard' }, 'film'), null);
+  assert.equal(parseWikipediaSummary(null, 'film'), null);
+  const chrono = parseWikipediaSummary(
+    {
+      type: 'standard',
+      title: 'Chrono Trigger',
+      description: '1995 video game',
+      extract:
+        'Chrono Trigger is a 1995 role-playing video game developed and published by Square for the Super Nintendo Entertainment System.',
+    },
+    'video game'
+  );
+  assert.deepEqual(chrono.developers, ['Square']);
+  const album = parseWikipediaSummary(
+    {
+      type: 'standard',
+      title: 'OK Computer',
+      description: '1997 studio album by Radiohead',
+      extract:
+        'OK Computer is the third studio album by the English rock band Radiohead, released on 21 May 1997.',
+    },
+    'album',
+    1997
+  );
+  assert.deepEqual(album.developers, ['Radiohead']);
+  assert.equal(album.releaseYear, 1997);
+});
+
+/* --- Open-source metadata: TVMaze --- */
+
+const BREAKING_BAD_TVMAZE = {
+  id: 169,
+  name: 'Breaking Bad',
+  genres: ['Drama', 'Crime', 'Thriller'],
+  premiered: '2008-01-20',
+  averageRuntime: 60,
+  rating: { average: 9.2 },
+  network: { name: 'AMC' },
+  summary:
+    '<p><b>Breaking Bad</b> follows protagonist Walter White, a chemistry teacher who lives in New Mexico with his wife and teenage son.</p>',
+};
+
+check('tvmaze show parses into detail metadata', () => {
+  const meta = parseTvMazeShow(BREAKING_BAD_TVMAZE, { title: 'Breaking Bad' });
+  assert.ok(meta);
+  assert.equal(meta.source, 'tvmaze');
+  assert.deepEqual(meta.genres, ['Drama', 'Crime', 'Thriller']);
+  assert.deepEqual(meta.developers, ['AMC']);
+  assert.equal(meta.rating, '9.2/10');
+  assert.equal(meta.releaseYear, 2008);
+  assert.equal(meta.runtimeMinutes, 60);
+  assert.ok(!meta.summary.includes('<'));
+  assert.ok(meta.summary.includes('Walter White'));
+});
+
+check('tvmaze rejects fuzzy name and premiere-year mismatches', () => {
+  assert.equal(parseTvMazeShow(BREAKING_BAD_TVMAZE, { title: 'Better Call Saul' }), null);
+  assert.equal(parseTvMazeShow(BREAKING_BAD_TVMAZE, { title: 'Breaking Bad', year: 2020 }), null);
+  assert.ok(parseTvMazeShow(BREAKING_BAD_TVMAZE, { title: 'Breaking Bad', year: 2008 }));
+  assert.equal(parseTvMazeShow(null, { title: 'Breaking Bad' }), null);
+});
+
+/* --- Open-source metadata: MusicBrainz --- */
+
+check('music title splitting handles artist, album, subtitle, track', () => {
+  assert.deepEqual(parseMusicTitle('Radiohead - OK Computer (1997).flac'), {
+    artist: 'Radiohead',
+    album: 'OK Computer',
+    year: 1997,
+    artistFromTitle: true,
+  });
+  assert.deepEqual(parseMusicTitle('OK Computer', 'Radiohead'), {
+    artist: 'Radiohead',
+    album: 'OK Computer',
+    year: undefined,
+    artistFromTitle: false,
+  });
+  assert.deepEqual(parseMusicTitle('Radiohead'), {
+    artist: undefined,
+    album: 'Radiohead',
+    year: undefined,
+    artistFromTitle: false,
+  });
+  assert.equal(parseMusicTitle('01 - Radiohead - Paranoid Android.mp3').artist, 'Radiohead');
+  assert.equal(parseMusicTitle('01 - Radiohead - Paranoid Android.mp3').album, 'Paranoid Android');
+});
+
+const OK_COMPUTER_MB = {
+  'release-groups': [
+    {
+      title: 'OK Computer',
+      score: 100,
+      'primary-type': 'Album',
+      'first-release-date': '1997-05-21',
+      'artist-credit': [{ name: 'Radiohead', artist: { name: 'Radiohead' } }],
+      tags: [
+        { count: 28, name: 'alternative rock' },
+        { count: 15, name: 'art rock' },
+        { count: 14, name: 'rock' },
+        { count: 1, name: 'owned' },
+        { count: 2, name: '1997' },
+      ],
+    },
+  ],
+};
+
+check('musicbrainz release group parses artist, year, top genres', () => {
+  const meta = parseMusicBrainzReleaseGroups(OK_COMPUTER_MB, {
+    artist: 'Radiohead',
+    album: 'OK Computer',
+    artistFromTitle: true,
+  });
+  assert.ok(meta);
+  assert.equal(meta.source, 'musicbrainz');
+  assert.deepEqual(meta.developers, ['Radiohead']);
+  assert.equal(meta.releaseYear, 1997);
+  assert.deepEqual(meta.genres, ['Alternative Rock', 'Art Rock', 'Rock']);
+});
+
+check('musicbrainz release group rejects wrong artist and ambiguity', () => {
+  assert.equal(
+    parseMusicBrainzReleaseGroups(OK_COMPUTER_MB, {
+      artist: 'Muse',
+      album: 'OK Computer',
+      artistFromTitle: true,
+    }),
+    null
+  );
+  const ambiguous = {
+    'release-groups': [
+      {
+        title: 'Greatest Hits',
+        score: 100,
+        'primary-type': 'Album',
+        'artist-credit': [{ name: 'Queen' }],
+      },
+      {
+        title: 'Greatest Hits',
+        score: 100,
+        'primary-type': 'Album',
+        'artist-credit': [{ name: 'ABBA' }],
+      },
+    ],
+  };
+  assert.equal(
+    parseMusicBrainzReleaseGroups(ambiguous, { album: 'Greatest Hits', artistFromTitle: false }),
+    null
+  );
+  assert.ok(
+    parseMusicBrainzReleaseGroups(ambiguous, {
+      artist: 'Queen',
+      album: 'Greatest Hits',
+      artistFromTitle: true,
+    })
+  );
+  assert.equal(parseMusicBrainzReleaseGroups(null, { album: 'X', artistFromTitle: false }), null);
+});
+
+check('musicbrainz artist parses and rejects same-name ambiguity', () => {
+  const payload = {
+    artists: [
+      {
+        name: 'Radiohead',
+        score: 100,
+        type: 'Group',
+        area: { name: 'United Kingdom' },
+        'life-span': { begin: '1991' },
+        tags: [{ count: 40, name: 'alternative rock' }],
+      },
+    ],
+  };
+  const meta = parseMusicBrainzArtists(payload, 'Radiohead');
+  assert.ok(meta);
+  assert.equal(meta.source, 'musicbrainz');
+  assert.equal(meta.country, 'United Kingdom');
+  assert.equal(meta.beginYear, 1991);
+  assert.deepEqual(meta.genres, ['Alternative Rock']);
+  const ambiguous = {
+    artists: [
+      { name: 'Nirvana', score: 100, type: 'Group' },
+      { name: 'Nirvana', score: 100, type: 'Group' },
+    ],
+  };
+  assert.equal(parseMusicBrainzArtists(ambiguous, 'Nirvana'), null);
+  assert.equal(parseMusicBrainzArtists(payload, 'Muse'), null);
+});
+
+/* --- Open-source metadata: channels + cache validation --- */
+
+check('channel metadata composes locally from known fields', () => {
+  const meta = composeChannelMetadata({
+    category: 'News',
+    countryName: 'United States',
+    languages: ['en'],
+  });
+  assert.ok(meta);
+  assert.equal(meta.source, 'seeded');
+  assert.equal(meta.summary, 'News • United States • en');
+  assert.deepEqual(meta.genres, ['News']);
+  assert.equal(composeChannelMetadata({ subtitle: 'US • News' }).summary, 'US • News');
+  assert.equal(
+    composeChannelMetadata({ subtitle: 'News', category: 'News', countryCode: 'US' }).summary,
+    'News • US'
+  );
+  assert.equal(composeChannelMetadata({}), null);
+  assert.equal(composeChannelMetadata({ subtitle: '  ' }), null);
+});
+
+check('metadata cache validation keeps new sources, drops unknown', () => {
+  for (const source of ['steam', 'seeded', 'wikipedia', 'tvmaze', 'musicbrainz']) {
+    assert.equal(validateItemMetadata({ source, fetchedAt: 1 }).source, source);
+  }
+  assert.equal(validateItemMetadata({ source: 'evil', fetchedAt: 1 }).source, 'steam');
+  assert.equal(
+    validateItemMetadata({ source: 'wikipedia', releaseYear: 1942, fetchedAt: 1 }).releaseYear,
+    1942
+  );
+});
+
+check('metadata summary truncation caps at cache budget', () => {
+  const long = 'word '.repeat(120).trim();
+  const out = truncateMetadataSummary(long);
+  assert.ok(out.length <= 301);
+  assert.ok(out.endsWith('…'));
+  assert.equal(truncateMetadataSummary('short'), 'short');
+  assert.equal(truncateMetadataSummary(''), undefined);
+  assert.equal(truncateMetadataSummary(undefined), undefined);
 });
 
 console.log(`\n${passed} detail checks passed`);

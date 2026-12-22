@@ -18,6 +18,7 @@ import {
   MAX_THEME_SCAN_PACKS,
   MAX_THEMES_TOTAL_BYTES,
   parseThemePack,
+  REMOVED_BUILTIN_THEME_IDS,
   removeTheme,
   resolveTheme,
   saveCustomTheme,
@@ -38,6 +39,13 @@ import {
 } from '../src/utils/tvColor.ts';
 import { tvBackAction } from '../src/utils/tvFocus.ts';
 import { validateState } from '../electron/stateValidation.ts';
+import {
+  DEFAULT_TV_TOKENS,
+  resolveTvTheme,
+  tvThemeBackground,
+  tvThemeCssVars,
+  tvThemeFollowsDesktop,
+} from '../src/utils/tvTheme.ts';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -304,40 +312,100 @@ await check('image background without safe imageAsset rejects the pack', () => {
 
 /* --- built-ins + fallback --- */
 
-await check('built-in themes include the round-1 and round-2 packs', () => {
+await check('built-in themes are exactly the four kept packs', () => {
   const ids = BUILTIN_THEMES.map((t) => t.id);
-  assert.deepEqual(ids, [
-    'default',
+  assert.deepEqual(ids, ['default', 'top-deck', 'consolized', 'dense-grid']);
+  assert.deepEqual(REMOVED_BUILTIN_THEME_IDS, [
     'retro-arcade',
     'cinema',
     'paper-light',
-    'top-deck',
-    'consolized',
     'hero-cinema',
-    'dense-grid',
     'tile-lobby',
     'arcade-wheel',
     'showcase',
   ]);
-  const retro = BUILTIN_THEMES.find((t) => t.id === 'retro-arcade');
-  assert.equal(retro.tokens.colors.accent, '#ff2ea6');
-  assert.equal(retro.tokens.focus.glow, 1);
-  const cinema = BUILTIN_THEMES.find((t) => t.id === 'cinema');
-  assert.equal(cinema.tokens.type.font, 'serif');
+  for (const id of REMOVED_BUILTIN_THEME_IDS) {
+    assert.equal(BUILTIN_THEMES.some((t) => t.id === id), false, id);
+  }
 });
 
-await check('paper-light uses the icons rail (Tier 2 demo)', () => {
-  const paper = BUILTIN_THEMES.find((t) => t.id === 'paper-light');
-  assert.equal(paper.tokens.rail.mode, 'icons');
-  assert.equal(paper.tokens.rail.widthPx, 92);
-  assert.equal(paper.tokens.colors.bg, '#f4f1ea');
+await check('dense-grid keeps its layout with consolized colors', () => {
+  const dense = BUILTIN_THEMES.find((t) => t.id === 'dense-grid');
+  const consolized = BUILTIN_THEMES.find((t) => t.id === 'consolized');
+  assert.deepEqual(dense.tokens.colors, consolized.tokens.colors);
+  assert.deepEqual(dense.tokens.background, consolized.tokens.background);
+  // Layout/flow stays Dense Grid's own.
+  assert.equal(dense.tokens.home.layout, 'grid');
+  assert.equal(dense.tokens.section.view, 'list');
+  assert.equal(dense.tokens.card.size, 'compact');
+  assert.equal(dense.tokens.rail.mode, 'icons');
+  assert.equal(dense.tokens.rail.widthPx, 92);
+  assert.equal(dense.tokens.backdrop, 'none');
+});
+
+await check('removed built-in ids stay reserved for imports and editor saves', () => {
+  for (const id of REMOVED_BUILTIN_THEME_IDS) {
+    assert.equal(validateThemeManifest(validManifest({ id })).ok, false, id);
+  }
+  // An editor fork named like a removed built-in gets a suffixed id.
+  assert.equal(dedupeThemeId(tmp, 'cinema'), 'cinema-2');
 });
 
 await check('unknown theme id resolves to Default tokens', () => {
   assert.equal(resolveTheme(BUILTIN_THEMES, 'no-such-theme').id, 'default');
   assert.equal(resolveTheme(BUILTIN_THEMES, undefined).id, 'default');
   assert.equal(resolveTheme([], 'retro-arcade').id, 'default');
-  assert.equal(resolveTheme(BUILTIN_THEMES, 'cinema').id, 'cinema');
+  assert.equal(resolveTheme(BUILTIN_THEMES, 'consolized').id, 'consolized');
+});
+
+await check('removed built-in id resolves to Default in main and renderer', () => {
+  for (const id of REMOVED_BUILTIN_THEME_IDS) {
+    assert.equal(resolveTheme(BUILTIN_THEMES, id).id, 'default', id);
+    assert.equal(resolveTvTheme(BUILTIN_THEMES, id).id, 'default', id);
+  }
+});
+
+await check('Default follows the desktop scheme (v0.5.4 look)', () => {
+  const def = BUILTIN_THEMES.find((t) => t.id === 'default');
+  assert.equal(tvThemeFollowsDesktop(def), true);
+  const vars = tvThemeCssVars(def);
+  // Color/font/art-aspect vars omitted: app.css fallbacks to the
+  // desktop vars (light/dark, accent, 420/580 art, inherited font)
+  // are what paint, as before theme packs.
+  for (const key of [
+    '--tv-bg', '--tv-surface', '--tv-card', '--tv-text', '--tv-muted',
+    '--tv-accent', '--tv-focus-color', '--tv-font', '--tv-card-art-aspect',
+  ]) {
+    assert.equal(key in vars, false, key);
+  }
+  // Geometry still matches v0.5.4's fixed values.
+  assert.equal(vars['--tv-card-radius'], '18px');
+  assert.equal(vars['--tv-card-gap'], '22px');
+  assert.equal(vars['--tv-card-width'], '232px');
+  assert.equal(vars['--tv-card-wide-width'], '308px');
+  assert.equal(vars['--tv-rail-width'], '196px');
+  assert.equal(vars['--tv-focus-width'], '4px');
+  assert.equal(vars['--tv-focus-glow'], '0.32');
+  assert.equal(vars['--tv-focus-scale'], '1.06');
+  assert.equal(vars['--tv-font-scale'], '1');
+  assert.equal(tvThemeBackground(def), undefined);
+  // Renderer fallback tokens are the same Default.
+  assert.deepEqual(DEFAULT_TV_TOKENS, def.tokens);
+  // An editor draft based on Default (same id, edited tokens)
+  // paints its literal colors instead.
+  const draft = {
+    ...def,
+    tokens: {
+      ...def.tokens,
+      colors: { ...def.tokens.colors, accent: '#ff0000' },
+    },
+  };
+  assert.equal(tvThemeFollowsDesktop(draft), false);
+  assert.equal(tvThemeCssVars(draft)['--tv-accent'], '#ff0000');
+  // Other built-ins always paint literal token colors.
+  const consolized = BUILTIN_THEMES.find((t) => t.id === 'consolized');
+  assert.equal(tvThemeFollowsDesktop(consolized), false);
+  assert.equal(tvThemeCssVars(consolized)['--tv-bg'], '#0d1117');
 });
 
 await check('image sniffing accepts JPEG/PNG/WebP magic only', () => {
@@ -696,12 +764,22 @@ await check('symlinked stored image/manifest are never read (L-6)', async () => 
 
 await check('state validation keeps pattern-valid tvThemeId, drops others', () => {
   const base = { tabs: [{ id: 't1', name: 'Games', kind: 'library' }], items: [] };
-  const kept = validateState({ ...base, display: { tvThemeId: 'retro-arcade' } });
-  assert.equal(kept.display.tvThemeId, 'retro-arcade');
+  const kept = validateState({ ...base, display: { tvThemeId: 'my-custom-theme' } });
+  assert.equal(kept.display.tvThemeId, 'my-custom-theme');
+  const keptBuiltin = validateState({ ...base, display: { tvThemeId: 'consolized' } });
+  assert.equal(keptBuiltin.display.tvThemeId, 'consolized');
   const dropped = validateState({ ...base, display: { tvThemeId: 'Bad Id!!' } });
   assert.equal(dropped.display.tvThemeId, undefined);
   const traversal = validateState({ ...base, display: { tvThemeId: '../etc' } });
   assert.equal(traversal.display.tvThemeId, undefined);
+});
+
+await check('state validation migrates removed built-in tvThemeId to Default', () => {
+  const base = { tabs: [{ id: 't1', name: 'Games', kind: 'library' }], items: [] };
+  for (const id of REMOVED_BUILTIN_THEME_IDS) {
+    const migrated = validateState({ ...base, display: { tvThemeId: id } });
+    assert.equal(migrated.display.tvThemeId, 'default', id);
+  }
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });
@@ -751,30 +829,37 @@ await check('unknown layout enum values reject the pack', () => {
   }
 });
 
-await check('round-2 built-ins carry their demonstration layouts', () => {
+await check('kept built-ins carry their layouts', () => {
   const topDeck = BUILTIN_THEMES.find((t) => t.id === 'top-deck');
   assert.equal(topDeck.tokens.rail.position, 'top');
   assert.equal(topDeck.tokens.home.layout, 'rows');
   assert.equal(topDeck.tokens.card.size, 'standard');
-  const hero = BUILTIN_THEMES.find((t) => t.id === 'hero-cinema');
-  assert.equal(hero.tokens.home.layout, 'hero');
-  assert.equal(hero.tokens.backdrop, 'focused');
-  assert.equal(hero.tokens.card.size, 'large');
+  const consolized = BUILTIN_THEMES.find((t) => t.id === 'consolized');
+  assert.equal(consolized.tokens.rail.position, 'top');
+  assert.equal(consolized.tokens.home.layout, 'rows');
+  assert.equal(consolized.tokens.backdrop, 'focused');
   const dense = BUILTIN_THEMES.find((t) => t.id === 'dense-grid');
   assert.equal(dense.tokens.home.layout, 'grid');
   assert.equal(dense.tokens.card.size, 'compact');
   assert.equal(dense.tokens.section.view, 'list');
-  const tiles = BUILTIN_THEMES.find((t) => t.id === 'tile-lobby');
-  assert.equal(tiles.tokens.home.layout, 'tiles');
-  const wheel = BUILTIN_THEMES.find((t) => t.id === 'arcade-wheel');
-  assert.equal(wheel.tokens.home.layout, 'wheel');
-  assert.equal(wheel.tokens.rail.position, 'top');
-  const showcase = BUILTIN_THEMES.find((t) => t.id === 'showcase');
-  assert.equal(showcase.tokens.attract, 'showcase');
 });
 
-await check('round-1 built-ins keep the round-1 layout', () => {
-  for (const id of ['default', 'retro-arcade', 'cinema', 'paper-light']) {
+await check('imported packs may still use hero/tiles/wheel/attract layouts', () => {
+  // Those layouts lost their built-ins but stay valid pack values,
+  // so user packs and editor forks using them keep working.
+  for (const layout of ['hero', 'tiles', 'wheel']) {
+    const manifest = validManifest();
+    manifest.tokens.home = { layout };
+    manifest.tokens.attract = 'showcase';
+    const res = validateThemeManifest(manifest);
+    assert.equal(res.ok, true, `${layout}: ${res.reason ?? ''}`);
+    assert.equal(res.theme.tokens.home.layout, layout);
+    assert.equal(res.theme.tokens.attract, 'showcase');
+  }
+});
+
+await check('Default keeps the round-1 layout', () => {
+  for (const id of ['default']) {
     const theme = BUILTIN_THEMES.find((t) => t.id === id);
     assert.equal(theme.tokens.rail.position, 'left', id);
     assert.equal(theme.tokens.home.layout, 'rows', id);
