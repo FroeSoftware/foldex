@@ -91,7 +91,7 @@ function embeddedIpv4(hextets: number[], at: number): number[] {
 }
 
 function isPrivateIpv4(octets: number[]): boolean {
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   if (a === 0) return true;
   if (a === 10) return true;
   if (a === 127) return true;
@@ -105,6 +105,10 @@ function isPrivateIpv4(octets: number[]): boolean {
   if (a >= 240) return true;
   if (a === 198 && b === 51) return true;
   if (a === 203 && b === 0) return true;
+  if (a >= 224 && a <= 239) return true; // multicast
+  if (a === 192 && b === 31 && c === 196) return true; // AS112
+  if (a === 192 && b === 175 && c === 48) return true; // direct delegation AS112
+  if (a === 198 && b === 97 && c === 38) return true; // special-purpose
   return false;
 }
 
@@ -125,6 +129,12 @@ function isPrivateIpv6(host: string): boolean {
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
     return isPrivateIpv4(embeddedIpv4(h, 6)); // ::ffff:0:0/96 mapped
   }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateIpv4(embeddedIpv4(h, 6)); // ::ffff:0:0:0/96 IPv4-translated (SIIT)
+  }
+  if (h[0] === 0x2001 && h[1] === 0x0002) return true; // 2001:2::/48 benchmarking
+  if (h[0] === 0x5f00) return true; // 5f00::/16 SRv6 SIDs
+  if ((h[0] & 0xfff0) === 0x3ff0) return true; // 3fff::/20 documentation
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
     return isPrivateIpv4(embeddedIpv4(h, 6)); // ::/96 compatible (incl. :: and ::1)
   }

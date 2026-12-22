@@ -54,10 +54,16 @@ export const EXECUTABLE_DOWNLOAD_EXTENSIONS = new Set([
   '.bat', '.cmd', '.com', '.scr', '.jar', '.run', '.bin', '.elf',
   '.so', '.deb', '.rpm', '.pkg', '.dmg', '.ps1', '.vbs', '.js',
   '.mjs', '.py', '.pl', '.rb', '.php',
+  // Second-pass additions: active content and installers that
+  // execute or install on open.
+  '.html', '.htm', '.svg', '.flatpak', '.snap', '.apk', '.iso',
+  '.url', '.hta', '.wsf', '.xpi', '.crx', '.gadget', '.workflow',
 ]);
 
 export function isExecutableDownload(filename: unknown): boolean {
-  const safe = sanitizeDownloadFilename(filename);
+  // Trailing dots/spaces are stripped by some filesystems/tools,
+  // so `setup.sh.` must classify as `.sh` (second-pass hunt).
+  const safe = sanitizeDownloadFilename(filename).replace(/[. ]+$/, '');
   return EXECUTABLE_DOWNLOAD_EXTENSIONS.has(extensionOf(safe).toLowerCase());
 }
 

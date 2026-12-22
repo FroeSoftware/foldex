@@ -100,7 +100,7 @@ function embeddedIpv4(hextets: number[], at: number): number[] {
 }
 
 function isPrivateIpv4(octets: number[]): boolean {
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   if (a === 0) return true; // "this network" / unspecified
   if (a === 10) return true; // private
   if (a === 127) return true; // loopback
@@ -114,6 +114,10 @@ function isPrivateIpv4(octets: number[]): boolean {
   if (a >= 240) return true; // reserved / broadcast
   if (a === 198 && b === 51) return true; // TEST-NET-2
   if (a === 203 && b === 0) return true; // TEST-NET-3
+  if (a >= 224 && a <= 239) return true; // multicast
+  if (a === 192 && b === 31 && c === 196) return true; // AS112
+  if (a === 192 && b === 175 && c === 48) return true; // direct delegation AS112
+  if (a === 198 && b === 97 && c === 38) return true; // 198.97.38.0/24 special-purpose
   return false;
 }
 
@@ -134,6 +138,12 @@ function isPrivateIpv6(host: string): boolean {
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
     return isPrivateIpv4(embeddedIpv4(h, 6)); // ::ffff:0:0/96 mapped
   }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateIpv4(embeddedIpv4(h, 6)); // ::ffff:0:0:0/96 IPv4-translated (SIIT)
+  }
+  if (h[0] === 0x2001 && h[1] === 0x0002) return true; // 2001:2::/48 benchmarking
+  if (h[0] === 0x5f00) return true; // 5f00::/16 SRv6 SIDs
+  if ((h[0] & 0xfff0) === 0x3ff0) return true; // 3fff::/20 documentation
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
     return isPrivateIpv4(embeddedIpv4(h, 6)); // ::/96 compatible (incl. :: and ::1)
   }
@@ -511,7 +521,7 @@ export type HostResolver = (hostname: string) => Promise<string[]>;
  * Literal URL hosts keep the strict check.
  */
 function isLanIpv4(octets: number[]): boolean {
-  const [a, b] = octets;
+  const [a, b, c] = octets;
   if (a === 10 || a === 127 || a === 0) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
@@ -536,6 +546,9 @@ export function isLanOrLoopbackAddress(rawAddr: string): boolean {
     // the hex canonical spellings a resolver may return (::ffff:7f00:1).
     if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && (h[5] === 0xffff || h[5] === 0)) {
       return isLanIpv4(embeddedIpv4(h, 6));
+    }
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return isLanIpv4(embeddedIpv4(h, 6)); // IPv4-translated (SIIT)
     }
     if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
       return isLanIpv4(embeddedIpv4(h, 6));
@@ -666,12 +679,26 @@ export function createPinnedFetch(
               headers.set(key, value);
             }
           }
-          resolve(
-            new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, {
-              status: res.statusCode ?? 502,
-              headers,
-            })
-          );
+          const status = res.statusCode ?? 502;
+          // Null-body statuses must not carry a stream: the
+          // Response constructor throws, and inside this callback
+          // that throw would crash the main process (second-pass
+          // hunt: a pinned-fetch target answering 204/304 was a
+          // remote app crash).
+          const nullBody = status === 204 || status === 205 || status === 304;
+          if (nullBody) res.resume();
+          try {
+            resolve(
+              new Response(
+                nullBody
+                  ? null
+                  : (Readable.toWeb(res) as ReadableStream<Uint8Array>),
+                { status, headers }
+              )
+            );
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error('Bad response'));
+          }
         }
       );
       req.on('error', reject);
@@ -694,9 +721,12 @@ export function createPinnedFetch(
  * (private/resolved-private hosts) never fall back — they are the
  * security decision. Pure transport failures (proxy-only networks
  * where Node's direct connection cannot work, resolver outages) fall
- * back to the supplied fetch (Electron net.fetch), whose hops the
- * redirect wrapper still validates; the residual TOCTOU then matches
- * the pre-pinning posture instead of breaking fetches outright.
+ * back to the supplied fetch (Electron net.fetch) — https only.
+ * Over plain http the fallback's re-resolution is a deterministic
+ * rebinding path (public answers that RST force the fallback, whose
+ * fresh lookup can return a LAN address; second-pass hunt), while
+ * https fallback still requires a valid certificate for the
+ * hostname, which a LAN impostor cannot present.
  */
 export function createPinnedFetchWithFallback(
   resolveHost: HostResolver,
@@ -710,6 +740,7 @@ export function createPinnedFetchWithFallback(
       const message = error instanceof Error ? error.message : '';
       if (/private or local/.test(message)) throw error;
       if (init?.signal?.aborted) throw error;
+      if (!url.toLowerCase().startsWith('https://')) throw error;
       return fallback(url, init);
     }
   };

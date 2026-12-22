@@ -8,6 +8,7 @@ import * as zlib from 'node:zlib';
 import {
   cleanDisplayText,
   createPinnedFetch,
+  createPinnedFetchWithFallback,
   fetchWithRedirectValidation,
   formatArgvForDialog,
   hasJpegMagic,
@@ -194,6 +195,21 @@ await check('IPv6 embeddings classify by embedded IPv4 in every spelling (B1)', 
   assert.equal(isLanOrLoopbackAddress('2606:4700:4700::1111'), false);
   assert.equal(isLanOrLoopbackAddress('198.18.0.1'), false); // fake-IP proxy range stays allowed
   assert.equal(isLanOrLoopbackAddress('100.64.0.1'), false); // CGNAT stays allowed
+});
+
+await check('classifier covers translated/multicast/special ranges (second-pass)', () => {
+  for (const host of [
+    '::ffff:0:7f00:1', // IPv4-translated 127.0.0.1 (SIIT)
+    '::ffff:0:127.0.0.1',
+    '224.0.0.1', '239.255.255.250', // multicast
+    '192.31.196.1', '192.175.48.1', '198.97.38.1',
+    '2001:2::1', '5f00::1', '3fff::1',
+  ]) {
+    assert.equal(isPrivateOrLocalHost(host), true, host);
+  }
+  assert.equal(isPrivateOrLocalHost('::ffff:0:808:808'), false); // translated 8.8.8.8
+  assert.equal(isLanOrLoopbackAddress('::ffff:0:7f00:1'), true);
+  assert.equal(urlHostIsPrivateOrLocal('http://[::ffff:0:127.0.0.1]/admin'), true);
 });
 
 await check('logo URL validation rejects dangerous schemes', () => {
@@ -997,6 +1013,34 @@ await check('pinned fetch connects to the validated address only (B2)', async ()
       () => strict(`http://[::ffff:7f00:1]:${port}/x`),
       /private or local/
     );
+  } finally {
+    server.close();
+  }
+});
+
+await check('pinned fetch survives null-body statuses; http never falls back (second-pass)', async () => {
+  const http = await import('node:http');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/204') { res.writeHead(204); res.end(); return; }
+    if (req.url === '/304') { res.writeHead(304); res.end(); return; }
+    res.writeHead(200); res.end('ok');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const permissive = createPinnedFetch(async () => ['127.0.0.1'], () => false);
+    assert.equal((await permissive(`http://pinned.example:${port}/204`)).status, 204);
+    assert.equal((await permissive(`http://pinned.example:${port}/304`)).status, 304);
+    // Transport failure over http must not reach the fallback fetch
+    // (deterministic rebinding path); https may fall back.
+    let fallbackCalls = 0;
+    const failing = createPinnedFetchWithFallback(
+      async () => ['93.184.216.34'],
+      async () => { fallbackCalls += 1; return new Response('fallback'); }
+    );
+    // Closed port on a public literal: pinned connect refuses.
+    await assert.rejects(() => failing('http://93.184.216.34:1/x'));
+    assert.equal(fallbackCalls, 0);
   } finally {
     server.close();
   }

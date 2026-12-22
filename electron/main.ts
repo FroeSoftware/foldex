@@ -54,6 +54,7 @@ import {
 import {
   coverAutoFetchAllowed,
   fetchWebCover,
+  imageWithinDimensionCap,
   sniffImageType,
   webCoverExtension,
   webCoverNeedsFetch,
@@ -85,6 +86,7 @@ import {
   MAX_TEXT_RESPONSE_BYTES,
   MEDIA_RESPONSE_HEADERS,
   parseHttpUrl,
+  readFilePrefixSync,
   readFileWithinCapSync,
   readTextFileWithinCapSync,
   readTextWithCap,
@@ -492,7 +494,13 @@ const userStreamOrigins = new Set<string>();
 
 function registerUserStreamHost(rawUrl: unknown): void {
   const parsed = parseHttpUrl(rawUrl);
-  if (parsed) userStreamOrigins.add(parsed.origin);
+  // Exemption is for literal-private/LAN origins only (second-pass
+  // hunt): registering a public hostname would exempt it from the
+  // session guard's DNS-rebinding check, and provenance never
+  // prompts for public hostnames.
+  if (parsed && urlHostIsPrivateOrLocal(rawUrl as string)) {
+    userStreamOrigins.add(parsed.origin);
+  }
 }
 
 const dnsVerdictCache = new Map<string, { at: number; resolvesPrivate: boolean }>();
@@ -1261,11 +1269,15 @@ function hardenWebSession(partition: string): void {
       };
       let approved = false;
       try {
-        const result =
-          mainWindow && !mainWindow.isDestroyed()
-            ? await dialog.showMessageBox(mainWindow, options)
-            : await dialog.showMessageBox(options);
-        approved = result.response === 0;
+        // Through the dialog mutex: a site must not stack download
+        // dialogs or race a provenance/trust dialog (second-pass).
+        approved = await withDialogLock(async () => {
+          const result =
+            mainWindow && !mainWindow.isDestroyed()
+              ? await dialog.showMessageBox(mainWindow, options)
+              : await dialog.showMessageBox(options);
+          return result.response === 0;
+        });
       } catch {
         approved = false;
       }
@@ -1403,6 +1415,7 @@ let previewBounds: Electron.Rectangle = { x: 0, y: 0, width: 0, height: 0 };
 let previewOverlayHidden = false;
 let captureJob: StreamViewJob | null = null;
 let captureChain: Promise<unknown> = Promise.resolve();
+let capturePending = 0;
 
 function destroyStreamJob(
   job: StreamViewJob,
@@ -1518,6 +1531,10 @@ async function startPreview(
 function captureSnapshotIsolated(
   channelId: unknown
 ): Promise<{ status: string; dataUrl?: string }> {
+  // Bounded queue (second-pass hunt): each capture can hold the
+  // chain for 16 s, so an unbounded queue is a renderer DoS lever.
+  if (capturePending >= 8) return Promise.resolve({ status: 'failed' });
+  capturePending += 1;
   const run = captureChain.then(async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { status: 'failed' };
     const target = channelStreamForPreview(channelId);
@@ -1562,7 +1579,9 @@ function captureSnapshotIsolated(
     () => undefined,
     () => undefined
   );
-  return run;
+  return run.finally(() => {
+    capturePending -= 1;
+  });
 }
 
 /** Report from the isolated preview/capture page. */
@@ -2180,7 +2199,8 @@ async function cacheRemoteArt(url: string): Promise<string | undefined> {
   for (const ext of ['.jpg', '.png', '.webp', '.gif', '.ico']) {
     const candidate = path.join(getCoverCacheDir(), `${hash}${ext}`);
     try {
-      if (fs.statSync(candidate).size > 0) {
+      const head = readFilePrefixSync(candidate, 65536);
+      if (head && head.length > 0 && imageWithinDimensionCap(head)) {
         registerMediaPath(candidate);
         return candidate;
       }
@@ -2191,7 +2211,7 @@ async function cacheRemoteArt(url: string): Promise<string | undefined> {
   const bytes = await downloadImageBytes(url);
   if (!bytes || bytes.length < 32) return undefined;
   const type = sniffImageType(bytes);
-  if (!type) return undefined;
+  if (!type || !imageWithinDimensionCap(bytes)) return undefined;
   const stored = storeCoverBytes(bytes, key, webCoverExtension(type));
   registerMediaPath(stored);
   return stored;
@@ -4769,14 +4789,38 @@ function registerIpcHandlers(): void {
   handleMain('nassau:tv-remote-get-status', null, async () => tvRemoteStatus());
 
   handleMain('nassau:tv-remote-set-enabled', null, async (_event, enabled: unknown) => {
+    // Starting the LAN server from the renderer needs native
+    // confirmation (second-pass hunt): a compromised renderer must
+    // not silently expose the remote-control surface. Boot-time
+    // auto-start from the persisted setting is main-side and does
+    // not pass through here.
+    if (enabled === true && !tvRemote.running) {
+      const approved = await confirmNative(
+        'Turn on the phone remote?',
+        'Nassau will start listening on your local network so a paired phone can control it.\n\nOnly continue if you just turned this on yourself.',
+        'Turn on'
+      );
+      if (!approved) return tvRemoteStatus();
+    }
     return setTvRemoteEnabled(enabled === true);
   });
 
   handleMain('nassau:tv-remote-set-pairing-open', null, async (_event, open: unknown) => {
     // Pairing only opens while the server is actually running
-    // (audit A5); closing always works.
+    // (audit A5); closing always works. Opening needs native
+    // confirmation (second-pass hunt): the pairing code is read
+    // back through get-status, so renderer-only access must not
+    // be able to mint a pairable code for a LAN accomplice.
     if (open === true && !tvRemote.running) {
       return tvRemoteStatus();
+    }
+    if (open === true && !tvRemote.pairing.isPairingOpen) {
+      const approved = await confirmNative(
+        'Pair a phone?',
+        'A pairing code will be shown. Anyone on your local network who enters it can type and click anywhere on this computer.\n\nOnly continue if you are pairing your own phone right now.',
+        'Show code'
+      );
+      if (!approved) return tvRemoteStatus();
     }
     tvRemote.pairing.setPairingOpen(open === true);
     const status = await tvRemoteStatus();
@@ -5449,7 +5493,11 @@ function registerIpcHandlers(): void {
         playlistUrl,
         60000,
         MAX_TEXT_RESPONSE_BYTES,
-        true,
+        // Public playlists go through the DNS-pinned transport
+        // with private hops blocked; only a user-confirmed LAN
+        // playlist gets the LAN-allowed path (second-pass hunt:
+        // the net.fetch check-then-connect TOCTOU was forceable).
+        allowedPrivateOrigins.size > 0,
         true,
         allowedPrivateOrigins
       );
@@ -5459,10 +5507,22 @@ function registerIpcHandlers(): void {
       // The user added this source themselves: its host may be on the LAN.
       registerUserStreamHost(playlistUrl);
       // Stream URLs in the fetched playlist are provenanced, so the
-      // save that adds them as user channels never prompts (A1).
+      // save that adds them as user channels never prompts (A1) —
+      // but private/LAN URLs only when the playlist itself was a
+      // user-confirmed LAN source. A public playlist smuggling LAN
+      // channels must prompt at save time, not silently grant LAN
+      // access (second-pass hunt). The set is capped; overflow
+      // clears it (provenance loss prompts, fail-closed).
+      if (fetchedPlaylistStreamUrls.size > 20000) {
+        fetchedPlaylistStreamUrls.clear();
+      }
+      const lanConfirmed = allowedPrivateOrigins.size > 0;
       for (const match of text.matchAll(/https?:\/\/[^\s"']+/gi)) {
         const candidate = match[0];
-        if (candidate.length <= 8192) fetchedPlaylistStreamUrls.add(candidate);
+        if (candidate.length > 8192) continue;
+        if (!lanConfirmed && urlHostIsPrivateOrLocal(candidate)) continue;
+        fetchedPlaylistStreamUrls.add(candidate);
+        if (fetchedPlaylistStreamUrls.size > 40000) break;
       }
       return { ok: true, text };
     } catch (error) {
